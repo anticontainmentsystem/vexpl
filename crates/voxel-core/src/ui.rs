@@ -435,7 +435,51 @@ fn ensure_brand_textures(ctx: &egui::Context, ui: &mut UiState) {
     }
 }
 
+fn install_symbol_fallback_fonts(ctx: &egui::Context) {
+    let mut fonts = egui::FontDefinitions::default();
+    let candidates: &[(&str, &str)] = if cfg!(target_os = "windows") {
+        &[
+            ("sys_symbol", r"C:\Windows\Fonts\seguisym.ttf"),
+            ("sys_ui", r"C:\Windows\Fonts\segoeui.ttf"),
+            ("sys_mono", r"C:\Windows\Fonts\consola.ttf"),
+        ]
+    } else {
+        &[
+            ("sys_symbol", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
+            ("sys_mono", "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf"),
+            ("sys_noto_sym", "/usr/share/fonts/truetype/noto/NotoSansSymbols2-Regular.ttf"),
+            ("sys_liberation", "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf"),
+        ]
+    };
+
+    let mut loaded_names: Vec<String> = Vec::new();
+    for (name, path) in candidates {
+        if let Ok(bytes) = fs::read(path) {
+            fonts.font_data.insert(
+                (*name).to_string(),
+                std::sync::Arc::new(egui::FontData::from_owned(bytes)),
+            );
+            loaded_names.push((*name).to_string());
+        }
+    }
+
+    if !loaded_names.is_empty() {
+        // Insert right after the primary font (index 1) so arrows (←↑↓→⇄), box-drawing (├─└─),
+        // bullets (●■▸), and technical symbols resolve cleanly before falling back to tofu!
+        for fam in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+            if let Some(list) = fonts.families.get_mut(&fam) {
+                let insert_at = 1.min(list.len());
+                for (offset, name) in loaded_names.iter().enumerate() {
+                    list.insert(insert_at + offset, name.clone());
+                }
+            }
+        }
+        ctx.set_fonts(fonts);
+    }
+}
+
 fn apply_studio_theme(ctx: &egui::Context, accent_override: Option<[u8; 3]>) {
+    install_symbol_fallback_fonts(ctx);
     // Official VEXPL Brand Palette: Midnight Obsidian #080C14 · Ice Sky Cyan #7DD3FC · Luminous Mint #7FE3B5
     // Pure sharp 90° voxel geometry everywhere (CornerRadius::ZERO)
     let acc = accent_override.unwrap_or([125, 211, 252]);
@@ -894,7 +938,7 @@ pub fn render_hud_system(
 
                     if platform.0.supports_virtual_folders() {
                         if m.add(hk_btn(
-                            "🌐 Virtual Folders (FUSE / virtio-fs)…",
+                            "⚙ Virtual Folders (FUSE / virtio-fs)…",
                             Action::OpenVirtualFolders,
                             &hotkeys,
                         ))
@@ -930,7 +974,7 @@ pub fn render_hud_system(
                         let addon_lbl = if ui.rustyfiles_addon_installed {
                             "☑ RustyFiles Dock & Menu Integrated (Refresh)"
                         } else {
-                            "🧩 Integrate into RustyFiles (Dock, Menu & `vexpl .`)"
+                            "■ Integrate into RustyFiles (Dock, Menu & `vexpl .`)"
                         };
                         if m.button(addon_lbl)
                             .on_hover_text("Pins VEXPL to RustyFiles Dock, registers right-click 'Open in VEXPL', and enables `vexpl .` in RustyFiles's address bar")
@@ -1069,7 +1113,7 @@ pub fn render_hud_system(
                         pending_actions.push(Action::OpenHotkeyStation);
                         m.close_menu();
                     }
-                    if m.button("🏷 File Type Rules & Unknown Extensions…")
+                    if m.button("⚙ File Type Rules & Unknown Extensions…")
                         .on_hover_text("View 5-tier auto-classification stats and assign custom categories to extensions")
                         .clicked()
                     {
@@ -1472,11 +1516,11 @@ pub fn render_hud_system(
                     let lbl1 = format!("Open {t_primary} (Current Folder)");
                     let lbl2 = format!("Open {t_secondary} (Current Folder)");
                     let lbl3 = format!("Open {t_modern} (Current Folder)");
-                    let lbl1a = format!("🛡 {t_primary} as Admin (Current)");
-                    let lbl2a = format!("🛡 {t_secondary} as Admin (Current)");
-                    let lbl3a = format!("🛡 {t_modern} as Admin (Current)");
+                    let lbl1a = format!("[ADMIN] {t_primary} as Admin (Current)");
+                    let lbl2a = format!("[ADMIN] {t_secondary} as Admin (Current)");
+                    let lbl3a = format!("[ADMIN] {t_modern} as Admin (Current)");
                     let lblr = format!("Open {t_primary} (Root Folder)");
-                    let lblra = format!("🛡 {t_primary} as Admin (Root)");
+                    let lblra = format!("[ADMIN] {t_primary} as Admin (Root)");
 
                     if m.add(hk_btn(&lbl1, Action::OpenPowerShell, &hotkeys)).clicked() {
                         pending_actions.push(Action::OpenPowerShell);
@@ -1517,7 +1561,7 @@ pub fn render_hud_system(
                     }
                     if ui.inalterm_exe.is_some() {
                         if m.add(hk_btn(
-                            "🛡 Inalterm as Admin (RustyFiles)",
+                            "[ADMIN] Inalterm as Admin (RustyFiles)",
                             Action::OpenInaltermAdmin,
                             &hotkeys,
                         ))
@@ -1890,7 +1934,7 @@ pub fn render_hud_system(
                             m.close_menu();
                         }
                         m.separator();
-                        if m.button("🔔 Clear Notifications").clicked() {
+                        if m.button("■ Clear Notifications").clicked() {
                             ui.notifications.clear();
                             m.close_menu();
                         }
@@ -2306,18 +2350,18 @@ pub fn render_hud_system(
                 panel.add_space(6.0);
                 // Compact widget visibility toggles (matching Left Panel tab style)
                 panel.horizontal_wrapped(|t| {
-                    if t.selectable_label(ui.show_legend, "🧭 Guide").clicked() {
+                    if t.selectable_label(ui.show_legend, "■ Guide").clicked() {
                         ui.show_legend = !ui.show_legend;
                     }
                     if t.selectable_label(
                         ui.show_notifications,
-                        format!("🔔 Alerts ({})", ui.notifications.len()),
+                        format!("■ Alerts ({})", ui.notifications.len()),
                     )
                     .clicked()
                     {
                         ui.show_notifications = !ui.show_notifications;
                     }
-                    if t.selectable_label(ui.minimap_pinned, "🗺 Map").clicked() {
+                    if t.selectable_label(ui.minimap_pinned, "⌖ Map").clicked() {
                         ui.minimap_pinned = !ui.minimap_pinned;
                         if ui.minimap_pinned {
                             ui.minimap_dock = MinimapDock::Right;
@@ -2347,7 +2391,7 @@ pub fn render_hud_system(
                                     card.set_width(sc_card_w);
                                     card.horizontal(|h| {
                                         h.label(
-                                            egui::RichText::new("🧭 6-SIDED VOXEL GUIDE")
+                                            egui::RichText::new("■ 6-SIDED VOXEL GUIDE")
                                                 .monospace()
                                                 .size(10.0)
                                                 .strong()
@@ -2418,7 +2462,7 @@ pub fn render_hud_system(
                                     card.horizontal(|h| {
                                         h.label(
                                             egui::RichText::new(format!(
-                                                "🔔 NOTIFICATIONS ({})",
+                                                "■ NOTIFICATIONS ({})",
                                                 ui.notifications.len()
                                             ))
                                             .monospace()
@@ -2642,7 +2686,7 @@ pub fn render_hud_system(
                         {
                             platform.0.open_in_file_manager(&active_node.full_path);
                         }
-                        if r.button("🏷")
+                        if r.button("⚙")
                             .on_hover_text("File Type Rules & Unknown Extensions")
                             .clicked()
                         {
@@ -2702,7 +2746,7 @@ pub fn render_hud_system(
                         let has_dl = ui.directlook_exe.is_some();
                         let full_panel_w = panel.available_width();
 
-                        // 📦 Compressed Folder Banner & Archive Options (when focused on an archive voxel!)
+                        // [ZIP] Compressed Folder Banner & Archive Options (when focused on an archive voxel!)
                         if active_node.is_archive {
                             let arch_path = active_node.full_path.clone();
                             let parent_dir = arch_path.parent().map(|p| p.to_path_buf());
@@ -2719,7 +2763,7 @@ pub fn render_hud_system(
                                     ac.set_width((full_panel_w - 20.0).max(180.0));
                                     ac.label(
                                         egui::RichText::new(format!(
-                                            "📦 COMPRESSED FOLDER [{}] · {} zip / {} unpacked",
+                                            "[ZIP] COMPRESSED FOLDER [{}] · {} zip / {} unpacked",
                                             active_node.archive_format,
                                             format_bytes(active_node.archive_compressed_bytes),
                                             if active_node.archive_uncompressed_bytes > 0 {
@@ -2780,7 +2824,7 @@ pub fn render_hud_system(
                                                 ));
                                             }
                                         }
-                                        if has_rf && btns.button("🔄 Convert…").clicked() {
+                                        if has_rf && btns.button("↻ Convert…").clicked() {
                                             ui.convert_target_file = Some(arch_path.clone());
                                             ui.convert_format_input = if active_node.archive_format == "ZIP" {
                                                 "7z".to_string()
@@ -2890,7 +2934,7 @@ pub fn render_hud_system(
                                     cb.set_width((full_panel_w - 18.0).max(180.0));
                                     cb.horizontal(|h| {
                                         h.label(
-                                            egui::RichText::new(format!("🔄 Convert {cname} →"))
+                                            egui::RichText::new(format!("↻ Convert {cname} →"))
                                                 .strong()
                                                 .size(11.0)
                                                 .color(c32(251, 191, 36, 255)),
@@ -2956,9 +3000,9 @@ pub fn render_hud_system(
                                         );
                                         if has_dl {
                                             let dl_lbl = if sel_paths.len() == 2 {
-                                                "👁 Compare in DirectLook"
+                                                "▸ Compare in DirectLook"
                                             } else {
-                                                "👁 DirectLook (Space)"
+                                                "▸ DirectLook (Space)"
                                             };
                                             if h.small_button(dl_lbl).clicked() {
                                                 if let Err(err) =
@@ -2968,7 +3012,7 @@ pub fn render_hud_system(
                                                 }
                                             }
                                         }
-                                        if has_rf && h.small_button("🔄 Convert…").clicked() {
+                                        if has_rf && h.small_button("↻ Convert…").clicked() {
                                             if let Some(first) = sel_paths.first() {
                                                 ui.convert_target_file = Some(first.clone());
                                             }
@@ -3000,7 +3044,7 @@ pub fn render_hud_system(
                                                 .strong()
                                                 .color(c32(254, 202, 202, 255)),
                                         );
-                                        if h.small_button("🗑 Confirm Delete").clicked() {
+                                        if h.small_button("✕ Confirm Delete").clicked() {
                                             match fs::remove_file(&del_path) {
                                                 Ok(_) => {
                                                     if ui.editing_file_path.as_ref() == Some(&del_path) {
@@ -3227,7 +3271,7 @@ pub fn render_hud_system(
                                                             acts.spacing_mut().item_spacing =
                                                                 egui::vec2(3.0, 2.0);
                                                             if acts
-                                                                .small_button("🗑")
+                                                                .small_button("✕")
                                                                 .on_hover_text("Delete file")
                                                                 .clicked()
                                                             {
@@ -3272,7 +3316,7 @@ pub fn render_hud_system(
                                                                 );
                                                             if is_rf_archive
                                                                 && acts
-                                                                    .small_button("📦")
+                                                                    .small_button("[ZIP]")
                                                                     .on_hover_text(
                                                                         "Browse archive as folder in RustyFiles",
                                                                     )
@@ -3288,7 +3332,7 @@ pub fn render_hud_system(
                                                             }
                                                             if has_rf
                                                                 && acts
-                                                                    .small_button("🔄")
+                                                                    .small_button("↻")
                                                                     .on_hover_text("Convert via RustyFiles CLI")
                                                                     .clicked()
                                                             {
@@ -3297,7 +3341,7 @@ pub fn render_hud_system(
                                                             }
                                                             if has_dl
                                                                 && acts
-                                                                    .small_button("👁")
+                                                                    .small_button("▸")
                                                                     .on_hover_text("Quick preview in DirectLook")
                                                                     .clicked()
                                                             {
@@ -3523,7 +3567,7 @@ pub fn render_hud_system(
                                             });
                                             card.add_space(5.0);
                                             let paste_label = if is_cut {
-                                                "✂ Paste & Move Here"
+                                                "▸ Paste & Move Here"
                                             } else {
                                                 "📋 Paste Folder Here"
                                             };
@@ -4021,7 +4065,7 @@ pub fn render_hud_system(
                                                             ));
                                                         }
                                                         if btns
-                                                            .add_enabled(!is_root_node, egui::Button::new("✂ Cut"))
+                                                            .add_enabled(!is_root_node, egui::Button::new("▸ Cut"))
                                                             .on_hover_text("Cut folder — switch to Left Face / Create tab to Move")
                                                             .clicked()
                                                         {
@@ -4067,7 +4111,7 @@ pub fn render_hud_system(
                                                             }
                                                         } else if !is_root_node {
                                                             if btns
-                                                                .button("📦 Compress .zip")
+                                                                .button("[ZIP] Compress .zip")
                                                                 .on_hover_text("Create a compressed .zip folder right beside this folder")
                                                                 .clicked()
                                                             {
@@ -4087,7 +4131,7 @@ pub fn render_hud_system(
                                                             }
                                                         }
                                                         let del_btn = egui::Button::new(
-                                                            egui::RichText::new("🗑 Delete…")
+                                                            egui::RichText::new("✕ Delete…")
                                                                 .color(c32(254, 202, 202, 255)),
                                                         )
                                                         .fill(c32(127, 29, 29, 145))
@@ -4137,7 +4181,7 @@ pub fn render_hud_system(
                                                                 warn.add_space(4.0);
                                                                 warn.horizontal(|h| {
                                                                     let confirm_btn = egui::Button::new(
-                                                                        egui::RichText::new("🗑 Confirm Permanent Delete")
+                                                                        egui::RichText::new("✕ Confirm Permanent Delete")
                                                                             .strong()
                                                                             .color(c32(255, 255, 255, 255)),
                                                                     )
@@ -4330,7 +4374,7 @@ pub fn render_hud_system(
                                                             } else {
                                                                 "├─"
                                                             };
-                                                            let icon = if ch.is_archive { "📦" } else { "📁" };
+                                                            let icon = if ch.is_archive { "[ZIP]" } else { "📁" };
                                                             card.horizontal(|r| {
                                                                 if r.button(format!("{branch} {icon} {}", ch.name))
                                                                     .clicked()
@@ -4571,7 +4615,7 @@ pub fn render_hud_system(
                                         card.horizontal(|h| {
                                             if h.checkbox(
                                                 &mut ui.match_rf_accent,
-                                                "🎨 Match RustyFiles Accent Color",
+                                                "▸ Match RustyFiles Accent Color",
                                             )
                                             .changed()
                                             {
@@ -4586,7 +4630,7 @@ pub fn render_hud_system(
                                                     },
                                                 );
                                                 let msg = if ui.match_rf_accent {
-                                                    "🎨 Matched VEXPL accent color to RustyFiles"
+                                                    "▸ Matched VEXPL accent color to RustyFiles"
                                                 } else {
                                                     "Restored default VEXPL cyan accent"
                                                 };
@@ -4641,7 +4685,7 @@ pub fn render_hud_system(
                                     .show(sc, |card| {
                                         card.set_width(card_inner_w);
                                         card.label(
-                                            egui::RichText::new("🛠 RUSTYFILES ECOSYSTEM TOOLS")
+                                            egui::RichText::new("⚙ RUSTYFILES ECOSYSTEM TOOLS")
                                                 .monospace()
                                                 .size(10.0)
                                                 .strong()
@@ -4662,7 +4706,7 @@ pub fn render_hud_system(
                                                 }
                                             }
                                             if btns
-                                                .button("✂ Snip & OCR")
+                                                .button("▸ Snip & OCR")
                                                 .on_hover_text("Launch RustyFiles screen capture & OCR tool (`rustyfiles --snip`)")
                                                 .clicked()
                                             {
@@ -4681,7 +4725,7 @@ pub fn render_hud_system(
                                             }
                                             if ui.hyperdownload_exe.is_some()
                                                 && btns
-                                                    .button("⬇ HyperDownload")
+                                                    .button("↓ HyperDownload")
                                                     .on_hover_text("Launch RustyFiles HyperDownload add-on")
                                                     .clicked()
                                             {
@@ -4700,7 +4744,7 @@ pub fn render_hud_system(
                                             }
                                             if ui.hypertask_exe.is_some()
                                                 && btns
-                                                    .button("📊 HyperTask")
+                                                    .button("■ HyperTask")
                                                     .on_hover_text("Launch RustyFiles HyperTask system monitor add-on")
                                                     .clicked()
                                             {
@@ -4721,7 +4765,7 @@ pub fn render_hud_system(
                                                 if btns.button("💻 Inalterm").clicked() {
                                                     pending_actions.push(Action::OpenInalterm);
                                                 }
-                                                if btns.button("🛡 Inalterm Admin").clicked() {
+                                                if btns.button("[ADMIN] Inalterm Admin").clicked() {
                                                     pending_actions.push(Action::OpenInaltermAdmin);
                                                 }
                                             }
@@ -4739,7 +4783,7 @@ pub fn render_hud_system(
                                     .show(sc, |card| {
                                         card.set_width(card_inner_w);
                                         card.label(
-                                            egui::RichText::new("🧩 RUSTYFILES DOCK, MENU & LAUNCHER")
+                                            egui::RichText::new("■ RUSTYFILES DOCK, MENU & LAUNCHER")
                                                 .monospace()
                                                 .size(10.0)
                                                 .strong()
@@ -4757,7 +4801,7 @@ pub fn render_hud_system(
                                             let lbl = if ui.rustyfiles_addon_installed {
                                                 "↻ Refresh RustyFiles Integration"
                                             } else {
-                                                "🧩 Integrate into RustyFiles"
+                                                "■ Integrate into RustyFiles"
                                             };
                                             if h.button(lbl).clicked() {
                                                 match platform.0.install_as_rustyfiles_addon() {
@@ -4807,7 +4851,7 @@ pub fn render_hud_system(
                                         card.horizontal(|h| {
                                             h.label(
                                                 egui::RichText::new(format!(
-                                                    "📡 FERRY LAN PEERS ({})",
+                                                    "▸ FERRY LAN PEERS ({})",
                                                     ui.rf_ferry_peers.len()
                                                 ))
                                                 .monospace()
@@ -4957,7 +5001,7 @@ pub fn render_hud_system(
                                         card.set_width(card_inner_w);
                                         card.horizontal(|h| {
                                             h.label(
-                                                egui::RichText::new("🕒 RECENT IN RUSTYFILES")
+                                                egui::RichText::new("▸ RECENT IN RUSTYFILES")
                                                     .monospace()
                                                     .size(10.0)
                                                     .strong()
@@ -6435,10 +6479,10 @@ fn render_modals(
         }
     }
 
-    // 🌐 Linux Virtual Folders Manager (FUSE & virtio-fs)
+    // ⚙ Linux Virtual Folders Manager (FUSE & virtio-fs)
     if ui.show_virtual_folders_modal && platform.0.supports_virtual_folders() {
         let mut open = ui.show_virtual_folders_modal;
-        egui::Window::new("🌐 Virtual Folders (FUSE / virtio-fs)")
+        egui::Window::new("⚙ Virtual Folders (FUSE / virtio-fs)")
             .open(&mut open)
             .collapsible(false)
             .resizable(true)
@@ -6606,7 +6650,7 @@ fn render_modals(
                 }
 
                 w.add_space(8.0);
-                if w.button("🚀 Create & Mount Virtual Folder").clicked() {
+                if w.button("▸ Create & Mount Virtual Folder").clicked() {
                     let mount_pt = PathBuf::from(ui.vfs_mount_input.trim());
                     let sources: Vec<PathBuf> = ui
                         .vfs_sources_input
@@ -6653,12 +6697,12 @@ fn render_modals(
         }
     }
 
-    // 🏷 File Type Rules & Multi-Tier Classification Inspector Modal
+    // ⚙ File Type Rules & Multi-Tier Classification Inspector Modal
     if ui.show_file_rules_modal {
         let mut open = ui.show_file_rules_modal;
         let mut rules_changed = false;
 
-        egui::Window::new("🏷 File Type Rules & Auto-Classifier")
+        egui::Window::new("⚙ File Type Rules & Auto-Classifier")
             .open(&mut open)
             .collapsible(false)
             .resizable(true)
@@ -7805,11 +7849,11 @@ fn render_minimap_canvas_and_footer(
                             );
                         }
 
-                        // Render Name (with 📦 for compressed folders), Size, and File Count directly inside the voxel cube!
+                        // Render Name (with [ZIP] for compressed folders), Size, and File Count directly inside the voxel cube!
                         let clip_painter = painter.with_clip_rect(nrect.shrink(1.5));
                         let max_chars = ((tile_w - 4.0) / 4.8).floor().max(3.0) as usize;
                         let disp_cube_name = if n.is_archive {
-                            format!("📦{}", n.name)
+                            format!("[ZIP]{}", n.name)
                         } else {
                             n.name.clone()
                         };
