@@ -33,9 +33,10 @@ fi
 export CARGO_TARGET_DIR="$HOME/.cache/voxel-explorer-target"
 # Prefer dark decorations & GTK dialogs on Linux/WSLg
 export GTK_THEME="${GTK_THEME:-Adwaita:dark}"
-# Prefer X11 backend under WSLg so window centering (set_outer_position) works reliably
-if [ -n "${WSL_DISTRO_NAME:-}" ] && [ -z "${WINIT_UNIX_BACKEND:-}" ]; then
-  export WINIT_UNIX_BACKEND=x11
+# Under WSLg, unset WAYLAND_DISPLAY (keep DISPLAY=:0) so winit 0.30 uses X11/XWayland
+# where exact window centering (set_outer_position) works reliably instead of Wayland's random cascade
+if [ -n "${WSL_DISTRO_NAME:-}" ] && [ -n "${DISPLAY:-}" ]; then
+  unset WAYLAND_DISPLAY
 fi
 cd "$REPO"
 echo "[3/3] Launching VEXPL from $REPO..."

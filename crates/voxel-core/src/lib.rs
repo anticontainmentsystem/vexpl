@@ -33,6 +33,7 @@ use ui::{render_hud_system, FsCommandSender, UiState};
 #[derive(Resource, Default)]
 struct InitialWindowLayoutState {
     frames_waited: u8,
+    first_applied: bool,
     done: bool,
 }
 
@@ -200,6 +201,7 @@ fn setup_window_icon(
 /// Applies consistent monitor-proportional physical sizing (~83% x 80%) and centers the primary
 /// window cleanly once the OS/X11/Wayland compositor has mapped the window (works on both Windows & Linux).
 fn apply_initial_window_layout_system(
+    time: Res<Time>,
     mut layout_state: ResMut<InitialWindowLayoutState>,
     windows: NonSend<WinitWindows>,
     mut primary_q: Query<(Entity, &mut Window), With<PrimaryWindow>>,
@@ -207,9 +209,14 @@ fn apply_initial_window_layout_system(
     if layout_state.done {
         return;
     }
-    // Wait 3 frames so X11/WSLg finishes mapping the window & reporting its actual monitor
-    if layout_state.frames_waited < 3 {
-        layout_state.frames_waited += 1;
+    // Wait 3 frames for initial map, then on Linux/WSLg re-apply once at 0.45s in case
+    // the XWayland/Weston compositor cascaded the window after initial MapNotify.
+    if !layout_state.first_applied {
+        if layout_state.frames_waited < 3 {
+            layout_state.frames_waited += 1;
+            return;
+        }
+    } else if time.elapsed_secs() < 0.45 {
         return;
     }
     let Ok((entity, mut win)) = primary_q.get_single_mut() else {
@@ -218,7 +225,14 @@ fn apply_initial_window_layout_system(
     let Some(winit_win) = windows.get_window(entity) else {
         return;
     };
-    layout_state.done = true;
+    if !layout_state.first_applied {
+        layout_state.first_applied = true;
+        if !cfg!(target_os = "linux") {
+            layout_state.done = true;
+        }
+    } else {
+        layout_state.done = true;
+    }
 
     // Fallback to matching available_monitors() when primary_monitor() is None (e.g. Linux XWayland/WSLg)
     let outer_pos = winit_win.outer_position().ok();
@@ -267,19 +281,12 @@ fn apply_initial_window_layout_system(
     let outer_h = final_h + (40.0 * scale) as u32;
     let taskbar_pad = (48.0 * scale) as u32;
     let usable_h = mon_phys.height.saturating_sub(taskbar_pad);
-    let mut x = mon_pos.x + (mon_phys.width.saturating_sub(outer_w) / 2) as i32;
-    let mut y = mon_pos.y + (usable_h.saturating_sub(outer_h) / 2) as i32;
-
-    // Under WSLg X11, Weston's server-side frame shifts outer_position slightly left & down;
-    // keep y safely >= mon_pos.y + 24 so Weston doesn't clamp/cascade it across a monitor seam!
-    if cfg!(target_os = "linux") && std::env::var_os("WSL_DISTRO_NAME").is_some() {
-        x += 58;
-        y = (y - 36).max(mon_pos.y + 24);
-    }
+    let x = mon_pos.x + (mon_phys.width.saturating_sub(outer_w) / 2) as i32;
+    let y = mon_pos.y + (usable_h.saturating_sub(outer_h) / 2) as i32;
 
     info!(
-        "Centering window {}x{} on monitor {}x{}+{}+{} (scale={:.2}) -> ({}, {})",
-        final_w, final_h, mon_phys.width, mon_phys.height, mon_pos.x, mon_pos.y, scale, x, y
+        "Centering window {}x{} (was {:?}) on monitor {}x{}+{}+{} (scale={:.2}) -> ({}, {})",
+        final_w, final_h, outer_pos, mon_phys.width, mon_phys.height, mon_pos.x, mon_pos.y, scale, x, y
     );
     winit_win.set_outer_position(winit::dpi::PhysicalPosition::new(x, y));
 }
