@@ -30,15 +30,13 @@ pub struct ActiveVoxelSpinner;
 pub struct OnboardingHeroEntity;
 
 #[derive(Component)]
-pub struct OnboardingHeroCube {
+pub struct OnboardingHeroRig {
     pub base_pos: Vec3,
-    pub phase: f32,
     pub base_yaw: f32,
 }
 
 #[derive(Component)]
 pub struct OnboardingPulsePacket {
-    pub origin: Vec3,
     pub branch: f32, // -1.0 = left child, +1.0 = right child
     pub phase: f32,
 }
@@ -1887,17 +1885,17 @@ pub fn animate_voxel_and_pipe_travel_system(
     }
 }
 
-/// Spawns and animates the live 3D VEXPL Brand Hero Trio (3 translucent obsidian voxels with glowing
-/// Sky Cyan & Mint edges connected by a refractive 90° mint glass T-pipe + streaming light pulses)
-/// whenever VEXPL is on the first-run welcome screen before a folder tree is loaded.
+/// Spawns and animates the live 3D VEXPL Brand Hero Trio (3 equally sized, aligned obsidian voxels
+/// with glowing Sky Cyan & Mint edges connected by a rigidly docked refractive 90° mint glass T-pipe
+/// and streaming HDR data pulses) while on the first-run welcome screen.
 #[allow(clippy::too_many_arguments)]
 pub fn onboarding_hero_system(
     mut commands: Commands,
     time: Res<Time>,
     state: Res<VoxelWorldState>,
     hero_entities: Query<Entity, With<OnboardingHeroEntity>>,
-    mut cubes_q: Query<(&OnboardingHeroCube, &mut Transform), Without<OnboardingPulsePacket>>,
-    mut pulses_q: Query<(&OnboardingPulsePacket, &mut Transform), Without<OnboardingHeroCube>>,
+    mut rig_q: Query<(&OnboardingHeroRig, &mut Transform), Without<OnboardingPulsePacket>>,
+    mut pulses_q: Query<(&OnboardingPulsePacket, &mut Transform), Without<OnboardingHeroRig>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
@@ -1909,17 +1907,20 @@ pub fn onboarding_hero_system(
         return;
     }
 
-    let origin = Vec3::new(-3.15, -0.05, 0.35);
+    // Center the 3D Hero Trio in the open left half of the viewport, angled squarely toward the camera
+    // so perspective foreshortening never makes it look cock-eyed.
+    let base_pos = Vec3::new(-2.85, 0.05, 0.6);
+    let base_yaw = (2.85_f32 / (DEFAULT_CAMERA_Z - 0.6)).atan();
 
     if hero_entities.is_empty() {
         let cyan = Color::srgb_u8(125, 211, 252); // VEXPL Ice Sky Cyan #7DD3FC
         let mint = Color::srgb_u8(127, 227, 181); // VEXPL Luminous Mint #7FE3B5
 
         let core_mat = materials.add(StandardMaterial {
-            base_color: Color::srgba(0.035, 0.055, 0.095, 0.92),
-            perceptual_roughness: 0.25,
-            metallic: 0.2,
-            reflectance: 0.75,
+            base_color: Color::srgba(0.032, 0.050, 0.088, 0.95),
+            perceptual_roughness: 0.22,
+            metallic: 0.25,
+            reflectance: 0.78,
             clearcoat: 0.85,
             clearcoat_perceptual_roughness: 0.12,
             ..default()
@@ -1938,91 +1939,24 @@ pub fn onboarding_hero_system(
             metallic: 0.3,
             ..default()
         });
+        let inner_glass_mat = materials.add(StandardMaterial {
+            base_color: Color::srgba(0.49, 0.83, 0.99, 0.14),
+            emissive: LinearRgba::from(cyan) * 0.22,
+            alpha_mode: AlphaMode::Blend,
+            perceptual_roughness: 0.1,
+            ..default()
+        });
 
-        let cube_specs = [
-            (origin + Vec3::new(0.0, -1.78, 0.0), 1.58_f32, 0.0_f32, 0.62_f32),
-            (origin + Vec3::new(-1.82, 1.62, 0.0), 1.48_f32, 2.0_f32, 0.68_f32),
-            (origin + Vec3::new(1.82, 1.62, 0.0), 1.48_f32, 4.0_f32, -0.68_f32),
-        ];
+        // All 3 cubes share identical size (1.56) and parallel alignment — matching the VEXPL icon
+        let size = 1.56_f32;
+        let half = size * 0.5; // 0.78
+        let t_edge = 0.052_f32;
+        let ex = meshes.add(Cuboid::new(size + t_edge, t_edge, t_edge));
+        let ey = meshes.add(Cuboid::new(t_edge, size + t_edge, t_edge));
+        let ez = meshes.add(Cuboid::new(t_edge, t_edge, size + t_edge));
+        let body_mesh = meshes.add(Cuboid::new(size * 0.94, size * 0.94, size * 0.94));
+        let inner_mesh = meshes.add(Cuboid::new(size * 0.52, size * 0.52, size * 0.52));
 
-        for (pos, size, phase, base_yaw) in cube_specs {
-            let half = size * 0.5;
-            let t = 0.055_f32;
-            let ex = meshes.add(Cuboid::new(size + t, t, t));
-            let ey = meshes.add(Cuboid::new(t, size + t, t));
-            let ez = meshes.add(Cuboid::new(t, t, size + t));
-            let body_mesh = meshes.add(Cuboid::new(size * 0.94, size * 0.94, size * 0.94));
-            let inner_frame_mesh = meshes.add(Cuboid::new(size * 0.56, size * 0.56, size * 0.56));
-            let inner_glass_mat = materials.add(StandardMaterial {
-                base_color: Color::srgba(0.49, 0.83, 0.99, 0.20),
-                emissive: LinearRgba::from(mint) * 0.25,
-                alpha_mode: AlphaMode::Blend,
-                perceptual_roughness: 0.1,
-                ..default()
-            });
-
-            commands
-                .spawn((
-                    OnboardingHeroEntity,
-                    OnboardingHeroCube {
-                        base_pos: pos,
-                        phase,
-                        base_yaw,
-                    },
-                    Transform::from_translation(pos),
-                    Visibility::default(),
-                ))
-                .with_children(|cube| {
-                    cube.spawn((Mesh3d(body_mesh), MeshMaterial3d(core_mat.clone())));
-                    cube.spawn((Mesh3d(inner_frame_mesh), MeshMaterial3d(inner_glass_mat)));
-
-                    // 12 sharp neon voxel edges (front Y/top-front accent in mint, outer frame in sky cyan)
-                    for &sy in &[-half, half] {
-                        for &sz in &[-half, half] {
-                            let m = if sy > 0.0 && sz > 0.0 {
-                                mint_edge_mat.clone()
-                            } else {
-                                cyan_edge_mat.clone()
-                            };
-                            cube.spawn((
-                                Mesh3d(ex.clone()),
-                                MeshMaterial3d(m),
-                                Transform::from_xyz(0.0, sy, sz),
-                            ));
-                        }
-                    }
-                    for &sx in &[-half, half] {
-                        for &sz in &[-half, half] {
-                            let m = if sz > 0.0 && sx > 0.0 {
-                                mint_edge_mat.clone()
-                            } else {
-                                cyan_edge_mat.clone()
-                            };
-                            cube.spawn((
-                                Mesh3d(ey.clone()),
-                                MeshMaterial3d(m),
-                                Transform::from_xyz(sx, 0.0, sz),
-                            ));
-                        }
-                    }
-                    for &sx in &[-half, half] {
-                        for &sy in &[-half, half] {
-                            let m = if sy > 0.0 && sx > 0.0 {
-                                mint_edge_mat.clone()
-                            } else {
-                                cyan_edge_mat.clone()
-                            };
-                            cube.spawn((
-                                Mesh3d(ez.clone()),
-                                MeshMaterial3d(m),
-                                Transform::from_xyz(sx, sy, 0.0),
-                            ));
-                        }
-                    }
-                });
-        }
-
-        // Refractive translucent luminous mint 90° T-pipe connecting parent top -> 2 child bottoms
         let glass_mat = make_glass_pipe_material(mint, &mut materials);
         let core_pipe_mat = make_inner_core_material(mint, &mut materials);
         let flange_mat = materials.add(StandardMaterial {
@@ -2032,125 +1966,197 @@ pub fn onboarding_hero_system(
             ..default()
         });
 
-        let p_top = origin + Vec3::new(0.0, -0.96, 0.0);
-        let p_junc = origin + Vec3::new(0.0, 0.04, 0.0);
-        let p_left_elbow = origin + Vec3::new(-1.82, 0.04, 0.0);
-        let p_right_elbow = origin + Vec3::new(1.82, 0.04, 0.0);
-        let p_left_top = origin + Vec3::new(-1.82, 0.85, 0.0);
-        let p_right_top = origin + Vec3::new(1.82, 0.85, 0.0);
-
-        let segments = [
-            (p_top, p_junc),
-            (p_left_elbow, p_right_elbow),
-            (p_left_elbow, p_left_top),
-            (p_right_elbow, p_right_top),
-        ];
-        for (a, b) in segments {
-            let delta = b - a;
-            let len = delta.length();
-            let mid = (a + b) * 0.5;
-            let rot = Quat::from_rotation_arc(Vec3::Y, delta / len);
-            commands.spawn((
-                OnboardingHeroEntity,
-                Mesh3d(meshes.add(Cylinder::new(0.045, len).mesh().resolution(16))),
-                MeshMaterial3d(core_pipe_mat.clone()),
-                Transform::from_translation(mid).with_rotation(rot),
-            ));
-            commands.spawn((
-                OnboardingHeroEntity,
-                Mesh3d(meshes.add(Cylinder::new(0.155, len).mesh().resolution(28))),
-                MeshMaterial3d(glass_mat.clone()),
-                Transform::from_translation(mid).with_rotation(rot),
-            ));
-        }
-
-        // Glass joints & machined docking rings
-        let joint_glass = meshes.add(Sphere::new(0.185).mesh().uv(24, 16));
-        let joint_core = meshes.add(Sphere::new(0.068).mesh().uv(16, 12));
-        for pt in [p_junc, p_left_elbow, p_right_elbow] {
-            commands.spawn((
-                OnboardingHeroEntity,
-                Mesh3d(joint_glass.clone()),
-                MeshMaterial3d(glass_mat.clone()),
-                Transform::from_translation(pt),
-            ));
-            commands.spawn((
-                OnboardingHeroEntity,
-                Mesh3d(joint_core.clone()),
-                MeshMaterial3d(core_pipe_mat.clone()),
-                Transform::from_translation(pt),
-            ));
-        }
-        let ring_mesh = meshes.add(Cylinder::new(0.22, 0.09).mesh().resolution(24));
-        for pt in [p_top, p_left_top, p_right_top] {
-            commands.spawn((
-                OnboardingHeroEntity,
-                Mesh3d(ring_mesh.clone()),
-                MeshMaterial3d(flange_mat.clone()),
-                Transform::from_translation(pt),
-            ));
-        }
-
-        // Streaming luminous data packets traveling through the translucent glass T-pipe!
-        let pulse_mesh = meshes.add(Cuboid::new(0.13, 0.13, 0.13));
+        let pulse_mesh = meshes.add(Cuboid::new(0.125, 0.125, 0.125));
         let pulse_mat_mint = materials.add(StandardMaterial {
             base_color: Color::srgb(0.88, 1.0, 0.95),
-            emissive: LinearRgba::from(mint) * 4.2,
+            emissive: LinearRgba::from(mint) * 4.4,
             ..default()
         });
         let pulse_mat_cyan = materials.add(StandardMaterial {
             base_color: Color::srgb(0.88, 0.97, 1.0),
-            emissive: LinearRgba::from(cyan) * 4.2,
+            emissive: LinearRgba::from(cyan) * 4.4,
             ..default()
         });
-        for i in 0..6 {
-            let branch = if i % 2 == 0 { -1.0 } else { 1.0 };
-            let phase = (i as f32) / 6.0;
-            commands.spawn((
+
+        let parent_pos = Vec3::new(0.0, -1.70, 0.0);
+        let left_child_pos = Vec3::new(-1.82, 1.56, 0.0);
+        let right_child_pos = Vec3::new(1.82, 1.56, 0.0);
+
+        // Exact pipe endpoints locked to the centers of the parent top face and child bottom faces
+        let p_top = Vec3::new(0.0, parent_pos.y + half, 0.0); // (0.0, -0.92, 0.0)
+        let p_junc = Vec3::new(0.0, 0.02, 0.0);
+        let p_left_elbow = Vec3::new(-1.82, 0.02, 0.0);
+        let p_right_elbow = Vec3::new(1.82, 0.02, 0.0);
+        let p_left_bot = Vec3::new(-1.82, left_child_pos.y - half, 0.0); // (-1.82, 0.78, 0.0)
+        let p_right_bot = Vec3::new(1.82, right_child_pos.y - half, 0.0); // (1.82, 0.78, 0.0)
+
+        commands
+            .spawn((
                 OnboardingHeroEntity,
-                OnboardingPulsePacket {
-                    origin,
-                    branch,
-                    phase,
-                },
-                Mesh3d(pulse_mesh.clone()),
-                MeshMaterial3d(if i % 2 == 0 {
-                    pulse_mat_mint.clone()
-                } else {
-                    pulse_mat_cyan.clone()
-                }),
-                Transform::from_translation(p_top),
-            ));
-        }
+                OnboardingHeroRig { base_pos, base_yaw },
+                Transform::from_translation(base_pos)
+                    .with_rotation(Quat::from_euler(EulerRot::YXZ, base_yaw, 0.15, 0.0)),
+                Visibility::default(),
+            ))
+            .with_children(|rig| {
+                // 1. Spawn the 3 perfectly parallel, equal-sized VEXPL voxels
+                for (idx, pos) in [parent_pos, left_child_pos, right_child_pos]
+                    .into_iter()
+                    .enumerate()
+                {
+                    let is_parent = idx == 0;
+                    rig.spawn((Transform::from_translation(pos), Visibility::default()))
+                        .with_children(|cube| {
+                            cube.spawn((
+                                Mesh3d(body_mesh.clone()),
+                                MeshMaterial3d(core_mat.clone()),
+                            ));
+                            cube.spawn((
+                                Mesh3d(inner_mesh.clone()),
+                                MeshMaterial3d(inner_glass_mat.clone()),
+                            ));
+
+                            // 12 crisp architectural edges: symmetrical sky-cyan frame + mint top-face accents
+                            for &sy in &[-half, half] {
+                                for &sz in &[-half, half] {
+                                    let m = if sy > 0.0 && sz > 0.0 {
+                                        mint_edge_mat.clone()
+                                    } else {
+                                        cyan_edge_mat.clone()
+                                    };
+                                    cube.spawn((
+                                        Mesh3d(ex.clone()),
+                                        MeshMaterial3d(m),
+                                        Transform::from_xyz(0.0, sy, sz),
+                                    ));
+                                }
+                            }
+                            for &sx in &[-half, half] {
+                                for &sz in &[-half, half] {
+                                    let m = if is_parent && sz > 0.0 {
+                                        mint_edge_mat.clone()
+                                    } else {
+                                        cyan_edge_mat.clone()
+                                    };
+                                    cube.spawn((
+                                        Mesh3d(ey.clone()),
+                                        MeshMaterial3d(m),
+                                        Transform::from_xyz(sx, 0.0, sz),
+                                    ));
+                                }
+                            }
+                            for &sx in &[-half, half] {
+                                for &sy in &[-half, half] {
+                                    let m = if sy > 0.0 {
+                                        mint_edge_mat.clone()
+                                    } else {
+                                        cyan_edge_mat.clone()
+                                    };
+                                    cube.spawn((
+                                        Mesh3d(ez.clone()),
+                                        MeshMaterial3d(m),
+                                        Transform::from_xyz(sx, sy, 0.0),
+                                    ));
+                                }
+                            }
+                        });
+                }
+
+                // 2. Refractive translucent luminous mint 90° T-pipe (rigidly docked to all 3 voxels!)
+                let segments = [
+                    (p_top, p_junc),
+                    (p_left_elbow, p_right_elbow),
+                    (p_left_elbow, p_left_bot),
+                    (p_right_elbow, p_right_bot),
+                ];
+                for (a, b) in segments {
+                    let delta = b - a;
+                    let len = delta.length();
+                    let mid = (a + b) * 0.5;
+                    let rot = Quat::from_rotation_arc(Vec3::Y, delta / len);
+                    rig.spawn((
+                        Mesh3d(meshes.add(Cylinder::new(0.044, len).mesh().resolution(16))),
+                        MeshMaterial3d(core_pipe_mat.clone()),
+                        Transform::from_translation(mid).with_rotation(rot),
+                    ));
+                    rig.spawn((
+                        Mesh3d(meshes.add(Cylinder::new(0.155, len).mesh().resolution(28))),
+                        MeshMaterial3d(glass_mat.clone()),
+                        Transform::from_translation(mid).with_rotation(rot),
+                    ));
+                }
+
+                // Glass elbows, T-junction & machined docking collars
+                let joint_glass = meshes.add(Sphere::new(0.182).mesh().uv(24, 16));
+                let joint_core = meshes.add(Sphere::new(0.066).mesh().uv(16, 12));
+                for pt in [p_junc, p_left_elbow, p_right_elbow] {
+                    rig.spawn((
+                        Mesh3d(joint_glass.clone()),
+                        MeshMaterial3d(glass_mat.clone()),
+                        Transform::from_translation(pt),
+                    ));
+                    rig.spawn((
+                        Mesh3d(joint_core.clone()),
+                        MeshMaterial3d(core_pipe_mat.clone()),
+                        Transform::from_translation(pt),
+                    ));
+                }
+                let ring_mesh = meshes.add(Cylinder::new(0.22, 0.085).mesh().resolution(24));
+                for pt in [p_top, p_left_bot, p_right_bot] {
+                    rig.spawn((
+                        Mesh3d(ring_mesh.clone()),
+                        MeshMaterial3d(flange_mat.clone()),
+                        Transform::from_translation(pt),
+                    ));
+                }
+
+                // 3. Streaming HDR data packets riding dead-center inside the glass T-pipe!
+                for i in 0..6 {
+                    let branch = if i % 2 == 0 { -1.0 } else { 1.0 };
+                    let phase = (i as f32) / 6.0;
+                    rig.spawn((
+                        OnboardingPulsePacket { branch, phase },
+                        Mesh3d(pulse_mesh.clone()),
+                        MeshMaterial3d(if i % 2 == 0 {
+                            pulse_mat_mint.clone()
+                        } else {
+                            pulse_mat_cyan.clone()
+                        }),
+                        Transform::from_translation(p_top),
+                    ));
+                }
+            });
     }
 
-    // Animate 3D Hero Voxels & In-Pipe Data Pulses smoothly every frame
+    // Smooth, dignified whole-rig hover & subtle symmetrical showcase sway (zero cock-eyed tilt!)
     let t = time.elapsed_secs();
-    for (cube, mut tf) in cubes_q.iter_mut() {
-        let bob = (t * 1.15 + cube.phase).sin() * 0.09;
-        tf.translation = cube.base_pos + Vec3::new(0.0, bob, 0.0);
-        let pitch = 0.42 + (t * 0.65 + cube.phase).sin() * 0.08;
-        let yaw = cube.base_yaw + (t * 0.45 + cube.phase * 0.5).sin() * 0.24;
+    for (rig, mut tf) in rig_q.iter_mut() {
+        let bob = (t * 1.05).sin() * 0.08;
+        tf.translation = rig.base_pos + Vec3::new(0.0, bob, 0.0);
+        let yaw = rig.base_yaw + (t * 0.42).sin() * 0.22;
+        let pitch = 0.15 + (t * 0.34).cos() * 0.04;
         tf.rotation = Quat::from_euler(EulerRot::YXZ, yaw, pitch, 0.0);
     }
 
+    // Animate in-pipe light pulses along exact local T-pipe coordinates
     for (pkt, mut tf) in pulses_q.iter_mut() {
         let u = (t * 0.42 + pkt.phase).fract();
-        // Path: (0, -0.96) -> (0, 0.04) [len 1.00] -> (branch*1.82, 0.04) [len 1.82] -> (branch*1.82, 0.85) [len 0.81]
-        // Total length = 3.63
-        let d = u * 3.63;
-        let local = if d < 1.00 {
-            Vec3::new(0.0, -0.96 + d, 0.0)
-        } else if d < 2.82 {
-            let s = d - 1.00;
-            Vec3::new(pkt.branch * s, 0.04, 0.0)
+        // Path in rig local space:
+        // (0, -0.92) -> (0, 0.02) [0.94] -> (branch*1.82, 0.02) [1.82] -> (branch*1.82, 0.78) [0.76]
+        // Total = 3.52
+        let d = u * 3.52;
+        let local = if d < 0.94 {
+            Vec3::new(0.0, -0.92 + d, 0.0)
+        } else if d < 2.76 {
+            let s = d - 0.94;
+            Vec3::new(pkt.branch * s, 0.02, 0.0)
         } else {
-            let s = d - 2.82;
-            Vec3::new(pkt.branch * 1.82, 0.04 + s, 0.0)
+            let s = d - 2.76;
+            Vec3::new(pkt.branch * 1.82, 0.02 + s, 0.0)
         };
-        tf.translation = pkt.origin + local;
-        tf.rotation = Quat::from_rotation_z(t * 2.5 + pkt.phase * 6.0);
-        let scale = 0.78 + 0.32 * (t * 5.0 + pkt.phase * 12.0).sin().abs();
+        tf.translation = local;
+        tf.rotation = Quat::from_rotation_z(t * 2.4 + pkt.phase * 6.0);
+        let scale = 0.80 + 0.28 * (t * 5.0 + pkt.phase * 12.0).sin().abs();
         tf.scale = Vec3::splat(scale);
     }
 }
