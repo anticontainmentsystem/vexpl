@@ -1312,7 +1312,7 @@ fn draw_side_face(
     let side_accent = if is_left {
         [0xa3, 0xe6, 0x35] // Electric lime for CREATE & PASTE (distinct from Top's luminous mint!)
     } else {
-        [0x81, 0x8c, 0xf8] // Indigo-blue for OPEN & EDIT
+        [0xe2, 0xe8, 0xf0] // Crisp ice-platinum for OPEN & EDIT (VEXPL brand white, distinct from Violet/Cyan)
     };
     draw_panel_frame(pix, accent, active, Some(side_accent));
     let s = pix.width() as f32;

@@ -2236,7 +2236,7 @@ pub fn render_hud_system(
                                         (FaceKind::Front, [0x38, 0xbd, 0xf8], "Front", "File categories (click spin)"),
                                         (FaceKind::Back, [0xf5, 0x9e, 0x0b], "Back", "Folder ops, props & specs"),
                                         (FaceKind::Left, [0xa3, 0xe6, 0x35], "Left ←", "Create & paste folders/files"),
-                                        (FaceKind::Right, [0x81, 0x8c, 0xf8], "Right →", "Open, edit & preview files"),
+                                        (FaceKind::Right, [0xe2, 0xe8, 0xf0], "Right →", "Open, edit & preview files"),
                                         (FaceKind::Top, [0x34, 0xd3, 0x99], "Top ↑", "Deep subtree hierarchy"),
                                         (FaceKind::Bottom, [0xc0, 0x84, 0xfc], "Bot ↓", "Parent, anchor & storage"),
                                     ];
@@ -5965,7 +5965,7 @@ fn render_modals(
                 ("01", "FRONT", "Categories", "& archives", cyan),
                 ("02", "BACK", "Stats, ops", "& delete", c32(251, 191, 36, 255)),
                 ("03", "LEFT", "Create new", "& paste", c32(163, 230, 53, 255)),
-                ("04", "RIGHT", "Open, edit", "& preview", c32(165, 180, 252, 255)),
+                ("04", "RIGHT", "Open, edit", "& preview", ice_white),
                 ("05", "TOP", "Subtree", "map above", mint),
                 ("06", "BOTTOM", "Parent &", "storage", c32(192, 132, 252, 255)),
             ];
