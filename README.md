@@ -4,7 +4,10 @@
 
 # VEXPL — Voxel-Based File Explorer
 
-**VEXPL** is a native Rust 3D file and folder explorer built with Bevy and egui for **Windows** and **Linux**. Every folder (and compressed archive) is rendered as a 6-sided interactive voxel connected by translucent, refractive 90° optical pipes on a fixed straight-ahead camera.
+> **Status: Pre-Alpha / Active Development**
+> VEXPL has not reached its first alpha release yet. Core interactions, voxel face layouts, UI panels, and platform integrations are actively evolving as the design takes shape—expect breaking changes and rapid iteration.
+
+**VEXPL** is an experimental native Rust 3D file and folder explorer built with Bevy and egui for **Windows** and **Linux**. Every folder (and compressed archive) is rendered as a 6-sided interactive voxel connected by translucent, refractive 90° optical pipes on a fixed straight-ahead camera.
 
 ---
 
