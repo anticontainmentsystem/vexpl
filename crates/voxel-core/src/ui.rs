@@ -5712,6 +5712,20 @@ fn render_modals(
                     }
                 }
             }
+
+            // Minimal bottom-left tech credit
+            egui::Area::new(egui::Id::new("vexpl_hero_stage_credit"))
+                .anchor(egui::Align2::LEFT_BOTTOM, [28.0, -22.0])
+                .interactable(false)
+                .order(egui::Order::Middle)
+                .show(ctx, |area| {
+                    area.label(
+                        egui::RichText::new("Built with Rust & Bevy")
+                            .monospace()
+                            .size(10.5)
+                            .color(c32(148, 163, 184, 210)),
+                    );
+                });
         }
 
         let mut keep_open = ui.show_onboarding;
