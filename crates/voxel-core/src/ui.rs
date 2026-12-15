@@ -5713,18 +5713,35 @@ fn render_modals(
                 }
             }
 
-            // Minimal bottom-left tech credit
+            // Bottom-left outlined Rust & Bevy credit badge
             egui::Area::new(egui::Id::new("vexpl_hero_stage_credit"))
-                .anchor(egui::Align2::LEFT_BOTTOM, [28.0, -22.0])
+                .anchor(egui::Align2::LEFT_BOTTOM, [30.0, -24.0])
                 .interactable(false)
                 .order(egui::Order::Middle)
                 .show(ctx, |area| {
-                    area.label(
-                        egui::RichText::new("Built with Rust & Bevy")
-                            .monospace()
-                            .size(10.5)
-                            .color(c32(148, 163, 184, 210)),
-                    );
+                    egui::Frame::NONE
+                        .fill(c32(8, 12, 20, 212))
+                        .stroke(egui::Stroke::new(1.0_f32, c32(125, 211, 252, 72)))
+                        .corner_radius(egui::CornerRadius::ZERO)
+                        .inner_margin(egui::Margin::symmetric(14, 10))
+                        .show(area, |hud| {
+                            hud.horizontal(|h| {
+                                let dot_a = (150.0 + pulse01 * 105.0) as u8;
+                                h.label(
+                                    egui::RichText::new("■")
+                                        .monospace()
+                                        .size(11.0)
+                                        .color(c32(127, 227, 181, dot_a)),
+                                );
+                                h.label(
+                                    egui::RichText::new("BUILT ON RUST & BEVY")
+                                        .monospace()
+                                        .strong()
+                                        .size(11.0)
+                                        .color(cyan),
+                                );
+                            });
+                        });
                 });
         }
 
