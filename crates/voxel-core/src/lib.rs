@@ -220,10 +220,28 @@ fn apply_initial_window_layout_system(
     };
     layout_state.done = true;
 
-    let Some(mon) = winit_win
+    // Fallback to matching available_monitors() when primary_monitor() is None (e.g. Linux XWayland/WSLg)
+    let outer_pos = winit_win.outer_position().ok();
+    let mon = winit_win
         .current_monitor()
         .or_else(|| winit_win.primary_monitor())
-    else {
+        .or_else(|| {
+            let all: Vec<_> = winit_win.available_monitors().collect();
+            if let Some(op) = outer_pos {
+                if let Some(m) = all.iter().find(|m| {
+                    let mp = m.position();
+                    let ms = m.size();
+                    op.x >= mp.x
+                        && op.x < mp.x + ms.width as i32
+                        && op.y >= mp.y
+                        && op.y < mp.y + ms.height as i32
+                }) {
+                    return Some(m.clone());
+                }
+            }
+            all.into_iter().next()
+        });
+    let Some(mon) = mon else {
         return;
     };
 
@@ -252,6 +270,10 @@ fn apply_initial_window_layout_system(
     let x = mon_pos.x + (mon_phys.width.saturating_sub(outer_w) / 2) as i32;
     let y = mon_pos.y + (usable_h.saturating_sub(outer_h) / 2) as i32;
 
+    info!(
+        "Centering window {}x{} on monitor {}x{}+{}+{} (scale={:.2}) -> ({}, {})",
+        final_w, final_h, mon_phys.width, mon_phys.height, mon_pos.x, mon_pos.y, scale, x, y
+    );
     winit_win.set_outer_position(winit::dpi::PhysicalPosition::new(x, y));
 }
 
