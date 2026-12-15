@@ -105,6 +105,14 @@ pub fn run_app(platform: Arc<dyn PlatformAdapter>) {
         ),
     };
 
+    // On Linux/WSLg (typically 1.0x DPI), start at 1540x850 so the physical window matches Windows (1280x720 @ 1.25x = 1600x900)
+    // without triggering an XWayland/Vulkan post-startup swapchain resize!
+    let initial_res: (f32, f32) = if cfg!(target_os = "linux") {
+        (1540.0, 850.0)
+    } else {
+        (1280.0, 720.0)
+    };
+
     App::new()
         .insert_resource(ClearColor(Color::srgb(0.031, 0.047, 0.078)))
         .insert_resource(AmbientLight {
@@ -123,7 +131,7 @@ pub fn run_app(platform: Arc<dyn PlatformAdapter>) {
         .add_plugins(DefaultPlugins.set(WindowPlugin {
             primary_window: Some(Window {
                 title,
-                resolution: (1280.0_f32, 720.0_f32).into(),
+                resolution: initial_res.into(),
                 position: WindowPosition::Centered(MonitorSelection::Primary),
                 present_mode: bevy::window::PresentMode::AutoVsync,
                 window_theme: Some(bevy::window::WindowTheme::Dark),
@@ -223,25 +231,27 @@ fn apply_initial_window_layout_system(
     let mon_phys = mon.size();
     let mon_pos = mon.position();
     let max_w = (mon_phys.width as f64 * 0.90) as u32;
-    let max_h = (mon_phys.height as f64 * 0.82) as u32;
-    // Consistent physical footprint across Windows (125% DPI) & Linux/WSLg (100% DPI)
-    let ideal_w = ((mon_phys.width as f64 * 0.83) as u32).clamp(1120, 1680);
-    let ideal_h = ((mon_phys.height as f64 * 0.80) as u32).clamp(660, 940);
-    let target_w = ideal_w.min(max_w);
-    let target_h = ideal_h.min(max_h);
+    let max_h = (mon_phys.height as f64 * 0.84) as u32;
 
-    // Update Bevy's own Window resolution so Bevy never reverts winit's size
-    win.resolution
-        .set((target_w as f32) / (scale as f32), (target_h as f32) / (scale as f32));
+    let cur = winit_win.inner_size();
+    let mut final_w = cur.width;
+    let mut final_h = cur.height;
 
-    let outer_w = target_w + (16.0 * scale) as u32;
-    let outer_h = target_h + (40.0 * scale) as u32;
+    // Only clamp downward if the initial window exceeds the usable monitor area (avoids XWayland Vulkan swapchain crash)
+    if cur.width > max_w || cur.height > max_h {
+        final_w = cur.width.min(max_w);
+        final_h = cur.height.min(max_h);
+        win.resolution
+            .set((final_w as f32) / (scale as f32), (final_h as f32) / (scale as f32));
+    }
+
+    let outer_w = final_w + (16.0 * scale) as u32;
+    let outer_h = final_h + (40.0 * scale) as u32;
     let taskbar_pad = (48.0 * scale) as u32;
     let usable_h = mon_phys.height.saturating_sub(taskbar_pad);
     let x = mon_pos.x + (mon_phys.width.saturating_sub(outer_w) / 2) as i32;
     let y = mon_pos.y + (usable_h.saturating_sub(outer_h) / 2) as i32;
 
-    win.position = WindowPosition::At(IVec2::new(x, y));
     winit_win.set_outer_position(winit::dpi::PhysicalPosition::new(x, y));
 }
 
