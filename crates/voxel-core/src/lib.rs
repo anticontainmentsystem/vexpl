@@ -119,6 +119,7 @@ pub fn run_app(platform: Arc<dyn PlatformAdapter>) {
                 resolution: (1280.0_f32, 720.0_f32).into(),
                 position: WindowPosition::Centered(MonitorSelection::Primary),
                 present_mode: bevy::window::PresentMode::AutoVsync,
+                window_theme: Some(bevy::window::WindowTheme::Dark),
                 ..default()
             }),
             ..default()
@@ -186,16 +187,19 @@ fn setup_window_icon(
                 let mon_pos = mon.position();
                 let max_w = (mon_phys.width as f64 * 0.90) as u32;
                 let max_h = (mon_phys.height as f64 * 0.82) as u32;
+                // Match physical window footprint consistently across Windows & Linux regardless of DPI
+                let ideal_w = ((mon_phys.width as f64 * 0.83) as u32).clamp(1120, 1680);
+                let ideal_h = ((mon_phys.height as f64 * 0.80) as u32).clamp(660, 940);
+                let target_w = ideal_w.min(max_w);
+                let target_h = ideal_h.min(max_h);
                 let cur = winit_win.inner_size();
-                let clamped_w = cur.width.min(max_w);
-                let clamped_h = cur.height.min(max_h);
-                if clamped_w != cur.width || clamped_h != cur.height {
+                if target_w != cur.width || target_h != cur.height {
                     let _ = winit_win.request_inner_size(winit::dpi::PhysicalSize::new(
-                        clamped_w, clamped_h,
+                        target_w, target_h,
                     ));
                 }
-                let outer_w = clamped_w + (16.0 * scale) as u32;
-                let outer_h = clamped_h + (40.0 * scale) as u32;
+                let outer_w = target_w + (16.0 * scale) as u32;
+                let outer_h = target_h + (40.0 * scale) as u32;
                 let taskbar_pad = (48.0 * scale) as u32;
                 let usable_h = mon_phys.height.saturating_sub(taskbar_pad);
                 let x = mon_pos.x + (mon_phys.width.saturating_sub(outer_w) / 2) as i32;

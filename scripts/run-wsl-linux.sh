@@ -31,6 +31,12 @@ fi
 
 # 3. Build & run voxel-linux using a fast Linux-native target dir (avoids colliding with Windows target/)
 export CARGO_TARGET_DIR="$HOME/.cache/voxel-explorer-target"
+# Prefer dark decorations & GTK dialogs on Linux/WSLg
+export GTK_THEME="${GTK_THEME:-Adwaita:dark}"
+# Prefer X11 backend under WSLg so window centering (set_outer_position) works reliably
+if [ -n "${WSL_DISTRO_NAME:-}" ] && [ -z "${WINIT_UNIX_BACKEND:-}" ]; then
+  export WINIT_UNIX_BACKEND=x11
+fi
 cd "$REPO"
 echo "[3/3] Launching VEXPL from $REPO..."
 exec cargo run -p voxel-linux
