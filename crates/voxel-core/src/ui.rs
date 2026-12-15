@@ -2416,7 +2416,7 @@ pub fn render_hud_system(
                                         (FaceKind::Left, [0xa3, 0xe6, 0x35], "Left ←", "Create & paste folders/files"),
                                         (FaceKind::Right, [0xe2, 0xe8, 0xf0], "Right →", "Open, edit & preview files"),
                                         (FaceKind::Top, [0x34, 0xd3, 0x99], "Top ↑", "Deep subtree hierarchy"),
-                                        (FaceKind::Bottom, [0xc0, 0x84, 0xfc], "Bot ↓", "Parent, anchor & storage"),
+                                        (FaceKind::Bottom, [0xc0, 0x84, 0xfc], "Bottom ↓", "Parent, anchor & storage"),
                                     ];
                                     for (fk, rgb, key, desc) in rows {
                                         let is_active = state.active_face == fk;
