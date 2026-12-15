@@ -42,6 +42,26 @@ pub struct OnboardingPulsePacket {
 }
 
 #[derive(Component)]
+pub struct OnboardingHoloItem {
+    pub base_x: f32,
+    pub base_z: f32,
+    pub phase: f32,
+    pub speed: f32,
+    pub sway_amp: f32,
+    pub base_scale: Vec3,
+}
+
+#[derive(Component)]
+pub struct OnboardingVoxelParticle {
+    pub start_pos: Vec3,
+    pub drift_dir: Vec2,
+    pub phase: f32,
+    pub speed: f32,
+    pub rise_height: f32,
+    pub base_size: f32,
+}
+
+#[derive(Component)]
 pub struct PipeVisual {
     pub route_targets: Vec<NodeId>,
     pub base_color: Color,
@@ -1885,17 +1905,47 @@ pub fn animate_voxel_and_pipe_travel_system(
     }
 }
 
-/// Spawns and animates the live 3D VEXPL Brand Hero Trio (3 equally sized, aligned obsidian voxels
-/// with glowing Sky Cyan & Mint edges connected by a rigidly docked refractive 90° mint glass T-pipe
-/// and streaming HDR data pulses) while on the first-run welcome screen.
-#[allow(clippy::too_many_arguments)]
+/// Spawns and animates the live 3D VEXPL Brand Hero Trio (3 hollow glass-framed obsidian voxels
+/// with upward-phasing holographic files, code lines, and drifting dissolving micro-particles inside,
+/// connected by a rigidly docked refractive 90° mint glass T-pipe and streaming HDR data pulses).
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn onboarding_hero_system(
     mut commands: Commands,
     time: Res<Time>,
     state: Res<VoxelWorldState>,
     hero_entities: Query<Entity, With<OnboardingHeroEntity>>,
-    mut rig_q: Query<(&OnboardingHeroRig, &mut Transform), Without<OnboardingPulsePacket>>,
-    mut pulses_q: Query<(&OnboardingPulsePacket, &mut Transform), Without<OnboardingHeroRig>>,
+    mut rig_q: Query<
+        (&OnboardingHeroRig, &mut Transform),
+        (
+            Without<OnboardingPulsePacket>,
+            Without<OnboardingHoloItem>,
+            Without<OnboardingVoxelParticle>,
+        ),
+    >,
+    mut pulses_q: Query<
+        (&OnboardingPulsePacket, &mut Transform),
+        (
+            Without<OnboardingHeroRig>,
+            Without<OnboardingHoloItem>,
+            Without<OnboardingVoxelParticle>,
+        ),
+    >,
+    mut holo_q: Query<
+        (&OnboardingHoloItem, &mut Transform),
+        (
+            Without<OnboardingHeroRig>,
+            Without<OnboardingPulsePacket>,
+            Without<OnboardingVoxelParticle>,
+        ),
+    >,
+    mut particles_q: Query<
+        (&OnboardingVoxelParticle, &mut Transform),
+        (
+            Without<OnboardingHeroRig>,
+            Without<OnboardingPulsePacket>,
+            Without<OnboardingHoloItem>,
+        ),
+    >,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
@@ -1915,14 +1965,18 @@ pub fn onboarding_hero_system(
     if hero_entities.is_empty() {
         let cyan = Color::srgb_u8(125, 211, 252); // VEXPL Ice Sky Cyan #7DD3FC
         let mint = Color::srgb_u8(127, 227, 181); // VEXPL Luminous Mint #7FE3B5
+        let ice_white = Color::srgb_u8(239, 247, 255);
+        let lime = Color::srgb_u8(163, 230, 53);
+        let amber = Color::srgb_u8(251, 191, 36);
 
-        let core_mat = materials.add(StandardMaterial {
-            base_color: Color::srgba(0.032, 0.050, 0.088, 0.95),
-            perceptual_roughness: 0.22,
-            metallic: 0.25,
-            reflectance: 0.78,
-            clearcoat: 0.85,
-            clearcoat_perceptual_roughness: 0.12,
+        // Crystal-clear hollow glass shell so the holographic files, code & particles shine inside!
+        let hollow_shell_mat = materials.add(StandardMaterial {
+            base_color: Color::srgba(0.05, 0.11, 0.19, 0.11),
+            emissive: LinearRgba::from(cyan) * 0.06,
+            alpha_mode: AlphaMode::Blend,
+            perceptual_roughness: 0.08,
+            metallic: 0.1,
+            reflectance: 0.8,
             ..default()
         });
         let cyan_edge_mat = materials.add(StandardMaterial {
@@ -1939,23 +1993,64 @@ pub fn onboarding_hero_system(
             metallic: 0.3,
             ..default()
         });
-        let inner_glass_mat = materials.add(StandardMaterial {
-            base_color: Color::srgba(0.49, 0.83, 0.99, 0.14),
-            emissive: LinearRgba::from(cyan) * 0.22,
+
+        // Holographic file sheet & glowing code-line materials
+        let file_card_mat = materials.add(StandardMaterial {
+            base_color: Color::srgba(0.06, 0.16, 0.26, 0.42),
+            emissive: LinearRgba::from(cyan) * 0.28,
             alpha_mode: AlphaMode::Blend,
-            perceptual_roughness: 0.1,
+            unlit: true,
+            ..default()
+        });
+        let code_cyan_mat = materials.add(StandardMaterial {
+            base_color: cyan,
+            emissive: LinearRgba::from(cyan) * 2.5,
+            unlit: false,
+            ..default()
+        });
+        let code_mint_mat = materials.add(StandardMaterial {
+            base_color: mint,
+            emissive: LinearRgba::from(mint) * 2.6,
+            unlit: false,
+            ..default()
+        });
+        let code_white_mat = materials.add(StandardMaterial {
+            base_color: ice_white,
+            emissive: LinearRgba::from(ice_white) * 2.2,
+            unlit: false,
+            ..default()
+        });
+        let code_lime_mat = materials.add(StandardMaterial {
+            base_color: lime,
+            emissive: LinearRgba::from(lime) * 2.3,
+            unlit: false,
+            ..default()
+        });
+        let code_amber_mat = materials.add(StandardMaterial {
+            base_color: amber,
+            emissive: LinearRgba::from(amber) * 2.2,
+            unlit: false,
             ..default()
         });
 
         // All 3 cubes share identical size (1.56) and parallel alignment — matching the VEXPL icon
         let size = 1.56_f32;
         let half = size * 0.5; // 0.78
-        let t_edge = 0.052_f32;
+        let t_edge = 0.050_f32;
         let ex = meshes.add(Cuboid::new(size + t_edge, t_edge, t_edge));
         let ey = meshes.add(Cuboid::new(t_edge, size + t_edge, t_edge));
         let ez = meshes.add(Cuboid::new(t_edge, t_edge, size + t_edge));
-        let body_mesh = meshes.add(Cuboid::new(size * 0.94, size * 0.94, size * 0.94));
-        let inner_mesh = meshes.add(Cuboid::new(size * 0.52, size * 0.52, size * 0.52));
+        let hollow_shell_mesh = meshes.add(Cuboid::new(size * 0.96, size * 0.96, size * 0.96));
+
+        // Shared unit meshes for holographic file cards, code lines, and micro-voxel particles
+        let unit_card_mesh = meshes.add(Cuboid::new(0.38, 0.44, 0.012));
+        let card_header_mesh = meshes.add(Cuboid::new(0.38, 0.055, 0.016));
+        let card_line_a = meshes.add(Cuboid::new(0.28, 0.026, 0.016));
+        let card_line_b = meshes.add(Cuboid::new(0.20, 0.026, 0.016));
+        let card_line_c = meshes.add(Cuboid::new(0.31, 0.026, 0.016));
+        let card_line_d = meshes.add(Cuboid::new(0.16, 0.026, 0.016));
+        let code_strip_mesh = meshes.add(Cuboid::new(1.0, 0.028, 0.014));
+        let particle_mesh = meshes.add(Cuboid::new(1.0, 1.0, 1.0));
 
         let glass_mat = make_glass_pipe_material(mint, &mut materials);
         let core_pipe_mat = make_inner_core_material(mint, &mut materials);
@@ -1990,6 +2085,14 @@ pub fn onboarding_hero_system(
         let p_left_bot = Vec3::new(-1.82, left_child_pos.y - half, 0.0); // (-1.82, 0.78, 0.0)
         let p_right_bot = Vec3::new(1.82, right_child_pos.y - half, 0.0); // (1.82, 0.78, 0.0)
 
+        let code_palette = [
+            code_cyan_mat.clone(),
+            code_mint_mat.clone(),
+            code_white_mat.clone(),
+            code_lime_mat.clone(),
+            code_amber_mat.clone(),
+        ];
+
         commands
             .spawn((
                 OnboardingHeroEntity,
@@ -1999,21 +2102,19 @@ pub fn onboarding_hero_system(
                 Visibility::default(),
             ))
             .with_children(|rig| {
-                // 1. Spawn the 3 perfectly parallel, equal-sized VEXPL voxels
+                // 1. Spawn the 3 hollow, equal-sized VEXPL voxels with upward-phasing files, code & particles inside!
                 for (idx, pos) in [parent_pos, left_child_pos, right_child_pos]
                     .into_iter()
                     .enumerate()
                 {
                     let is_parent = idx == 0;
+                    let node_seed = (idx as f32) * 0.37;
                     rig.spawn((Transform::from_translation(pos), Visibility::default()))
                         .with_children(|cube| {
+                            // Ultra-clean hollow glass outer shell
                             cube.spawn((
-                                Mesh3d(body_mesh.clone()),
-                                MeshMaterial3d(core_mat.clone()),
-                            ));
-                            cube.spawn((
-                                Mesh3d(inner_mesh.clone()),
-                                MeshMaterial3d(inner_glass_mat.clone()),
+                                Mesh3d(hollow_shell_mesh.clone()),
+                                MeshMaterial3d(hollow_shell_mat.clone()),
                             ));
 
                             // 12 crisp architectural edges: symmetrical sky-cyan frame + mint top-face accents
@@ -2058,6 +2159,127 @@ pub fn onboarding_hero_system(
                                         Transform::from_xyz(sx, sy, 0.0),
                                     ));
                                 }
+                            }
+
+                            // 1a. Upward-phasing holographic FILE CARDS (with glowing header + indented code lines!)
+                            let card_slots = [
+                                (-0.24_f32, 0.16_f32, 0.05_f32, 0.21_f32),
+                                (0.24_f32, -0.14_f32, 0.30_f32, 0.23_f32),
+                                (0.04_f32, 0.26_f32, 0.56_f32, 0.19_f32),
+                                (-0.18_f32, -0.24_f32, 0.81_f32, 0.22_f32),
+                            ];
+                            for (ci, (bx, bz, cphase, cspeed)) in card_slots.into_iter().enumerate() {
+                                let hdr_mat = code_palette[(idx + ci) % code_palette.len()].clone();
+                                let ln_mat_a = code_palette[(idx + ci + 1) % 3].clone();
+                                let ln_mat_b = code_palette[(idx + ci + 2) % 3].clone();
+                                cube.spawn((
+                                    OnboardingHoloItem {
+                                        base_x: bx,
+                                        base_z: bz,
+                                        phase: (cphase + node_seed).fract(),
+                                        speed: cspeed,
+                                        sway_amp: 0.028,
+                                        base_scale: Vec3::ONE,
+                                    },
+                                    Transform::from_xyz(bx, -0.5, bz),
+                                    Visibility::default(),
+                                ))
+                                .with_children(|card| {
+                                    card.spawn((
+                                        Mesh3d(unit_card_mesh.clone()),
+                                        MeshMaterial3d(file_card_mat.clone()),
+                                    ));
+                                    card.spawn((
+                                        Mesh3d(card_header_mesh.clone()),
+                                        MeshMaterial3d(hdr_mat),
+                                        Transform::from_xyz(0.0, 0.19, 0.002),
+                                    ));
+                                    card.spawn((
+                                        Mesh3d(card_line_a.clone()),
+                                        MeshMaterial3d(ln_mat_a.clone()),
+                                        Transform::from_xyz(-0.02, 0.08, 0.002),
+                                    ));
+                                    card.spawn((
+                                        Mesh3d(card_line_b.clone()),
+                                        MeshMaterial3d(ln_mat_b.clone()),
+                                        Transform::from_xyz(-0.04, 0.00, 0.002),
+                                    ));
+                                    card.spawn((
+                                        Mesh3d(card_line_c.clone()),
+                                        MeshMaterial3d(ln_mat_a),
+                                        Transform::from_xyz(0.00, -0.08, 0.002),
+                                    ));
+                                    card.spawn((
+                                        Mesh3d(card_line_d.clone()),
+                                        MeshMaterial3d(ln_mat_b),
+                                        Transform::from_xyz(-0.06, -0.15, 0.002),
+                                    ));
+                                });
+                            }
+
+                            // 1b. Upward-phasing luminous CODE-LINE RIBBONS gliding through the hollow chamber
+                            let code_lines = [
+                                (-0.10_f32, 0.02_f32, 0.56_f32, 0.08_f32, 0.28_f32),
+                                (0.14_f32, -0.20_f32, 0.40_f32, 0.19_f32, 0.31_f32),
+                                (-0.18_f32, 0.28_f32, 0.46_f32, 0.32_f32, 0.26_f32),
+                                (0.06_f32, 0.10_f32, 0.62_f32, 0.44_f32, 0.29_f32),
+                                (-0.06_f32, -0.30_f32, 0.34_f32, 0.57_f32, 0.33_f32),
+                                (0.20_f32, 0.22_f32, 0.38_f32, 0.69_f32, 0.27_f32),
+                                (-0.22_f32, -0.06_f32, 0.48_f32, 0.81_f32, 0.30_f32),
+                                (0.02_f32, -0.14_f32, 0.52_f32, 0.93_f32, 0.25_f32),
+                            ];
+                            for (li, (lx, lz, lw, lphase, lspeed)) in
+                                code_lines.into_iter().enumerate()
+                            {
+                                let mat = code_palette[(idx * 2 + li) % code_palette.len()].clone();
+                                cube.spawn((
+                                    OnboardingHoloItem {
+                                        base_x: lx,
+                                        base_z: lz,
+                                        phase: (lphase + node_seed * 1.3).fract(),
+                                        speed: lspeed,
+                                        sway_amp: 0.022,
+                                        base_scale: Vec3::new(lw, 1.0, 1.0),
+                                    },
+                                    Mesh3d(code_strip_mesh.clone()),
+                                    MeshMaterial3d(mat),
+                                    Transform::from_xyz(lx, -0.5, lz),
+                                ));
+                            }
+
+                            // 1c. Dissolving micro-voxel PARTICLES drifting upward and evaporating from the phasing code!
+                            for pi in 0..28usize {
+                                let fi = pi as f32;
+                                // Deterministic well-distributed pseudo-random offsets inside each hollow cube
+                                let h1 = ((fi * 12.9898 + idx as f32 * 78.233).sin() * 43758.5453)
+                                    .fract()
+                                    .abs();
+                                let h2 = ((fi * 93.9898 + idx as f32 * 41.137).sin() * 24634.6345)
+                                    .fract()
+                                    .abs();
+                                let h3 = ((fi * 47.1234 + idx as f32 * 19.713).sin() * 19384.2134)
+                                    .fract()
+                                    .abs();
+                                let sx = (h1 - 0.5) * 1.05;
+                                let sz = (h2 - 0.5) * 1.05;
+                                let sy = 0.02 + h3 * 0.46; // born in upper hollow interior as files dissolve
+                                let drift_x = (h1 - 0.5) * 0.42;
+                                let drift_z = (h2 - 0.5) * 0.42;
+                                let p_mat = code_palette[(pi + idx) % code_palette.len()].clone();
+                                cube.spawn((
+                                    OnboardingVoxelParticle {
+                                        start_pos: Vec3::new(sx, sy, sz),
+                                        drift_dir: Vec2::new(drift_x, drift_z),
+                                        phase: (fi / 28.0 + node_seed).fract(),
+                                        speed: 0.30 + h3 * 0.24,
+                                        rise_height: 0.62 + h1 * 0.48,
+                                        base_size: 0.024 + h2 * 0.024,
+                                    },
+                                    Mesh3d(particle_mesh.clone()),
+                                    MeshMaterial3d(p_mat),
+                                    Transform::from_xyz(sx, sy, sz)
+                                        .with_scale(Vec3::splat(0.001)),
+                                ));
                             }
                         });
                 }
@@ -2136,6 +2358,61 @@ pub fn onboarding_hero_system(
         let yaw = rig.base_yaw + (t * 0.42).sin() * 0.22;
         let pitch = 0.15 + (t * 0.34).cos() * 0.04;
         tf.rotation = Quat::from_euler(EulerRot::YXZ, yaw, pitch, 0.0);
+    }
+
+    // Animate upward-phasing holographic file sheets & code lines inside each hollow voxel!
+    for (item, mut tf) in holo_q.iter_mut() {
+        let u = (t * item.speed + item.phase).fract();
+        let y = -0.60 + u * 1.24; // glides cleanly upward from bottom to top of the hollow voxel
+        let drift_x = (t * 1.3 + item.phase * 6.283).sin() * item.sway_amp;
+        tf.translation = Vec3::new(item.base_x + drift_x, y, item.base_z);
+
+        // Smooth holographic phase-in at bottom, crisp hold in middle, vertical-stretch dissolve at top!
+        let (sx, sy, sz) = if u < 0.20 {
+            let p = u / 0.20;
+            let ease = p * p * (3.0 - 2.0 * p);
+            (ease, ease, ease)
+        } else if u > 0.72 {
+            let p = (u - 0.72) / 0.28;
+            let fade = (1.0 - p).max(0.0);
+            let width_dissolve = fade * fade;
+            let stretch_y = fade * (1.0 + p * 0.55);
+            (width_dissolve, stretch_y, fade)
+        } else {
+            let shimmer = 0.96 + 0.04 * (t * 7.5 + item.phase * 14.0).sin();
+            (shimmer, 1.0, 1.0)
+        };
+        tf.scale = Vec3::new(
+            (item.base_scale.x * sx).max(0.0001),
+            (item.base_scale.y * sy).max(0.0001),
+            (item.base_scale.z * sz).max(0.0001),
+        );
+    }
+
+    // Animate dissolving micro-voxel particles drifting upward & evaporating out of each hollow voxel!
+    for (pt, mut tf) in particles_q.iter_mut() {
+        let u = (t * pt.speed + pt.phase).fract();
+        let ease_out = 1.0 - (1.0 - u).powi(2);
+        let swirl_x = (t * 2.2 + pt.phase * 12.0).sin() * 0.06 * u;
+        let swirl_z = (t * 1.9 + pt.phase * 9.0).cos() * 0.06 * u;
+        tf.translation = Vec3::new(
+            pt.start_pos.x + pt.drift_dir.x * ease_out + swirl_x,
+            pt.start_pos.y + pt.rise_height * u,
+            pt.start_pos.z + pt.drift_dir.y * ease_out + swirl_z,
+        );
+        tf.rotation = Quat::from_euler(
+            EulerRot::XYZ,
+            t * 1.8 + pt.phase * 6.0,
+            t * 2.3 + pt.phase * 4.0,
+            t * 1.5,
+        );
+        // Quick pop-in, then smooth shrink into digital dust as it rises out the top
+        let env = if u < 0.14 {
+            u / 0.14
+        } else {
+            ((1.0 - u) / 0.86).powf(1.35)
+        };
+        tf.scale = Vec3::splat((pt.base_size * env).max(0.0001));
     }
 
     // Animate in-pipe light pulses along exact local T-pipe coordinates
