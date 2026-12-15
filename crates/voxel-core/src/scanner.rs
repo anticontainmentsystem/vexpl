@@ -1017,7 +1017,7 @@ pub struct LiveFsService {
 
 impl LiveFsService {
     pub fn spawn(
-        initial_root: PathBuf,
+        initial_root: Option<PathBuf>,
         initial_include_system: bool,
         initial_include_symlinks: bool,
         platform: Arc<dyn PlatformAdapter>,
@@ -1026,7 +1026,7 @@ impl LiveFsService {
         let (cmd_tx, cmd_rx) = mpsc::channel::<WatcherCommand>();
 
         thread::spawn(move || {
-            let mut root_path = initial_root;
+            let mut root_path: Option<PathBuf> = initial_root;
             let mut include_system = initial_include_system;
             let mut include_symlinks = initial_include_symlinks;
             let mut watch_paused = false;
@@ -1047,16 +1047,6 @@ impl LiveFsService {
                 }
             };
 
-            let _ = send_scan(
-                &tx,
-                &root_path,
-                include_system,
-                include_symlinks,
-                generation,
-                &custom_rules,
-                &platform,
-            );
-
             let make_watcher = |watch_root: &Path| {
                 let (ev_tx, ev_rx) = mpsc::channel::<notify::Result<Event>>();
                 let mut watcher: Option<RecommendedWatcher> =
@@ -1070,7 +1060,25 @@ impl LiveFsService {
                 (watcher, ev_rx)
             };
 
-            let (mut _watcher, mut ev_rx) = make_watcher(&root_path);
+            let (mut _watcher, mut ev_rx): (
+                Option<RecommendedWatcher>,
+                Option<Receiver<notify::Result<Event>>>,
+            ) = if let Some(ref initial) = root_path {
+                let _ = send_scan(
+                    &tx,
+                    initial,
+                    include_system,
+                    include_symlinks,
+                    generation,
+                    &custom_rules,
+                    &platform,
+                );
+                let (w, rx_ev) = make_watcher(initial);
+                (w, Some(rx_ev))
+            } else {
+                (None, None)
+            };
+
             let skip_set: HashSet<&'static str> = SYSTEM_SKIP_DIRS.iter().copied().collect();
             let mut dirty_since: Option<Instant> = None;
             let debounce = Duration::from_millis(320);
@@ -1084,17 +1092,19 @@ impl LiveFsService {
                         } => {
                             include_system = inc_sys;
                             include_symlinks = inc_sym;
-                            generation += 1;
-                            if !send_scan(
-                                &tx,
-                                &root_path,
-                                include_system,
-                                include_symlinks,
-                                generation,
-                                &custom_rules,
-                                &platform,
-                            ) {
-                                return;
+                            if let Some(ref rp) = root_path {
+                                generation += 1;
+                                if !send_scan(
+                                    &tx,
+                                    rp,
+                                    include_system,
+                                    include_symlinks,
+                                    generation,
+                                    &custom_rules,
+                                    &platform,
+                                ) {
+                                    return;
+                                }
                             }
                             dirty_since = None;
                         }
@@ -1112,21 +1122,23 @@ impl LiveFsService {
                                 )));
                                 continue;
                             }
-                            root_path = new_root;
-                            let (new_w, new_ev_rx) = make_watcher(&root_path);
+                            let (new_w, new_ev_rx) = make_watcher(&new_root);
                             _watcher = new_w;
-                            ev_rx = new_ev_rx;
+                            ev_rx = Some(new_ev_rx);
+                            root_path = Some(new_root);
                             generation += 1;
-                            if !send_scan(
-                                &tx,
-                                &root_path,
-                                include_system,
-                                include_symlinks,
-                                generation,
-                                &custom_rules,
-                                &platform,
-                            ) {
-                                return;
+                            if let Some(ref rp) = root_path {
+                                if !send_scan(
+                                    &tx,
+                                    rp,
+                                    include_system,
+                                    include_symlinks,
+                                    generation,
+                                    &custom_rules,
+                                    &platform,
+                                ) {
+                                    return;
+                                }
                             }
                             dirty_since = None;
                         }
@@ -1138,17 +1150,19 @@ impl LiveFsService {
                             custom_rules = rules;
                             include_system = inc_sys;
                             include_symlinks = inc_sym;
-                            generation += 1;
-                            if !send_scan(
-                                &tx,
-                                &root_path,
-                                include_system,
-                                include_symlinks,
-                                generation,
-                                &custom_rules,
-                                &platform,
-                            ) {
-                                return;
+                            if let Some(ref rp) = root_path {
+                                generation += 1;
+                                if !send_scan(
+                                    &tx,
+                                    rp,
+                                    include_system,
+                                    include_symlinks,
+                                    generation,
+                                    &custom_rules,
+                                    &platform,
+                                ) {
+                                    return;
+                                }
                             }
                             dirty_since = None;
                         }
@@ -1161,41 +1175,43 @@ impl LiveFsService {
                     }
                 }
 
-                while let Ok(ev_res) = ev_rx.try_recv() {
-                    if watch_paused {
-                        continue;
-                    }
-                    if let Ok(ev) = ev_res {
-                        let is_relevant_kind = matches!(
-                            ev.kind,
-                            EventKind::Create(_) | EventKind::Remove(_) | EventKind::Modify(_)
-                        );
-                        if !is_relevant_kind {
+                if let (Some(ref rp), Some(ref rx_ev)) = (root_path.as_ref(), ev_rx.as_ref()) {
+                    while let Ok(ev_res) = rx_ev.try_recv() {
+                        if watch_paused {
                             continue;
                         }
-                        if !include_system && event_only_in_skipped(&ev, &root_path, &skip_set) {
-                            continue;
-                        }
-                        if dirty_since.is_none() {
-                            dirty_since = Some(Instant::now());
+                        if let Ok(ev) = ev_res {
+                            let is_relevant_kind = matches!(
+                                ev.kind,
+                                EventKind::Create(_) | EventKind::Remove(_) | EventKind::Modify(_)
+                            );
+                            if !is_relevant_kind {
+                                continue;
+                            }
+                            if !include_system && event_only_in_skipped(&ev, rp, &skip_set) {
+                                continue;
+                            }
+                            if dirty_since.is_none() {
+                                dirty_since = Some(Instant::now());
+                            }
                         }
                     }
-                }
 
-                if let Some(since) = dirty_since {
-                    if since.elapsed() >= debounce {
-                        dirty_since = None;
-                        generation += 1;
-                        if !send_scan(
-                            &tx,
-                            &root_path,
-                            include_system,
-                            include_symlinks,
-                            generation,
-                            &custom_rules,
-                            &platform,
-                        ) {
-                            return;
+                    if let Some(since) = dirty_since {
+                        if since.elapsed() >= debounce {
+                            dirty_since = None;
+                            generation += 1;
+                            if !send_scan(
+                                &tx,
+                                rp,
+                                include_system,
+                                include_symlinks,
+                                generation,
+                                &custom_rules,
+                                &platform,
+                            ) {
+                                return;
+                            }
                         }
                     }
                 }

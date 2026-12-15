@@ -12,6 +12,7 @@ use crate::scanner::{
     Category, DirectFileEntry, NodeId, WatcherCommand, ALL_CATEGORIES,
 };
 use crate::scene::{face_label, VoxelWorldState, DEFAULT_CAMERA_Z, MAX_CAMERA_Z, MIN_CAMERA_Z};
+use crate::settings::AppSettings;
 use crate::textures::{FaceKind, VoxelTextureCache};
 use bevy::app::AppExit;
 use bevy::prelude::*;
@@ -127,6 +128,11 @@ pub struct UiState {
     pub style_applied: bool,
 
     // Menu modals & root picker state
+    pub show_onboarding: bool,
+    pub onboarding_path_input: String,
+    pub onboarding_remember_root: bool,
+    pub browse_for_onboarding: bool,
+    pub persistent_notice: Option<(String, bool)>,
     pub show_set_root_modal: bool,
     pub set_root_input: String,
     pub pending_warn_root: Option<PathBuf>,
@@ -151,13 +157,23 @@ pub struct UiState {
     pub rustyfiles_exe: Option<PathBuf>,
     pub directlook_exe: Option<PathBuf>,
     pub inalterm_exe: Option<PathBuf>,
+    pub hyperdownload_exe: Option<PathBuf>,
+    pub hypertask_exe: Option<PathBuf>,
     pub rustyfiles_addon_installed: bool,
     pub follow_rustyfiles: bool,
+    pub sync_vexpl_to_rf: bool,
     pub follow_rf_auto_root: bool,
     pub last_rf_poll_time: f64,
     pub last_rf_seen_path: Option<PathBuf>,
+    pub last_vexpl_synced_path: Option<PathBuf>,
+    pub pending_vexpl_push: Option<(PathBuf, f64)>,
+    pub suppress_rf_pull_until: f64,
     pub pending_follow_target: Option<PathBuf>,
+    pub match_rf_accent: bool,
+    pub rf_accent_rgb: Option<[u8; 3]>,
+    pub last_rf_theme_poll: f64,
     pub rf_recent_cache: Vec<RustyFilesRecentFolder>,
+    pub rf_dialog_folders: Vec<(String, PathBuf)>,
     pub rf_ferry_peers: Vec<FerryPeer>,
     pub async_msg_tx: Sender<(String, bool)>,
     pub async_msg_rx: Mutex<Receiver<(String, bool)>>,
@@ -168,11 +184,16 @@ pub struct UiState {
 }
 
 impl UiState {
-    pub fn from_platform(platform: &dyn PlatformAdapter) -> Self {
+    pub fn from_platform(
+        platform: &dyn PlatformAdapter,
+        show_onboarding: bool,
+        saved_recent_roots: Vec<PathBuf>,
+    ) -> Self {
         let (browse_tx, browse_rx) = mpsc::channel();
         let (async_msg_tx, async_msg_rx) = mpsc::channel();
         let def_root = platform.default_root();
         let cfg_dir = platform.config_dir();
+        let recent_roots = saved_recent_roots;
         let rf_exe = platform.rustyfiles_path();
         let rf_recents = if rf_exe.is_some() {
             platform.rustyfiles_recent_folders(16)
@@ -183,6 +204,16 @@ impl UiState {
             platform.rustyfiles_ferry_peers()
         } else {
             Vec::new()
+        };
+        let rf_dialog_folders = if rf_exe.is_some() {
+            platform.rustyfiles_dialog_folders()
+        } else {
+            Vec::new()
+        };
+        let rf_accent_rgb = if rf_exe.is_some() {
+            platform.rustyfiles_accent_color()
+        } else {
+            None
         };
         let mut notifications = VecDeque::new();
         notifications.push_front(NotificationEntry {
@@ -240,10 +271,15 @@ impl UiState {
             minimap_dock: MinimapDock::Right,
             minimap_dragging: false,
             style_applied: false,
+            show_onboarding,
+            onboarding_path_input: def_root.to_string_lossy().to_string(),
+            onboarding_remember_root: true,
+            browse_for_onboarding: false,
+            persistent_notice: None,
             show_set_root_modal: false,
             set_root_input: def_root.to_string_lossy().to_string(),
             pending_warn_root: None,
-            recent_roots: vec![def_root],
+            recent_roots,
             show_help_controls: false,
             show_about_modal: false,
             show_hotkey_station: false,
@@ -262,13 +298,23 @@ impl UiState {
             rustyfiles_exe: rf_exe,
             directlook_exe: platform.rustyfiles_directlook_path(),
             inalterm_exe: platform.rustyfiles_inalterm_path(),
+            hyperdownload_exe: platform.rustyfiles_hyperdownload_path(),
+            hypertask_exe: platform.rustyfiles_hypertask_path(),
             rustyfiles_addon_installed: platform.is_installed_as_rustyfiles_addon(),
             follow_rustyfiles: false,
+            sync_vexpl_to_rf: false,
             follow_rf_auto_root: true,
             last_rf_poll_time: -10.0,
             last_rf_seen_path: None,
+            last_vexpl_synced_path: None,
+            pending_vexpl_push: None,
+            suppress_rf_pull_until: 0.0,
             pending_follow_target: None,
+            match_rf_accent: false,
+            rf_accent_rgb,
+            last_rf_theme_poll: -10.0,
             rf_recent_cache: rf_recents,
+            rf_dialog_folders,
             rf_ferry_peers,
             async_msg_tx,
             async_msg_rx: Mutex::new(async_msg_rx),
@@ -321,7 +367,8 @@ fn rgb32(rgb: [u8; 3]) -> egui::Color32 {
     egui::Color32::from_rgb(rgb[0], rgb[1], rgb[2])
 }
 
-fn apply_studio_theme(ctx: &egui::Context) {
+fn apply_studio_theme(ctx: &egui::Context, accent_override: Option<[u8; 3]>) {
+    let acc = accent_override.unwrap_or([56, 189, 248]);
     let mut visuals = egui::Visuals::dark();
     visuals.window_fill = c32(11, 17, 32, 228);
     visuals.panel_fill = c32(11, 17, 32, 224);
@@ -337,13 +384,13 @@ fn apply_studio_theme(ctx: &egui::Context) {
     visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0_f32, c32(148, 163, 184, 56));
     visuals.widgets.inactive.corner_radius = egui::CornerRadius::same(7);
     visuals.widgets.hovered.bg_fill = c32(51, 65, 85, 225);
-    visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, c32(56, 189, 248, 150));
+    visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, c32(acc[0], acc[1], acc[2], 175));
     visuals.widgets.hovered.corner_radius = egui::CornerRadius::same(7);
-    visuals.widgets.active.bg_fill = c32(56, 189, 248, 65);
-    visuals.widgets.active.bg_stroke = egui::Stroke::new(1.0_f32, c32(56, 189, 248, 220));
+    visuals.widgets.active.bg_fill = c32(acc[0], acc[1], acc[2], 70);
+    visuals.widgets.active.bg_stroke = egui::Stroke::new(1.0_f32, c32(acc[0], acc[1], acc[2], 235));
     visuals.widgets.active.corner_radius = egui::CornerRadius::same(7);
-    visuals.selection.bg_fill = c32(56, 189, 248, 70);
-    visuals.selection.stroke = egui::Stroke::new(1.0_f32, c32(56, 189, 248, 200));
+    visuals.selection.bg_fill = c32(acc[0], acc[1], acc[2], 76);
+    visuals.selection.stroke = egui::Stroke::new(1.0_f32, c32(acc[0], acc[1], acc[2], 220));
     ctx.set_visuals(visuals);
 }
 
@@ -362,12 +409,21 @@ pub fn render_hud_system(
     mut exit_writer: EventWriter<AppExit>,
 ) {
     let ctx = contexts.ctx_mut();
+    let now = time.elapsed_secs_f64();
     if !ui.style_applied {
-        apply_studio_theme(ctx);
+        apply_studio_theme(ctx, if ui.match_rf_accent { ui.rf_accent_rgb } else { None });
         ui.style_applied = true;
     }
 
-    let now = time.elapsed_secs_f64();
+    // Live RustyFiles accent theme poll every 2.0s ("One look with RustyFiles")
+    if ui.match_rf_accent && ui.rustyfiles_exe.is_some() && (now - ui.last_rf_theme_poll) > 2.0 {
+        ui.last_rf_theme_poll = now;
+        let fresh = platform.0.rustyfiles_accent_color();
+        if fresh != ui.rf_accent_rgb {
+            ui.rf_accent_rgb = fresh;
+            apply_studio_theme(ctx, ui.rf_accent_rgb);
+        }
+    }
 
     // Process keyboard-triggered actions from HotkeyStore
     let triggered: Vec<Action> = action_events.read().map(|e| e.0).collect();
@@ -459,8 +515,12 @@ pub fn render_hud_system(
         }
     }
 
-    // Live "Follow RustyFiles" camera sync (polls settings.toml session_tabs + folder_history.json every 0.25s)
-    if ui.follow_rustyfiles && ui.rustyfiles_exe.is_some() && (now - ui.last_rf_poll_time) > 0.25 {
+    // Live "Follow RustyFiles" camera sync (RustyFiles -> VEXPL, polls every 0.25s with anti-loop suppression)
+    if ui.follow_rustyfiles
+        && ui.rustyfiles_exe.is_some()
+        && now >= ui.suppress_rf_pull_until
+        && (now - ui.last_rf_poll_time) > 0.25
+    {
         ui.last_rf_poll_time = now;
         if let Some(active_rf_path) = platform.0.rustyfiles_active_folder() {
             let active_norm = normalize_path_cmp(&active_rf_path);
@@ -470,6 +530,9 @@ pub fn render_hud_system(
                 .map(|p| normalize_path_cmp(p));
             if prev_norm.as_deref() != Some(active_norm.as_str()) {
                 ui.last_rf_seen_path = Some(active_rf_path.clone());
+                // Record as already synced so VEXPL->RF direction won't echo it back!
+                ui.last_vexpl_synced_path = Some(active_rf_path.clone());
+                ui.pending_vexpl_push = None;
                 ui.rf_recent_cache = platform.0.rustyfiles_recent_folders(16);
 
                 let matched_id = state.tree.as_ref().and_then(|tree| {
@@ -498,10 +561,15 @@ pub fn render_hud_system(
                             false,
                         );
                     } else {
-                        // Switch directly to the exact RustyFiles folder so VEXPL focuses it
-                        // immediately without scanning an unexpectedly large parent directory.
                         ui.pending_follow_target = Some(active_rf_path.clone());
-                        apply_new_root(active_rf_path.clone(), &mut ui, &mut state, &fs_cmd, now);
+                        apply_new_root(
+                            active_rf_path.clone(),
+                            &platform,
+                            &mut ui,
+                            &mut state,
+                            &fs_cmd,
+                            now,
+                        );
                         ui.push_notification(
                             format!(
                                 "⚡ Switching root to follow RustyFiles → {}",
@@ -523,6 +591,63 @@ pub fn render_hud_system(
         }
     }
 
+    // Reverse live sync: VEXPL -> RustyFiles (0.55s settle debounce after pipe travel completes!)
+    if ui.sync_vexpl_to_rf
+        && ui.rustyfiles_exe.is_some()
+        && state.pipe_travel.is_none()
+        && !state.is_scanning
+    {
+        if let Some(ref tree) = state.tree {
+            let aid = state.active_id.min(tree.nodes.len().saturating_sub(1));
+            let cur_node = tree.node(aid);
+            let cur_path = cur_node.full_path.clone();
+            let cur_norm = normalize_path_cmp(&cur_path);
+            let synced_norm = ui
+                .last_vexpl_synced_path
+                .as_ref()
+                .map(|p| normalize_path_cmp(p));
+
+            if synced_norm.as_deref() != Some(cur_norm.as_str()) {
+                let arm_needed = ui
+                    .pending_vexpl_push
+                    .as_ref()
+                    .map_or(true, |(p, _)| normalize_path_cmp(p) != cur_norm);
+                if arm_needed {
+                    ui.pending_vexpl_push = Some((cur_path.clone(), now));
+                }
+            }
+
+            if let Some((push_path, armed_at)) = ui.pending_vexpl_push.clone() {
+                if (now - armed_at) >= 0.55 {
+                    ui.pending_vexpl_push = None;
+                    ui.last_vexpl_synced_path = Some(push_path.clone());
+                    ui.last_rf_seen_path = Some(push_path.clone());
+                    ui.suppress_rf_pull_until = now + 1.5;
+
+                    if platform.0.is_rustyfiles_running() {
+                        match platform.0.sync_folder_to_rustyfiles(&push_path) {
+                            Ok(_) => {
+                                let label = push_path
+                                    .file_name()
+                                    .map(|n| n.to_string_lossy().to_string())
+                                    .unwrap_or_else(|| push_path.to_string_lossy().to_string());
+                                ui.push_notification(
+                                    format!("⚡ Synced RustyFiles → {label}"),
+                                    false,
+                                );
+                            }
+                            Err(err) => {
+                                ui.push_notification(err, true);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    } else {
+        ui.pending_vexpl_push = None;
+    }
+
     // Check if background native OS folder browser returned a chosen folder
     let mut picked_root: Option<PathBuf> = None;
     if let Ok(rx) = ui.browse_rx.lock() {
@@ -532,11 +657,18 @@ pub fn render_hud_system(
     }
     if let Some(new_root) = picked_root {
         ui.browse_in_progress = false;
-        request_set_root(new_root, &platform, &mut ui, &mut state, &fs_cmd, now);
+        if ui.browse_for_onboarding && ui.show_onboarding {
+            ui.browse_for_onboarding = false;
+            ui.onboarding_path_input = new_root.to_string_lossy().to_string();
+        } else {
+            ui.browse_for_onboarding = false;
+            request_set_root(new_root, &platform, &mut ui, &mut state, &fs_cmd, now);
+        }
     }
 
     // Track whether egui owns pointer/keyboard.
-    let modal_open = ui.show_set_root_modal
+    let modal_open = ui.show_onboarding
+        || ui.show_set_root_modal
         || ui.pending_warn_root.is_some()
         || ui.show_hotkey_station
         || ui.show_file_rules_modal
@@ -709,10 +841,12 @@ pub fn render_hud_system(
                                         platform.0.is_installed_as_rustyfiles_addon();
                                     ui.context_menu_registered =
                                         platform.0.is_context_menu_registered();
-                                    state.status_toast = Some((msg, now, false));
+                                    ui.push_notification(msg.clone(), false);
+                                    ui.persistent_notice = Some((msg, false));
                                 }
                                 Err(err) => {
-                                    state.status_toast = Some((err, now, true));
+                                    ui.push_notification(err.clone(), true);
+                                    ui.persistent_notice = Some((err, true));
                                 }
                             }
                             m.close_menu();
@@ -760,10 +894,12 @@ pub fn render_hud_system(
                                 Ok(msg) => {
                                     ui.context_menu_registered =
                                         platform.0.is_context_menu_registered();
-                                    state.status_toast = Some((msg, now, false));
+                                    ui.push_notification(msg.clone(), false);
+                                    ui.persistent_notice = Some((msg, false));
                                 }
                                 Err(err) => {
-                                    state.status_toast = Some((err, now, true));
+                                    ui.push_notification(err.clone(), true);
+                                    ui.persistent_notice = Some((err, true));
                                 }
                             }
                             m.close_menu();
@@ -1147,11 +1283,14 @@ pub fn render_hud_system(
                         }
                         if ui.rustyfiles_exe.is_some() {
                             m.separator();
+                            let two_way = ui.follow_rustyfiles && ui.sync_vexpl_to_rf;
                             if m.add(hk_btn(
-                                if ui.follow_rustyfiles {
-                                    "⚡ ☑ Follow RustyFiles Live Sync"
+                                if two_way {
+                                    "⚡ ☑ Two-Way Sync (VEXPL ↔ RustyFiles)"
+                                } else if ui.follow_rustyfiles {
+                                    "⚡ ◐ Follow RustyFiles (Click for Off)"
                                 } else {
-                                    "⚡ ☐ Follow RustyFiles Live Sync"
+                                    "⚡ ☐ Two-Way Sync (VEXPL ↔ RustyFiles)"
                                 },
                                 Action::ToggleFollowRustyFiles,
                                 &hotkeys,
@@ -1159,6 +1298,27 @@ pub fn render_hud_system(
                             .clicked()
                             {
                                 pending_actions.push(Action::ToggleFollowRustyFiles);
+                                m.close_menu();
+                            }
+                            if m.button(if ui.sync_vexpl_to_rf {
+                                "⚡ ☑ Sync VEXPL → RustyFiles"
+                            } else {
+                                "⚡ ☐ Sync VEXPL → RustyFiles"
+                            })
+                            .clicked()
+                            {
+                                ui.sync_vexpl_to_rf = !ui.sync_vexpl_to_rf;
+                                ui.last_vexpl_synced_path = Some(active.full_path.clone());
+                                ui.pending_vexpl_push = None;
+                                state.status_toast = Some((
+                                    if ui.sync_vexpl_to_rf {
+                                        "⚡ Sync VEXPL → RustyFiles enabled".to_string()
+                                    } else {
+                                        "Sync VEXPL → RustyFiles paused".to_string()
+                                    },
+                                    now,
+                                    false,
+                                ));
                                 m.close_menu();
                             }
                             m.menu_button("⚡ Recent in RustyFiles", |sub| {
@@ -1299,6 +1459,11 @@ pub fn render_hud_system(
                         m.close_menu();
                     }
                     m.separator();
+                    if m.button("✨ Welcome / Choose Root Setup…").clicked() {
+                        ui.onboarding_path_input = current_root_path.to_string_lossy().to_string();
+                        ui.show_onboarding = true;
+                        m.close_menu();
+                    }
                     if m.button("About VEXPL").clicked() {
                         ui.show_about_modal = true;
                         m.close_menu();
@@ -1308,21 +1473,23 @@ pub fn render_hud_system(
         });
 
     let Some(tree) = tree_opt else {
-        egui::Area::new(egui::Id::new("loading_banner"))
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .show(ctx, |ui_area| {
-                egui::Frame::window(ui_area.style()).show(ui_area, |ui_card| {
-                    ui_card.horizontal(|h| {
-                        h.spinner();
-                        h.label(
-                            egui::RichText::new("Scanning folder structure…")
-                                .size(15.0)
-                                .strong(),
-                        );
+        if state.is_scanning {
+            egui::Area::new(egui::Id::new("loading_banner"))
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .show(ctx, |ui_area| {
+                    egui::Frame::window(ui_area.style()).show(ui_area, |ui_card| {
+                        ui_card.horizontal(|h| {
+                            h.spinner();
+                            h.label(
+                                egui::RichText::new("Scanning folder structure…")
+                                    .size(15.0)
+                                    .strong(),
+                            );
+                        });
                     });
                 });
-            });
-        // Still allow applying Set Root or menu actions while loading
+        }
+        // Still allow applying Set Root or menu actions while loading or during onboarding
         for act in pending_actions {
             execute_action(
                 act,
@@ -1349,11 +1516,13 @@ pub fn render_hud_system(
             now,
         ) {
             if confirmed {
-                apply_new_root(new_root, &mut ui, &mut state, &fs_cmd, now);
+                apply_new_root(new_root, &platform, &mut ui, &mut state, &fs_cmd, now);
             } else {
                 request_set_root(new_root, &platform, &mut ui, &mut state, &fs_cmd, now);
             }
         }
+        // Render any status toast or persistent notice even before a tree is loaded
+        render_toasts_and_notices(ctx, &mut state, &mut ui, now);
         return;
     };
 
@@ -1462,10 +1631,13 @@ pub fn render_hud_system(
                             m.close_menu();
                         }
                         if ui.rustyfiles_exe.is_some() {
-                            if m.button(if ui.follow_rustyfiles {
-                                "⚡ ☑ Follow RustyFiles Sync"
+                            let two_way = ui.follow_rustyfiles && ui.sync_vexpl_to_rf;
+                            if m.button(if two_way {
+                                "⚡ ☑ Two-Way RustyFiles Sync (⇄)"
+                            } else if ui.follow_rustyfiles || ui.sync_vexpl_to_rf {
+                                "⚡ ◐ RustyFiles Sync Active"
                             } else {
-                                "⚡ ☐ Follow RustyFiles Sync"
+                                "⚡ ☐ Two-Way RustyFiles Sync (⇄)"
                             })
                             .clicked()
                             {
@@ -1608,23 +1780,31 @@ pub fn render_hud_system(
                     }
 
                     if ui.rustyfiles_exe.is_some() {
-                        let rf_btn = egui::Button::new(if ui.follow_rustyfiles {
-                            "⚡ RF: Live"
-                        } else {
-                            "⚡ RF"
-                        })
-                        .fill(if ui.follow_rustyfiles {
+                        let rf_sync_on = ui.follow_rustyfiles || ui.sync_vexpl_to_rf;
+                        let rf_lbl = match (ui.follow_rustyfiles, ui.sync_vexpl_to_rf) {
+                            (true, true) => "⚡ RF: ⇄",
+                            (true, false) => "⚡ RF: ←",
+                            (false, true) => "⚡ RF: →",
+                            (false, false) => "⚡ RF",
+                        };
+                        let rf_btn = egui::Button::new(rf_lbl).fill(if rf_sync_on {
                             c32(52, 211, 153, 68)
                         } else {
                             c32(30, 41, 59, 195)
                         });
                         if right
                             .add(rf_btn)
-                            .on_hover_text("Open Left Ops → RustyFiles Hub (DirectLook, Follow Sync, Convert, Ferry, Add-on)")
+                            .on_hover_text("Open Left Ops → RustyFiles Hub (Two-Way Sync, Theme Sync, Ecosystem Tools, DirectLook, Ferry & Dock Pin)")
                             .clicked()
                         {
                             ui.drawer_open = true;
                             ui.drawer_tab = DrawerTab::RustyFiles;
+                            ui.rf_recent_cache = platform.0.rustyfiles_recent_folders(16);
+                            ui.rf_dialog_folders = platform.0.rustyfiles_dialog_folders();
+                            ui.rf_ferry_peers = platform.0.rustyfiles_ferry_peers();
+                            ui.rf_accent_rgb = platform.0.rustyfiles_accent_color();
+                            ui.rustyfiles_addon_installed =
+                                platform.0.is_installed_as_rustyfiles_addon();
                         }
                     }
 
@@ -2266,12 +2446,14 @@ pub fn render_hud_system(
                     if ui.rustyfiles_exe.is_some() {
                         if tabs
                             .selectable_label(ui.drawer_tab == DrawerTab::RustyFiles, "⚡ RustyFiles")
-                            .on_hover_text("DirectLook, Follow Sync, Recent Jump, Ferry LAN, Inalterm & Add-on")
+                            .on_hover_text("Two-Way Sync, Accent Theme Sync, Ecosystem Tools, DirectLook, Ferry & Dock Pin")
                             .clicked()
                         {
                             ui.drawer_tab = DrawerTab::RustyFiles;
                             ui.rf_recent_cache = platform.0.rustyfiles_recent_folders(16);
+                            ui.rf_dialog_folders = platform.0.rustyfiles_dialog_folders();
                             ui.rf_ferry_peers = platform.0.rustyfiles_ferry_peers();
+                            ui.rf_accent_rgb = platform.0.rustyfiles_accent_color();
                             ui.rustyfiles_addon_installed =
                                 platform.0.is_installed_as_rustyfiles_addon();
                         }
@@ -4042,7 +4224,7 @@ pub fn render_hud_system(
                                 );
                                 sc.add_space(6.0);
 
-                                // 1. Live Follow RustyFiles Sync + Quick Launch
+                                // 1. Two-Way Live Directory Sync (VEXPL <-> RustyFiles) & Theme Sync
                                 egui::Frame::NONE
                                     .fill(c32(15, 23, 42, 200))
                                     .stroke(egui::Stroke::new(1.0_f32, c32(52, 211, 153, 130)))
@@ -4050,26 +4232,56 @@ pub fn render_hud_system(
                                     .inner_margin(egui::Margin::same(10))
                                     .show(sc, |card| {
                                         card.set_width(card_inner_w);
-                                        card.horizontal(|h| {
-                                            if h.checkbox(
-                                                &mut ui.follow_rustyfiles,
-                                                "Live 'Follow RustyFiles' Camera Sync",
+                                        let two_way_active =
+                                            ui.follow_rustyfiles && ui.sync_vexpl_to_rf;
+                                        card.horizontal_wrapped(|h| {
+                                            let tw_btn = egui::Button::new(
+                                                egui::RichText::new(if two_way_active {
+                                                    "⇄ Two-Way Sync: ON"
+                                                } else {
+                                                    "⇄ Enable Two-Way Sync"
+                                                })
+                                                .strong()
+                                                .size(11.5)
+                                                .color(if two_way_active {
+                                                    c32(236, 253, 245, 255)
+                                                } else {
+                                                    c32(226, 232, 240, 255)
+                                                }),
                                             )
-                                            .changed()
+                                            .fill(if two_way_active {
+                                                c32(16, 185, 129, 130)
+                                            } else {
+                                                c32(30, 41, 59, 210)
+                                            })
+                                            .stroke(egui::Stroke::new(
+                                                1.0_f32,
+                                                c32(52, 211, 153, 180),
+                                            ));
+                                            if h.add(tw_btn)
+                                                .on_hover_text("Keep VEXPL and RustyFiles synchronized in both directions")
+                                                .clicked()
                                             {
-                                                if ui.follow_rustyfiles {
+                                                let next = !two_way_active;
+                                                ui.follow_rustyfiles = next;
+                                                ui.sync_vexpl_to_rf = next;
+                                                if next {
                                                     ui.last_rf_seen_path = None;
                                                     ui.last_rf_poll_time = -10.0;
+                                                    ui.last_vexpl_synced_path =
+                                                        Some(active_node.full_path.clone());
+                                                    ui.pending_vexpl_push = None;
                                                 }
-                                                let msg = if ui.follow_rustyfiles {
-                                                    "⚡ Live Follow RustyFiles enabled"
+                                                let msg = if next {
+                                                    "⚡ Two-Way Sync enabled (VEXPL ↔ RustyFiles)"
                                                 } else {
-                                                    "Follow RustyFiles paused"
+                                                    "Two-Way Sync paused"
                                                 };
-                                                state.status_toast = Some((msg.to_string(), now, false));
+                                                state.status_toast =
+                                                    Some((msg.to_string(), now, false));
                                             }
                                             if h.small_button("Sync Now")
-                                                .on_hover_text("Immediately sync VEXPL to RustyFiles's active folder")
+                                                .on_hover_text("Immediately pull RustyFiles's active tab into VEXPL")
                                                 .clicked()
                                             {
                                                 ui.follow_rustyfiles = true;
@@ -4077,22 +4289,92 @@ pub fn render_hud_system(
                                                 ui.last_rf_poll_time = -10.0;
                                             }
                                         });
+                                        card.add_space(4.0);
+                                        if card
+                                            .checkbox(
+                                                &mut ui.follow_rustyfiles,
+                                                "← Follow RustyFiles (RustyFiles → VEXPL)",
+                                            )
+                                            .changed()
+                                        {
+                                            if ui.follow_rustyfiles {
+                                                ui.last_rf_seen_path = None;
+                                                ui.last_rf_poll_time = -10.0;
+                                            }
+                                            let msg = if ui.follow_rustyfiles {
+                                                "⚡ Follow RustyFiles enabled"
+                                            } else {
+                                                "Follow RustyFiles paused"
+                                            };
+                                            state.status_toast =
+                                                Some((msg.to_string(), now, false));
+                                        }
+                                        if card
+                                            .checkbox(
+                                                &mut ui.sync_vexpl_to_rf,
+                                                "→ Sync VEXPL to RustyFiles (VEXPL → RustyFiles)",
+                                            )
+                                            .on_hover_text("When you navigate in VEXPL (and RustyFiles is running), updates RustyFiles after a brief settle pause")
+                                            .changed()
+                                        {
+                                            ui.last_vexpl_synced_path =
+                                                Some(active_node.full_path.clone());
+                                            ui.pending_vexpl_push = None;
+                                            let msg = if ui.sync_vexpl_to_rf {
+                                                "⚡ Sync VEXPL → RustyFiles enabled"
+                                            } else {
+                                                "Sync VEXPL → RustyFiles paused"
+                                            };
+                                            state.status_toast =
+                                                Some((msg.to_string(), now, false));
+                                        }
                                         card.checkbox(
                                             &mut ui.follow_rf_auto_root,
-                                            "Auto-switch root when RustyFiles leaves current workspace (skips C:\\)",
+                                            "Auto-switch root when RustyFiles leaves workspace (skips drive roots)",
                                         );
-                                        card.label(
-                                            egui::RichText::new(
-                                                "Automatically glides VEXPL's 3D voxel camera along pipes as you browse folders in RustyFiles.",
+                                        card.separator();
+                                        card.horizontal(|h| {
+                                            if h.checkbox(
+                                                &mut ui.match_rf_accent,
+                                                "🎨 Match RustyFiles Accent Color",
                                             )
-                                            .size(10.5)
-                                            .color(c32(148, 163, 184, 255)),
-                                        );
+                                            .changed()
+                                            {
+                                                ui.rf_accent_rgb =
+                                                    platform.0.rustyfiles_accent_color();
+                                                apply_studio_theme(
+                                                    ctx,
+                                                    if ui.match_rf_accent {
+                                                        ui.rf_accent_rgb
+                                                    } else {
+                                                        None
+                                                    },
+                                                );
+                                                let msg = if ui.match_rf_accent {
+                                                    "🎨 Matched VEXPL accent color to RustyFiles"
+                                                } else {
+                                                    "Restored default VEXPL cyan accent"
+                                                };
+                                                state.status_toast =
+                                                    Some((msg.to_string(), now, false));
+                                            }
+                                            if let Some(rgb) = ui.rf_accent_rgb {
+                                                h.label(
+                                                    egui::RichText::new(format!(
+                                                        "● #{:02X}{:02X}{:02X}",
+                                                        rgb[0], rgb[1], rgb[2]
+                                                    ))
+                                                    .monospace()
+                                                    .size(10.0)
+                                                    .color(rgb32(rgb)),
+                                                );
+                                            }
+                                        });
                                         if let Some(ref lp) = ui.last_rf_seen_path {
                                             card.label(
                                                 egui::RichText::new(format!(
                                                     "RustyFiles active tab: {}",
-                                                    truncate_str(&lp.to_string_lossy(), 42)
+                                                    truncate_str(&lp.to_string_lossy(), 40)
                                                 ))
                                                 .monospace()
                                                 .size(10.0)
@@ -4104,17 +4386,101 @@ pub fn render_hud_system(
                                                 "VEXPL focused voxel:  {}",
                                                 truncate_str(
                                                     &active_node.full_path.to_string_lossy(),
-                                                    42
+                                                    40
                                                 )
                                             ))
                                             .monospace()
                                             .size(10.0)
                                             .color(c32(52, 211, 153, 255)),
                                         );
-                                        card.add_space(6.0);
+                                    });
+
+                                sc.add_space(8.0);
+
+                                // 1b. RustyFiles Ecosystem Tools (Snip & OCR, HyperDownload, HyperTask, Inalterm)
+                                egui::Frame::NONE
+                                    .fill(c32(15, 23, 42, 200))
+                                    .stroke(egui::Stroke::new(1.0_f32, c32(129, 140, 248, 120)))
+                                    .corner_radius(egui::CornerRadius::same(8))
+                                    .inner_margin(egui::Margin::same(10))
+                                    .show(sc, |card| {
+                                        card.set_width(card_inner_w);
+                                        card.label(
+                                            egui::RichText::new("🛠 RUSTYFILES ECOSYSTEM TOOLS")
+                                                .monospace()
+                                                .size(10.0)
+                                                .strong()
+                                                .color(c32(165, 180, 252, 255)),
+                                        );
+                                        card.add_space(4.0);
                                         card.horizontal_wrapped(|btns| {
-                                            if btns.button("⚡ Open Current in RustyFiles").clicked() {
-                                                let _ = platform.0.open_in_rustyfiles(&active_node.full_path);
+                                            if btns
+                                                .button("⚡ Open in RustyFiles")
+                                                .on_hover_text("Open focused voxel folder in RustyFiles")
+                                                .clicked()
+                                            {
+                                                if let Err(err) = platform
+                                                    .0
+                                                    .open_in_rustyfiles(&active_node.full_path)
+                                                {
+                                                    state.status_toast = Some((err, now, true));
+                                                }
+                                            }
+                                            if btns
+                                                .button("✂ Snip & OCR")
+                                                .on_hover_text("Launch RustyFiles screen capture & OCR tool (`rustyfiles --snip`)")
+                                                .clicked()
+                                            {
+                                                match platform.0.launch_rustyfiles_snip() {
+                                                    Ok(_) => {
+                                                        state.status_toast = Some((
+                                                            "Launched RustyFiles Snip & OCR".into(),
+                                                            now,
+                                                            false,
+                                                        ));
+                                                    }
+                                                    Err(err) => {
+                                                        state.status_toast = Some((err, now, true));
+                                                    }
+                                                }
+                                            }
+                                            if ui.hyperdownload_exe.is_some()
+                                                && btns
+                                                    .button("⬇ HyperDownload")
+                                                    .on_hover_text("Launch RustyFiles HyperDownload add-on")
+                                                    .clicked()
+                                            {
+                                                match platform.0.launch_hyperdownload() {
+                                                    Ok(_) => {
+                                                        state.status_toast = Some((
+                                                            "Launched HyperDownload".into(),
+                                                            now,
+                                                            false,
+                                                        ));
+                                                    }
+                                                    Err(err) => {
+                                                        state.status_toast = Some((err, now, true));
+                                                    }
+                                                }
+                                            }
+                                            if ui.hypertask_exe.is_some()
+                                                && btns
+                                                    .button("📊 HyperTask")
+                                                    .on_hover_text("Launch RustyFiles HyperTask system monitor add-on")
+                                                    .clicked()
+                                            {
+                                                match platform.0.launch_hypertask() {
+                                                    Ok(_) => {
+                                                        state.status_toast = Some((
+                                                            "Launched HyperTask".into(),
+                                                            now,
+                                                            false,
+                                                        ));
+                                                    }
+                                                    Err(err) => {
+                                                        state.status_toast = Some((err, now, true));
+                                                    }
+                                                }
                                             }
                                             if ui.inalterm_exe.is_some() {
                                                 if btns.button("💻 Inalterm").clicked() {
@@ -4165,24 +4531,28 @@ pub fn render_hud_system(
                                                             platform.0.is_installed_as_rustyfiles_addon();
                                                         ui.context_menu_registered =
                                                             platform.0.is_context_menu_registered();
-                                                        state.status_toast = Some((msg, now, false));
+                                                        ui.push_notification(msg.clone(), false);
+                                                        ui.persistent_notice = Some((msg, false));
                                                     }
                                                     Err(err) => {
-                                                        state.status_toast = Some((err, now, true));
+                                                        ui.push_notification(err.clone(), true);
+                                                        ui.persistent_notice = Some((err, true));
                                                     }
                                                 }
                                             }
                                             if ui.rustyfiles_addon_installed
-                                                && h.button("Uninstall Add-on").clicked()
+                                                && h.button("Remove Integration").clicked()
                                             {
                                                 match platform.0.uninstall_rustyfiles_addon() {
                                                     Ok(msg) => {
                                                         ui.rustyfiles_addon_installed =
                                                             platform.0.is_installed_as_rustyfiles_addon();
-                                                        state.status_toast = Some((msg, now, false));
+                                                        ui.push_notification(msg.clone(), false);
+                                                        ui.persistent_notice = Some((msg, false));
                                                     }
                                                     Err(err) => {
-                                                        state.status_toast = Some((err, now, true));
+                                                        ui.push_notification(err.clone(), true);
+                                                        ui.persistent_notice = Some((err, true));
                                                     }
                                                 }
                                             }
@@ -4277,6 +4647,71 @@ pub fn render_hud_system(
                                     });
 
                                 sc.add_space(8.0);
+
+                                // 3b. RustyFiles App Dialog Folders & Aliases
+                                if !ui.rf_dialog_folders.is_empty() {
+                                    egui::Frame::NONE
+                                        .fill(c32(15, 23, 42, 200))
+                                        .stroke(egui::Stroke::new(1.0_f32, c32(56, 189, 248, 95)))
+                                        .corner_radius(egui::CornerRadius::same(8))
+                                        .inner_margin(egui::Margin::same(10))
+                                        .show(sc, |card| {
+                                            card.set_width(card_inner_w);
+                                            card.horizontal(|h| {
+                                                h.label(
+                                                    egui::RichText::new("📌 APP FOLDERS & ALIASES")
+                                                        .monospace()
+                                                        .size(10.0)
+                                                        .strong()
+                                                        .color(c32(56, 189, 248, 255)),
+                                                );
+                                                h.with_layout(
+                                                    egui::Layout::right_to_left(egui::Align::Center),
+                                                    |r| {
+                                                        if r.small_button("↻").clicked() {
+                                                            ui.rf_dialog_folders = platform
+                                                                .0
+                                                                .rustyfiles_dialog_folders();
+                                                        }
+                                                    },
+                                                );
+                                            });
+                                            card.add_space(4.0);
+                                            let dfolders = ui.rf_dialog_folders.clone();
+                                            for (app_label, path) in dfolders {
+                                                let p_str = path.to_string_lossy().to_string();
+                                                let lower = p_str.to_ascii_lowercase();
+                                                let in_tree = tree
+                                                    .nodes
+                                                    .iter()
+                                                    .find(|n| {
+                                                        n.full_path
+                                                            .to_string_lossy()
+                                                            .to_ascii_lowercase()
+                                                            == lower
+                                                    })
+                                                    .map(|n| n.id);
+                                                card.horizontal(|r| {
+                                                    let tag = if in_tree.is_some() { "⚡" } else { "📂" };
+                                                    if r.button(format!(
+                                                        "{tag} {}: {}",
+                                                        truncate_str(&app_label, 14),
+                                                        truncate_str(&p_str, 24)
+                                                    ))
+                                                    .on_hover_text(&p_str)
+                                                    .clicked()
+                                                    {
+                                                        if let Some(nid) = in_tree {
+                                                            pending_jump_instant = Some(nid);
+                                                        } else if path.is_dir() {
+                                                            pending_set_root = Some(path.clone());
+                                                        }
+                                                    }
+                                                });
+                                            }
+                                        });
+                                    sc.add_space(8.0);
+                                }
 
                                 // 4. Recent in RustyFiles Jump List
                                 egui::Frame::NONE
@@ -4481,41 +4916,8 @@ pub fn render_hud_system(
                 });
         });
 
-    /* ---------------- 5. STATUS TOAST BANNER ---------------- */
-    if let Some((msg, ts, is_err)) = state.status_toast.clone() {
-        if now - ts < 3.6 {
-            egui::Area::new(egui::Id::new("status_toast"))
-                .anchor(egui::Align2::CENTER_TOP, [0.0, 82.0])
-                .interactable(false)
-                .order(egui::Order::Foreground)
-                .show(ctx, |area| {
-                    egui::Frame::window(area.style())
-                        .fill(if is_err {
-                            c32(69, 10, 10, 235)
-                        } else {
-                            c32(12, 24, 44, 235)
-                        })
-                        .stroke(egui::Stroke::new(
-                            1.0_f32,
-                            if is_err {
-                                c32(248, 113, 113, 180)
-                            } else {
-                                c32(56, 189, 248, 150)
-                            },
-                        ))
-                        .inner_margin(egui::Margin::symmetric(14, 7))
-                        .show(area, |box_ui| {
-                            box_ui.label(
-                                egui::RichText::new(msg)
-                                    .size(12.0)
-                                    .color(c32(241, 245, 249, 255)),
-                            );
-                        });
-                });
-        } else {
-            state.status_toast = None;
-        }
-    }
+    /* ---------------- 5. STATUS TOAST & PERSISTENT DISMISSIBLE NOTICE BANNER ---------------- */
+    render_toasts_and_notices(ctx, &mut state, &mut ui, now);
 
     /* ---------------- 5b. FLOATING / LEFT-DOCKED PAN MINIMAP (when undocked from Right Panel) ---------------- */
     if show_minimap && !minimap_inline_right {
@@ -4567,7 +4969,7 @@ pub fn render_hud_system(
         now,
     ) {
         if confirmed {
-            apply_new_root(new_root, &mut ui, &mut state, &fs_cmd, now);
+            apply_new_root(new_root, &platform, &mut ui, &mut state, &fs_cmd, now);
         } else {
             pending_set_root = Some(new_root);
         }
@@ -4737,20 +5139,26 @@ fn execute_action(
         }
         Action::ToggleFollowRustyFiles => {
             if ui.rustyfiles_exe.is_some() {
-                ui.follow_rustyfiles = !ui.follow_rustyfiles;
-                if ui.follow_rustyfiles {
+                let next = !(ui.follow_rustyfiles && ui.sync_vexpl_to_rf);
+                ui.follow_rustyfiles = next;
+                ui.sync_vexpl_to_rf = next;
+                if next {
                     ui.last_rf_seen_path = None;
                     ui.last_rf_poll_time = -10.0;
+                    if let Some((_, ref node, _, _)) = active_info {
+                        ui.last_vexpl_synced_path = Some(node.full_path.clone());
+                    }
+                    ui.pending_vexpl_push = None;
                 }
-                let msg = if ui.follow_rustyfiles {
-                    "⚡ Live Follow RustyFiles sync enabled"
+                let msg = if next {
+                    "⚡ Two-Way Sync enabled (VEXPL ↔ RustyFiles)"
                 } else {
-                    "Follow RustyFiles sync paused"
+                    "Two-Way RustyFiles sync paused"
                 };
                 state.status_toast = Some((msg.into(), now, false));
             } else {
                 state.status_toast = Some((
-                    "Install optional RustyFiles to enable Live Follow Sync".into(),
+                    "Install optional RustyFiles to enable Two-Way Live Sync".into(),
                     now,
                     false,
                 ));
@@ -4979,6 +5387,119 @@ fn execute_action(
     }
 }
 
+fn render_toasts_and_notices(
+    ctx: &egui::Context,
+    state: &mut VoxelWorldState,
+    ui: &mut UiState,
+    now: f64,
+) {
+    let mut y_offset = 82.0_f32;
+
+    // Persistent dismissible notice banner (e.g. RustyFiles integration / context menu result)
+    if let Some((msg, is_err)) = ui.persistent_notice.clone() {
+        let mut dismissed = false;
+        egui::Area::new(egui::Id::new("persistent_notice_banner"))
+            .anchor(egui::Align2::CENTER_TOP, [0.0, y_offset])
+            .interactable(true)
+            .order(egui::Order::Foreground)
+            .show(ctx, |area| {
+                egui::Frame::window(area.style())
+                    .fill(if is_err {
+                        c32(69, 10, 10, 246)
+                    } else {
+                        c32(10, 28, 44, 246)
+                    })
+                    .stroke(egui::Stroke::new(
+                        1.4_f32,
+                        if is_err {
+                            c32(248, 113, 113, 220)
+                        } else {
+                            c32(52, 211, 153, 210)
+                        },
+                    ))
+                    .inner_margin(egui::Margin::symmetric(14, 10))
+                    .show(area, |box_ui| {
+                        box_ui.set_max_width(600.0);
+                        box_ui.horizontal(|h| {
+                            h.label(
+                                egui::RichText::new(if is_err { "⚠" } else { "✅" })
+                                    .size(14.0),
+                            );
+                            h.add(
+                                egui::Label::new(
+                                    egui::RichText::new(&msg)
+                                        .size(12.0)
+                                        .color(c32(241, 245, 249, 255)),
+                                )
+                                .wrap(),
+                            );
+                            h.add_space(10.0);
+                            let dismiss_btn = egui::Button::new(
+                                egui::RichText::new("✕ Dismiss")
+                                    .strong()
+                                    .size(11.0)
+                                    .color(c32(248, 250, 252, 255)),
+                            )
+                            .fill(c32(30, 41, 59, 230))
+                            .stroke(egui::Stroke::new(1.0_f32, c32(148, 163, 184, 150)));
+                            if h.add(dismiss_btn).clicked() {
+                                dismissed = true;
+                            }
+                        });
+                    });
+            });
+        if dismissed {
+            ui.persistent_notice = None;
+        }
+        y_offset += 64.0;
+    }
+
+    // Transient status toast banner (with optional × quick dismiss)
+    if let Some((msg, ts, is_err)) = state.status_toast.clone() {
+        if now - ts < 3.6 {
+            let mut dismiss_toast = false;
+            egui::Area::new(egui::Id::new("status_toast"))
+                .anchor(egui::Align2::CENTER_TOP, [0.0, y_offset])
+                .interactable(true)
+                .order(egui::Order::Foreground)
+                .show(ctx, |area| {
+                    egui::Frame::window(area.style())
+                        .fill(if is_err {
+                            c32(69, 10, 10, 235)
+                        } else {
+                            c32(12, 24, 44, 235)
+                        })
+                        .stroke(egui::Stroke::new(
+                            1.0_f32,
+                            if is_err {
+                                c32(248, 113, 113, 180)
+                            } else {
+                                c32(56, 189, 248, 150)
+                            },
+                        ))
+                        .inner_margin(egui::Margin::symmetric(14, 7))
+                        .show(area, |box_ui| {
+                            box_ui.horizontal(|h| {
+                                h.label(
+                                    egui::RichText::new(msg)
+                                        .size(12.0)
+                                        .color(c32(241, 245, 249, 255)),
+                                );
+                                if h.small_button("×").clicked() {
+                                    dismiss_toast = true;
+                                }
+                            });
+                        });
+                });
+            if dismiss_toast {
+                state.status_toast = None;
+            }
+        } else {
+            state.status_toast = None;
+        }
+    }
+}
+
 fn request_set_root(
     new_root: PathBuf,
     platform: &PlatformHandle,
@@ -4991,17 +5512,26 @@ fn request_set_root(
         ui.pending_warn_root = Some(new_root);
         return;
     }
-    apply_new_root(new_root, ui, state, fs_cmd, now);
+    apply_new_root(new_root, platform, ui, state, fs_cmd, now);
 }
 
 fn apply_new_root(
     new_root: PathBuf,
+    platform: &PlatformHandle,
     ui: &mut UiState,
     state: &mut VoxelWorldState,
     fs_cmd: &FsCommandSender,
     now: f64,
 ) {
     ui.record_recent_root(&new_root);
+    ui.show_onboarding = false;
+    if ui.onboarding_remember_root {
+        let cfg = AppSettings {
+            saved_root: Some(new_root.clone()),
+            recent_roots: ui.recent_roots.clone(),
+        };
+        let _ = cfg.save(&platform.0.config_dir());
+    }
     state.is_scanning = true;
     state.status_toast = Some((
         format!("Loading root folder {}…", new_root.display()),
@@ -5028,6 +5558,187 @@ fn render_modals(
 ) -> Option<(PathBuf, bool)> {
     let mut chosen_root: Option<(PathBuf, bool)> = None;
     let cfg_dir = platform.0.config_dir();
+
+    // ✨ Welcome / First-Run Onboarding Window (asks the user which folder to make root)
+    if ui.show_onboarding {
+        let has_tree = state.tree.is_some();
+        let mut keep_open = ui.show_onboarding;
+        let mut win = egui::Window::new("✨ Welcome to VEXPL")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .frame(
+                egui::Frame::window(&ctx.style())
+                    .fill(c32(10, 16, 30, 250))
+                    .stroke(egui::Stroke::new(1.5_f32, c32(56, 189, 248, 195)))
+                    .inner_margin(egui::Margin::same(18)),
+            );
+        if has_tree {
+            win = win.open(&mut keep_open);
+        }
+        win.show(ctx, |w| {
+            w.set_width(510.0);
+            w.label(
+                egui::RichText::new("VEXPL · 3D 6-SIDED VOXEL FILE EXPLORER")
+                    .monospace()
+                    .strong()
+                    .size(11.0)
+                    .color(c32(56, 189, 248, 255)),
+            );
+            w.add_space(4.0);
+            w.label(
+                egui::RichText::new(
+                    "Explore your folders as glowing 6-sided 3D voxels connected by right-angle glass pipes — with live hot-updates from disk.",
+                )
+                .size(12.5)
+                .color(c32(226, 232, 240, 255)),
+            );
+            w.add_space(10.0);
+
+            // Compact orientation highlights
+            egui::Frame::NONE
+                .fill(c32(15, 23, 42, 210))
+                .stroke(egui::Stroke::new(1.0_f32, c32(148, 163, 184, 55)))
+                .corner_radius(egui::CornerRadius::same(8))
+                .inner_margin(egui::Margin::same(10))
+                .show(w, |info| {
+                    info.set_width(488.0);
+                    info.label(
+                        egui::RichText::new("• Front: File categories   • Back: Size, stats & folder ops")
+                            .size(11.0)
+                            .color(c32(203, 213, 225, 255)),
+                    );
+                    info.label(
+                        egui::RichText::new("• Left: Create & Paste     • Right: Open, inline edit & preview")
+                            .size(11.0)
+                            .color(c32(203, 213, 225, 255)),
+                    );
+                    info.label(
+                        egui::RichText::new("• Top: Subtree map above   • Bottom: Parent anchor below")
+                            .size(11.0)
+                            .color(c32(203, 213, 225, 255)),
+                    );
+                    info.add_space(4.0);
+                    if ui.rustyfiles_exe.is_some() {
+                        info.label(
+                            egui::RichText::new(
+                                "⚡ RustyFiles detected on this PC — optional Two-Way Sync, DirectLook & tools unlocked.",
+                            )
+                            .size(11.0)
+                            .color(c32(52, 211, 153, 255)),
+                        );
+                    } else {
+                        info.label(
+                            egui::RichText::new(
+                                "Standalone ready · Works independently (optional RustyFiles companion supported).",
+                            )
+                            .size(10.5)
+                            .color(c32(148, 163, 184, 255)),
+                        );
+                    }
+                });
+
+            w.add_space(12.0);
+            w.label(
+                egui::RichText::new("Choose a folder to make your VEXPL root:")
+                    .strong()
+                    .size(13.0)
+                    .color(c32(248, 250, 252, 255)),
+            );
+            w.add_space(6.0);
+
+            let mut enter_pressed = false;
+            w.horizontal(|row| {
+                let resp = row.add(
+                    egui::TextEdit::singleline(&mut ui.onboarding_path_input)
+                        .desired_width(390.0)
+                        .hint_text("Select or paste any folder path…"),
+                );
+                if resp.lost_focus() && ctx.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    enter_pressed = true;
+                }
+                if row.button("📂 Browse…").clicked() {
+                    let seed = {
+                        let p = PathBuf::from(ui.onboarding_path_input.trim());
+                        if p.exists() && p.is_dir() {
+                            p
+                        } else {
+                            platform.0.default_root()
+                        }
+                    };
+                    ui.browse_in_progress = true;
+                    ui.browse_for_onboarding = true;
+                    platform.0.spawn_folder_picker(seed, ui.browse_tx.clone());
+                }
+            });
+
+            w.add_space(6.0);
+            let presets = platform.0.quick_root_presets();
+            if !presets.is_empty() {
+                w.horizontal_wrapped(|q| {
+                    q.label(
+                        egui::RichText::new("Quick folders:")
+                            .size(11.0)
+                            .color(c32(148, 163, 184, 255)),
+                    );
+                    for (lbl, preset_path) in presets {
+                        if q.small_button(lbl).clicked() {
+                            ui.onboarding_path_input =
+                                preset_path.to_string_lossy().to_string();
+                        }
+                    }
+                });
+            }
+
+            w.add_space(6.0);
+            w.checkbox(
+                &mut ui.onboarding_remember_root,
+                "Remember this folder as my default VEXPL root on startup",
+            );
+            w.label(
+                egui::RichText::new(
+                    "Tip: Choose a workspace, Documents, or project folder for instant startup. You can switch roots anytime from File → Set Parent / Root Folder.",
+                )
+                .size(10.5)
+                .color(c32(148, 163, 184, 255)),
+            );
+
+            w.add_space(12.0);
+            w.horizontal(|btns| {
+                let start_btn = egui::Button::new(
+                    egui::RichText::new("🚀 Set Root & Start Exploring")
+                        .strong()
+                        .size(12.5)
+                        .color(c32(248, 250, 252, 255)),
+                )
+                .fill(c32(14, 116, 144, 210))
+                .stroke(egui::Stroke::new(1.2_f32, c32(56, 189, 248, 230)));
+
+                if btns.add(start_btn).clicked() || enter_pressed {
+                    let trimmed = ui.onboarding_path_input.trim().trim_matches('"');
+                    let pb = PathBuf::from(trimmed);
+                    if pb.exists() && pb.is_dir() {
+                        chosen_root = Some((pb.clone(), false));
+                        if !platform.0.is_root_drive(&pb) {
+                            ui.show_onboarding = false;
+                        }
+                    } else {
+                        state.status_toast = Some((
+                            format!("Folder does not exist: {trimmed}"),
+                            now,
+                            true,
+                        ));
+                    }
+                }
+                if has_tree && btns.button("Cancel").clicked() {
+                    ui.show_onboarding = false;
+                }
+            });
+        });
+        if has_tree && !keep_open {
+            ui.show_onboarding = false;
+        }
+    }
 
     // 🌐 Linux Virtual Folders Manager (FUSE & virtio-fs)
     if ui.show_virtual_folders_modal && platform.0.supports_virtual_folders() {
@@ -5160,7 +5871,7 @@ fn render_modals(
                     r.add(
                         egui::TextEdit::singleline(&mut ui.vfs_mount_input)
                             .desired_width(340.0)
-                            .hint_text("/home/user/virtual/merged-work"),
+                            .hint_text("/home/user/virtual/merged"),
                     );
                 });
 
@@ -5193,7 +5904,7 @@ fn render_modals(
                             r.add(
                                 egui::TextEdit::singleline(&mut ui.vfs_tag_input)
                                     .desired_width(240.0)
-                                    .hint_text("e.g. work_share"),
+                                    .hint_text("e.g. shared_fs"),
                             );
                         });
                     }
@@ -5762,7 +6473,7 @@ fn render_modals(
                 w.add_space(6.0);
                 w.label(
                     egui::RichText::new(
-                        "Tip: For fast, responsive exploration, choose a specific folder (such as C:\\Work or a project directory) instead.",
+                        "Tip: For fast, responsive exploration, choose a specific folder (such as Documents or a project directory) instead.",
                     )
                     .size(11.5)
                     .color(c32(148, 163, 184, 255)),
@@ -5776,6 +6487,9 @@ fn render_modals(
                     .stroke(egui::Stroke::new(1.0_f32, c32(56, 189, 248, 180)));
                     if btns.add(cancel_btn).clicked() {
                         ui.pending_warn_root = None;
+                        if state.tree.is_none() {
+                            ui.show_onboarding = true;
+                        }
                     }
 
                     if btns.button("📂 Pick a Subfolder Instead…").clicked() {
@@ -5823,7 +6537,7 @@ fn render_modals(
                 let resp = w.add(
                     egui::TextEdit::singleline(&mut ui.set_root_input)
                         .desired_width(420.0)
-                        .hint_text(r"e.g. C:\Work or D:\Projects"),
+                        .hint_text("Enter full folder path (e.g. Documents or Projects folder)"),
                 );
                 let enter_pressed =
                     resp.lost_focus() && ctx.input(|i| i.key_pressed(egui::Key::Enter));

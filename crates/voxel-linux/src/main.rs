@@ -47,18 +47,17 @@ impl PlatformAdapter for LinuxPlatform {
     }
 
     fn default_root(&self) -> PathBuf {
-        // Prefer /mnt/c/Work when running inside WSL if present, otherwise $HOME
-        let wsl_work = PathBuf::from("/mnt/c/Work");
-        if wsl_work.exists() && wsl_work.is_dir() {
-            return wsl_work;
-        }
         if let Ok(home) = std::env::var("HOME") {
-            let hp = PathBuf::from(home);
+            let hp = PathBuf::from(&home);
+            let docs = hp.join("Documents");
+            if docs.exists() && docs.is_dir() {
+                return docs;
+            }
             if hp.exists() && hp.is_dir() {
                 return hp;
             }
         }
-        PathBuf::from("/")
+        std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"))
     }
 
     fn config_dir(&self) -> PathBuf {
@@ -76,13 +75,26 @@ impl PlatformAdapter for LinuxPlatform {
     fn quick_root_presets(&self) -> Vec<(String, PathBuf)> {
         let mut out = Vec::new();
         if let Ok(home) = std::env::var("HOME") {
-            out.push(("Home (~)".to_string(), PathBuf::from(home)));
+            let hp = PathBuf::from(&home);
+            for (label, sub) in [
+                ("Documents", "Documents"),
+                ("Desktop", "Desktop"),
+                ("Downloads", "Downloads"),
+                ("Pictures", "Pictures"),
+            ] {
+                let p = hp.join(sub);
+                if p.exists() && p.is_dir() {
+                    out.push((label.to_string(), p));
+                }
+            }
+            if hp.exists() && hp.is_dir() {
+                out.push(("Home (~)".to_string(), hp));
+            }
         }
-        let wsl_work = PathBuf::from("/mnt/c/Work");
-        if wsl_work.exists() {
-            out.push(("/mnt/c/Work".to_string(), wsl_work));
+        let mnt = PathBuf::from("/mnt");
+        if mnt.exists() && mnt.is_dir() {
+            out.push(("/mnt".to_string(), mnt));
         }
-        out.push(("/mnt".to_string(), PathBuf::from("/mnt")));
         out
     }
 

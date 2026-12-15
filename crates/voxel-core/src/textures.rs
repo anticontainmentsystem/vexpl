@@ -983,7 +983,7 @@ fn draw_back_face(
         pix,
         fonts,
         "BACK · SIZE & SPECS",
-        if node.parent.is_some() { "SUBFOLDER" } else { "WORK ROOT" },
+        if node.parent.is_some() { "SUBFOLDER" } else { "ROOT FOLDER" },
         back_accent,
     );
 

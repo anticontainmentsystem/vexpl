@@ -32,14 +32,17 @@ impl PlatformAdapter for WindowsPlatform {
     }
 
     fn default_root(&self) -> PathBuf {
-        let work = PathBuf::from(r"C:\Work");
-        if work.exists() && work.is_dir() {
-            work
-        } else if let Ok(home) = std::env::var("USERPROFILE") {
-            PathBuf::from(home)
-        } else {
-            PathBuf::from(r"C:\")
+        if let Ok(home) = std::env::var("USERPROFILE") {
+            let hp = PathBuf::from(&home);
+            let docs = hp.join("Documents");
+            if docs.exists() && docs.is_dir() {
+                return docs;
+            }
+            if hp.exists() && hp.is_dir() {
+                return hp;
+            }
         }
+        std::env::current_dir().unwrap_or_else(|_| PathBuf::from(r"C:\"))
     }
 
     fn config_dir(&self) -> PathBuf {
@@ -51,9 +54,23 @@ impl PlatformAdapter for WindowsPlatform {
     }
 
     fn quick_root_presets(&self) -> Vec<(String, PathBuf)> {
-        let mut out = vec![(r"C:\Work".to_string(), PathBuf::from(r"C:\Work"))];
+        let mut out = Vec::new();
         if let Ok(home) = std::env::var("USERPROFILE") {
-            out.push(("Home Folder".to_string(), PathBuf::from(home)));
+            let hp = PathBuf::from(&home);
+            for (label, sub) in [
+                ("Documents", "Documents"),
+                ("Desktop", "Desktop"),
+                ("Downloads", "Downloads"),
+                ("Pictures", "Pictures"),
+            ] {
+                let p = hp.join(sub);
+                if p.exists() && p.is_dir() {
+                    out.push((label.to_string(), p));
+                }
+            }
+            if hp.exists() && hp.is_dir() {
+                out.push(("Home Folder".to_string(), hp));
+            }
         }
         out
     }
@@ -331,6 +348,77 @@ impl PlatformAdapter for WindowsPlatform {
 
     fn rustyfiles_active_folder(&self) -> Option<PathBuf> {
         detect_rustyfiles_active_folder()
+    }
+
+    fn is_rustyfiles_running(&self) -> bool {
+        // Fast, zero-process-spawn check: RustyFiles holds a live named pipe `\\.\pipe\rustyfiles-<user>` while running
+        if let Ok(user) = std::env::var("USERNAME") {
+            let pipe_path = format!(r"\\.\pipe\rustyfiles-{}", user.to_ascii_lowercase());
+            if fs::metadata(&pipe_path).is_ok() {
+                return true;
+            }
+            let pipe_raw = format!(r"\\.\pipe\rustyfiles-{user}");
+            if fs::metadata(&pipe_raw).is_ok() {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn sync_folder_to_rustyfiles(&self, path: &Path) -> Result<(), String> {
+        let exe = find_rustyfiles_exe()
+            .ok_or_else(|| "RustyFiles was not found on this machine".to_string())?;
+        let clean = strip_win_verbatim(path);
+        Command::new(&exe)
+            .arg(&clean)
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map_err(|e| format!("Failed to sync folder to RustyFiles: {e}"))?;
+        Ok(())
+    }
+
+    fn rustyfiles_accent_color(&self) -> Option<[u8; 3]> {
+        read_rustyfiles_accent_color()
+    }
+
+    fn rustyfiles_hyperdownload_path(&self) -> Option<PathBuf> {
+        find_rf_addon_exe("hyperdownload", "hyperdownload.exe")
+    }
+
+    fn rustyfiles_hypertask_path(&self) -> Option<PathBuf> {
+        find_rf_addon_exe("hypertask", "hypertask.exe")
+    }
+
+    fn launch_hyperdownload(&self) -> Result<(), String> {
+        let exe = find_rf_addon_exe("hyperdownload", "hyperdownload.exe")
+            .ok_or_else(|| "RustyFiles HyperDownload add-on was not found".to_string())?;
+        Command::new(&exe)
+            .spawn()
+            .map_err(|e| format!("Failed to launch HyperDownload: {e}"))?;
+        Ok(())
+    }
+
+    fn launch_hypertask(&self) -> Result<(), String> {
+        let exe = find_rf_addon_exe("hypertask", "hypertask.exe")
+            .ok_or_else(|| "RustyFiles HyperTask add-on was not found".to_string())?;
+        Command::new(&exe)
+            .spawn()
+            .map_err(|e| format!("Failed to launch HyperTask: {e}"))?;
+        Ok(())
+    }
+
+    fn launch_rustyfiles_snip(&self) -> Result<(), String> {
+        let exe = find_rustyfiles_exe()
+            .ok_or_else(|| "RustyFiles was not found on this machine".to_string())?;
+        Command::new(&exe)
+            .arg("--snip")
+            .spawn()
+            .map_err(|e| format!("Failed to launch RustyFiles Snip: {e}"))?;
+        Ok(())
+    }
+
+    fn rustyfiles_dialog_folders(&self) -> Vec<(String, PathBuf)> {
+        read_rustyfiles_dialog_folders()
     }
 
     fn rustyfiles_ferry_peers(&self) -> Vec<FerryPeer> {
@@ -830,11 +918,15 @@ fn find_directlook_exe() -> Option<PathBuf> {
 }
 
 fn find_inalterm_exe() -> Option<PathBuf> {
+    find_rf_addon_exe("inalterm", "inalterm.exe")
+}
+
+fn find_rf_addon_exe(addon_id: &str, exe_name: &str) -> Option<PathBuf> {
     let local = std::env::var("LOCALAPPDATA").ok()?;
     let addon_dir = PathBuf::from(local)
         .join("rustyfiles")
         .join("addons")
-        .join("inalterm");
+        .join(addon_id);
     if !addon_dir.is_dir() {
         return None;
     }
@@ -846,7 +938,7 @@ fn find_inalterm_exe() -> Option<PathBuf> {
         .collect();
     versions.sort();
     for dir in versions.into_iter().rev() {
-        let exe = dir.join("inalterm.exe");
+        let exe = dir.join(exe_name);
         if exe.is_file() {
             return Some(exe);
         }
@@ -974,7 +1066,7 @@ fn normalize_win_path(p: &Path) -> PathBuf {
     }
 }
 
-fn parse_session_from_toml(toml_src: &str) -> (usize, Vec<PathBuf>) {
+fn parse_session_from_toml(toml_src: &str) -> (usize, Vec<Option<PathBuf>>) {
     let mut active_idx: usize = 0;
     for line in toml_src.lines() {
         let trimmed = line.trim();
@@ -988,8 +1080,9 @@ fn parse_session_from_toml(toml_src: &str) -> (usize, Vec<PathBuf>) {
         }
     }
 
-    // Parse single-line or multi-line `session_tabs = [ ... ]`
-    let mut tabs = Vec::new();
+    // Parse single-line or multi-line `session_tabs = [ ... ]`, preserving empty `""` slots
+    // (RustyFiles Home tabs) so `session_active` indexes into the exact active tab!
+    let mut tabs: Vec<Option<PathBuf>> = Vec::new();
     if let Some(key_pos) = toml_src.find("session_tabs") {
         let after_key = &toml_src[key_pos + "session_tabs".len()..];
         if let Some(eq_pos) = after_key.find('=') {
@@ -1007,8 +1100,10 @@ fn parse_session_from_toml(toml_src: &str) -> (usize, Vec<PathBuf>) {
                                 }
                                 s.push(ch);
                             }
-                            if !s.is_empty() {
-                                tabs.push(normalize_win_path(Path::new(&s)));
+                            if s.is_empty() {
+                                tabs.push(None);
+                            } else {
+                                tabs.push(Some(normalize_win_path(Path::new(&s))));
                             }
                         }
                         '"' => {
@@ -1024,8 +1119,10 @@ fn parse_session_from_toml(toml_src: &str) -> (usize, Vec<PathBuf>) {
                                     s.push(ch);
                                 }
                             }
-                            if !s.is_empty() {
-                                tabs.push(normalize_win_path(Path::new(&s)));
+                            if s.is_empty() {
+                                tabs.push(None);
+                            } else {
+                                tabs.push(Some(normalize_win_path(Path::new(&s))));
                             }
                         }
                         _ => {}
@@ -1044,16 +1141,13 @@ fn detect_rustyfiles_active_folder() -> Option<PathBuf> {
         .map(|r| PathBuf::from(r).join("rustyfiles").join("settings.toml"));
 
     // Primary authoritative source: RustyFiles's live `session_tabs` + `session_active` index.
-    // This updates immediately on every folder change, Back/Forward, and tab switch,
-    // unlike `folder_history.json` which flushes on a ~2s debounce timer.
     if let Some(ref sp) = settings_path {
         if let Ok(raw) = fs::read_to_string(sp) {
             let (active_idx, tabs) = parse_session_from_toml(&raw);
             if !tabs.is_empty() {
                 let idx = active_idx.min(tabs.len() - 1);
-                return Some(tabs[idx].clone());
+                return tabs[idx].clone();
             }
-            // settings.toml exists and session_tabs is explicitly empty (e.g. Home view)
             return None;
         }
     }
@@ -1063,6 +1157,56 @@ fn detect_rustyfiles_active_folder() -> Option<PathBuf> {
         .into_iter()
         .next()
         .map(|r| normalize_win_path(&r.path))
+}
+
+fn read_rustyfiles_accent_color() -> Option<[u8; 3]> {
+    let roaming = std::env::var("APPDATA").ok()?;
+    let raw = fs::read_to_string(PathBuf::from(roaming).join("rustyfiles").join("settings.toml")).ok()?;
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("accent_color") {
+            let rest = rest.trim_start().strip_prefix('=')?.trim();
+            let hex = rest.trim_matches(|c| c == '"' || c == '\'' || c == '#');
+            if hex.len() == 6 {
+                let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
+                let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
+                let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+                return Some([r, g, b]);
+            }
+        }
+    }
+    None
+}
+
+fn read_rustyfiles_dialog_folders() -> Vec<(String, PathBuf)> {
+    let Ok(roaming) = std::env::var("APPDATA") else {
+        return Vec::new();
+    };
+    let Ok(raw) = fs::read_to_string(PathBuf::from(roaming).join("rustyfiles").join("settings.toml"))
+    else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let mut in_section = false;
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') {
+            in_section = trimmed == "[dialog_last_folders]" || trimmed == "[folder_aliases]";
+            continue;
+        }
+        if !in_section || trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if let Some((k, v)) = trimmed.split_once('=') {
+            let label = k.trim().trim_matches('"').trim_matches('\'').to_string();
+            let val = v.trim().trim_matches('\'').trim_matches('"').replace("\\\\", "\\");
+            if !label.is_empty() && !val.is_empty() {
+                let pb = normalize_win_path(Path::new(&val));
+                out.push((label, pb));
+            }
+        }
+    }
+    out
 }
 
 fn read_rustyfiles_ferry_peers() -> Vec<FerryPeer> {

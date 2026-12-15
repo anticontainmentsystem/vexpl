@@ -4,6 +4,7 @@ pub mod hotkeys;
 pub mod platform;
 pub mod scanner;
 pub mod scene;
+pub mod settings;
 pub mod textures;
 pub mod ui;
 
@@ -22,6 +23,7 @@ use scene::{
     rebuild_voxel_scene_system, MainCamera, VoxelWorldState, DEFAULT_CAMERA_Z, MAX_CAMERA_Z,
     MIN_CAMERA_Z,
 };
+use settings::AppSettings;
 use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
@@ -66,21 +68,36 @@ fn parse_cli_root(args: impl IntoIterator<Item = String>) -> Option<PathBuf> {
 }
 
 pub fn run_app(platform: Arc<dyn PlatformAdapter>) {
-    let root_path =
-        parse_cli_root(std::env::args().skip(1)).unwrap_or_else(|| platform.default_root());
-
     let cfg_dir = platform.config_dir();
+    let app_settings = AppSettings::load(&cfg_dir);
+    let cli_root = parse_cli_root(std::env::args().skip(1));
+    let initial_root = cli_root.or_else(|| app_settings.saved_root.clone());
+    let needs_onboarding = initial_root.is_none();
+
     let tex_cache = VoxelTextureCache::from_platform(platform.as_ref());
-    let ui_state = UiState::from_platform(platform.as_ref());
+    let ui_state = UiState::from_platform(
+        platform.as_ref(),
+        needs_onboarding,
+        app_settings.recent_roots,
+    );
     let hotkey_store = HotkeyStore::from_config_dir(&cfg_dir);
 
-    let live_fs = LiveFsService::spawn(root_path.clone(), false, true, platform.clone());
+    let live_fs = LiveFsService::spawn(initial_root.clone(), false, true, platform.clone());
 
-    let title = format!(
-        "VEXPL [{}] · {} (Rust + Live Hot Update)",
-        platform.os_name(),
-        root_path.display()
-    );
+    let mut world_state = VoxelWorldState::default();
+    world_state.is_scanning = initial_root.is_some();
+
+    let title = match &initial_root {
+        Some(rp) => format!(
+            "VEXPL [{}] · {} (Rust + Live Hot Update)",
+            platform.os_name(),
+            rp.display()
+        ),
+        None => format!(
+            "VEXPL [{}] · Welcome — Choose Root Folder",
+            platform.os_name()
+        ),
+    };
 
     App::new()
         .insert_resource(ClearColor(Color::srgb(0.024, 0.039, 0.078)))
@@ -91,7 +108,7 @@ pub fn run_app(platform: Arc<dyn PlatformAdapter>) {
         .insert_resource(PlatformHandle(platform))
         .insert_resource(FsUpdateReceiver(Mutex::new(live_fs.rx)))
         .insert_resource(FsCommandSender(live_fs.cmd_tx))
-        .init_resource::<VoxelWorldState>()
+        .insert_resource(world_state)
         .insert_resource(tex_cache)
         .insert_resource(ui_state)
         .insert_resource(hotkey_store)

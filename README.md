@@ -26,12 +26,14 @@
 
 ## Key Features
 
-- **Fixed Straight-Ahead Camera & 90° Clickable Glass Pipes**: Click any pipe or neighboring voxel to glide smoothly along orthogonal 90° pipe segments. Hold middle-mouse to pan 1:1 with a draggable, edge-snapping **Pan Minimap** displaying folder names, sizes, and file counts inside each cube.
+- **First-Run Welcome & Root Picker**: First launch opens a guided onboarding window asking which folder to make your root (saved to user config for future sessions, with a safety warning before scanning full system drives).
+- **Fixed Straight-Ahead Camera & 90° Clickable Glass Pipes**: Click any pipe or neighboring voxel to glide smoothly along orthogonal 90° pipe segments. Hold middle-mouse to pan 1:1 with a unified right-side widgets dock and draggable, edge-snapping **Pan Minimap** displaying folder names, sizes, and file counts inside each cube.
+- **Dynamic Face-Aware Operations Panels**: Flip or snap the active voxel (Back, Left, Right, Top, Bottom) to automatically surface and reorder matching folder/file controls—including rename, copy/cut/paste folders, property editing, inline file editing, and delete confirmations.
 - **Compressed Folders as First-Class Voxels**: `.zip`, `.7z`, `.rar`, `.tar`, `.tgz`, `.iso` appear directly alongside folders with a vector zipper-folder icon, instant pure-Rust `.zip` central-directory inspection, extraction, compression, and archive management.
 - **5-Tier Automatic File Classifier**: Custom user rules → ~280 curated extensions/filenames → 1,000+ IANA MIME types → OS registry/MIME lookup → magic-byte header sniffing (GGUF, Blender, glTF, SQLite, scripts, UTF-8 text).
-- **Real-Time OS Hot Updates**: Live `ReadDirectoryChangesW` (Windows) and `inotify` (Linux) watching with interactive `● ACTIVE` badge (pause/resume, rescan, diagnostics).
+- **Real-Time OS Hot Updates**: Live `ReadDirectoryChangesW` (Windows) and `inotify` (Linux) watching with an interactive `● ACTIVE` badge (hover diagnostics, pause/resume, rescan, watch options).
 - **Full IDE Menu Bar & Hotkey Assigning Station (`Ctrl+K`)**: Rebindable shortcuts for 53 actions, root-drive scan warnings, and admin/elevated terminal launchers.
-- **Optional [RustyFiles](https://github.com/gelenmedya/rustyfiles) Integration**: Works 100% standalone—and automatically unlocks **DirectLook** quick previews & 2-file compare, **Live Follow RustyFiles** camera sync, **`rustyfiles convert`** CLI, **Ferry** LAN peer discovery, **Inalterm** terminal integration, and one-click RustyFiles Dock/context-menu registration when RustyFiles is installed.
+- **Optional [RustyFiles](https://github.com/gelenmedya/rustyfiles) Integration**: Works 100% standalone—and automatically unlocks **Two-Way Live Directory Sync (`VEXPL ↔ RustyFiles`)**, live **Accent Color Theme Matching**, **DirectLook** quick previews & 2-file compare, **`rustyfiles convert`** CLI, **Snip & OCR**, **HyperDownload**, **HyperTask**, **Inalterm** (`--cwd` + Admin), **Ferry** LAN peer discovery, app dialog folder jump lists, and one-click RustyFiles Dock/context-menu registration when RustyFiles is installed.
 - **Split Windows & Linux Workspace**:
   - `crates/voxel-core`: Shared 3D voxel engine, pure-Rust archive reader, 5-tier classifier, live watcher, and UI.
   - `crates/voxel-windows` (`vexpl`): Win32 Registry lookup, Windows Symlinks & NTFS Junctions, PowerShell/cmd/Windows Terminal (+ UAC Admin), Windows folder properties, optional RustyFiles bridge.

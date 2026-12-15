@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-REPO="/mnt/c/Work/Projects/voxel-explorer-rs"
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 echo "=== VEXPL (Linux / WSLg) Setup & Launcher ==="
 

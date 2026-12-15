@@ -149,6 +149,33 @@ pub trait PlatformAdapter: Send + Sync + 'static {
     fn rustyfiles_active_folder(&self) -> Option<PathBuf> {
         None
     }
+    fn is_rustyfiles_running(&self) -> bool {
+        false
+    }
+    fn sync_folder_to_rustyfiles(&self, path: &Path) -> Result<(), String> {
+        self.open_in_rustyfiles(path)
+    }
+    fn rustyfiles_accent_color(&self) -> Option<[u8; 3]> {
+        None
+    }
+    fn rustyfiles_hyperdownload_path(&self) -> Option<PathBuf> {
+        None
+    }
+    fn rustyfiles_hypertask_path(&self) -> Option<PathBuf> {
+        None
+    }
+    fn launch_hyperdownload(&self) -> Result<(), String> {
+        Err("HyperDownload add-on was not found".to_string())
+    }
+    fn launch_hypertask(&self) -> Result<(), String> {
+        Err("HyperTask add-on was not found".to_string())
+    }
+    fn launch_rustyfiles_snip(&self) -> Result<(), String> {
+        Err("RustyFiles was not found on this machine".to_string())
+    }
+    fn rustyfiles_dialog_folders(&self) -> Vec<(String, PathBuf)> {
+        Vec::new()
+    }
     fn rustyfiles_ferry_peers(&self) -> Vec<FerryPeer> {
         Vec::new()
     }
