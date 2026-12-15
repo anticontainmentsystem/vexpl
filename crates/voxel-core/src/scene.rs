@@ -1963,16 +1963,15 @@ pub fn onboarding_hero_system(
     let base_yaw = (2.85_f32 / (DEFAULT_CAMERA_Z - 0.6)).atan();
 
     if hero_entities.is_empty() {
-        let cyan = Color::srgb_u8(125, 211, 252); // VEXPL Ice Sky Cyan #7DD3FC
-        let voxel_blue = Color::srgb_u8(56, 152, 220); // Deeper rich VEXPL Blue #3898DC (pure blue, zero green)
+        let cyan = Color::srgb_u8(125, 211, 252); // VEXPL Ice Sky Blue #7DD3FC
         let mint = Color::srgb_u8(127, 227, 181); // VEXPL Luminous Mint #7FE3B5 (pipe accent)
         let ice_white = Color::srgb_u8(239, 247, 255);
 
         let voxel_blue_mat = materials.add(StandardMaterial {
-            base_color: voxel_blue,
-            emissive: LinearRgba::from(voxel_blue) * 0.85,
-            perceptual_roughness: 0.28,
-            metallic: 0.32,
+            base_color: cyan,
+            emissive: LinearRgba::from(cyan) * 1.45,
+            perceptual_roughness: 0.25,
+            metallic: 0.3,
             ..default()
         });
 
