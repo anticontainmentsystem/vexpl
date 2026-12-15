@@ -30,6 +30,12 @@ use std::sync::{Arc, Mutex};
 use textures::{FaceKind, VoxelTextureCache};
 use ui::{render_hud_system, FsCommandSender, UiState};
 
+#[derive(Resource, Default)]
+struct InitialWindowLayoutState {
+    frames_waited: u8,
+    done: bool,
+}
+
 #[derive(Resource)]
 struct FsUpdateReceiver(Mutex<Receiver<FsUpdate>>);
 
@@ -112,6 +118,7 @@ pub fn run_app(platform: Arc<dyn PlatformAdapter>) {
         .insert_resource(tex_cache)
         .insert_resource(ui_state)
         .insert_resource(hotkey_store)
+        .init_resource::<InitialWindowLayoutState>()
         .add_event::<AppActionEvent>()
         .add_plugins(DefaultPlugins.set(WindowPlugin {
             primary_window: Some(Window {
@@ -129,6 +136,7 @@ pub fn run_app(platform: Arc<dyn PlatformAdapter>) {
         .add_systems(
             Update,
             (
+                apply_initial_window_layout_system,
                 poll_hot_updates_system,
                 keyboard_and_zoom_system,
                 pointer_pick_and_click_system,
@@ -177,37 +185,64 @@ fn setup_window_icon(
     if let Ok(entity) = primary_q.get_single() {
         if let Some(winit_win) = windows.get_window(entity) {
             winit_win.set_window_icon(Some(icon));
-            // Clamp initial window size to usable monitor area (accounting for DPI & taskbar) and center it
-            if let Some(mon) = winit_win
-                .current_monitor()
-                .or_else(|| winit_win.primary_monitor())
-            {
-                let scale = mon.scale_factor();
-                let mon_phys = mon.size();
-                let mon_pos = mon.position();
-                let max_w = (mon_phys.width as f64 * 0.90) as u32;
-                let max_h = (mon_phys.height as f64 * 0.82) as u32;
-                // Match physical window footprint consistently across Windows & Linux regardless of DPI
-                let ideal_w = ((mon_phys.width as f64 * 0.83) as u32).clamp(1120, 1680);
-                let ideal_h = ((mon_phys.height as f64 * 0.80) as u32).clamp(660, 940);
-                let target_w = ideal_w.min(max_w);
-                let target_h = ideal_h.min(max_h);
-                let cur = winit_win.inner_size();
-                if target_w != cur.width || target_h != cur.height {
-                    let _ = winit_win.request_inner_size(winit::dpi::PhysicalSize::new(
-                        target_w, target_h,
-                    ));
-                }
-                let outer_w = target_w + (16.0 * scale) as u32;
-                let outer_h = target_h + (40.0 * scale) as u32;
-                let taskbar_pad = (48.0 * scale) as u32;
-                let usable_h = mon_phys.height.saturating_sub(taskbar_pad);
-                let x = mon_pos.x + (mon_phys.width.saturating_sub(outer_w) / 2) as i32;
-                let y = mon_pos.y + (usable_h.saturating_sub(outer_h) / 2) as i32;
-                winit_win.set_outer_position(winit::dpi::PhysicalPosition::new(x, y));
-            }
         }
     }
+}
+
+/// Applies consistent monitor-proportional physical sizing (~83% x 80%) and centers the primary
+/// window cleanly once the OS/X11/Wayland compositor has mapped the window (works on both Windows & Linux).
+fn apply_initial_window_layout_system(
+    mut layout_state: ResMut<InitialWindowLayoutState>,
+    windows: NonSend<WinitWindows>,
+    mut primary_q: Query<(Entity, &mut Window), With<PrimaryWindow>>,
+) {
+    if layout_state.done {
+        return;
+    }
+    // Wait 3 frames so X11/WSLg finishes mapping the window & reporting its actual monitor
+    if layout_state.frames_waited < 3 {
+        layout_state.frames_waited += 1;
+        return;
+    }
+    let Ok((entity, mut win)) = primary_q.get_single_mut() else {
+        return;
+    };
+    let Some(winit_win) = windows.get_window(entity) else {
+        return;
+    };
+    layout_state.done = true;
+
+    let Some(mon) = winit_win
+        .current_monitor()
+        .or_else(|| winit_win.primary_monitor())
+    else {
+        return;
+    };
+
+    let scale = mon.scale_factor().max(0.5);
+    let mon_phys = mon.size();
+    let mon_pos = mon.position();
+    let max_w = (mon_phys.width as f64 * 0.90) as u32;
+    let max_h = (mon_phys.height as f64 * 0.82) as u32;
+    // Consistent physical footprint across Windows (125% DPI) & Linux/WSLg (100% DPI)
+    let ideal_w = ((mon_phys.width as f64 * 0.83) as u32).clamp(1120, 1680);
+    let ideal_h = ((mon_phys.height as f64 * 0.80) as u32).clamp(660, 940);
+    let target_w = ideal_w.min(max_w);
+    let target_h = ideal_h.min(max_h);
+
+    // Update Bevy's own Window resolution so Bevy never reverts winit's size
+    win.resolution
+        .set((target_w as f32) / (scale as f32), (target_h as f32) / (scale as f32));
+
+    let outer_w = target_w + (16.0 * scale) as u32;
+    let outer_h = target_h + (40.0 * scale) as u32;
+    let taskbar_pad = (48.0 * scale) as u32;
+    let usable_h = mon_phys.height.saturating_sub(taskbar_pad);
+    let x = mon_pos.x + (mon_phys.width.saturating_sub(outer_w) / 2) as i32;
+    let y = mon_pos.y + (usable_h.saturating_sub(outer_h) / 2) as i32;
+
+    win.position = WindowPosition::At(IVec2::new(x, y));
+    winit_win.set_outer_position(winit::dpi::PhysicalPosition::new(x, y));
 }
 
 fn setup_camera_and_studio(
