@@ -5836,25 +5836,117 @@ fn render_modals(
 
             w.add_space(10.0);
 
-            // Animated luminous energy scan rail (cyan/mint pulse racing across a sharp 2px bar)
-            let (rail_rect, _) =
-                w.allocate_exact_size(egui::vec2(510.0, 4.0), egui::Sense::hover());
+            // Translucent optical glass pipe with glowing rings gliding smoothly through it (matches the 3D render!)
+            let (pipe_box, _) =
+                w.allocate_exact_size(egui::vec2(510.0, 18.0), egui::Sense::hover());
             let rp = w.painter();
-            rp.rect_filled(rail_rect, egui::CornerRadius::ZERO, c32(22, 34, 52, 230));
-            let seg_w = 135.0_f32;
-            let travel = (t * 0.55).fract();
-            let px0 = rail_rect.left() + travel * (rail_rect.width() + seg_w) - seg_w;
-            let pulse_rect = egui::Rect::from_min_max(
-                egui::pos2(px0.max(rail_rect.left()), rail_rect.top()),
-                egui::pos2((px0 + seg_w).min(rail_rect.right()), rail_rect.bottom()),
+            let cy = pipe_box.center().y;
+            let tube_top = cy - 5.5;
+            let tube_bot = cy + 5.5;
+            let flange_w = 8.0_f32;
+            let tube_left = pipe_box.left() + flange_w;
+            let tube_right = pipe_box.right() - flange_w;
+            let tube_rect = egui::Rect::from_min_max(
+                egui::pos2(tube_left, tube_top),
+                egui::pos2(tube_right, tube_bot),
             );
-            if pulse_rect.width() > 0.5 {
-                rp.rect_filled(pulse_rect, egui::CornerRadius::ZERO, c32(127, 227, 181, 220));
-                let lead = egui::Rect::from_min_max(
-                    egui::pos2((pulse_rect.right() - 26.0).max(pulse_rect.left()), rail_rect.top()),
-                    pulse_rect.right_bottom(),
+
+            // Glass tube interior tint & luminous centerline conduit filament
+            rp.rect_filled(tube_rect, egui::CornerRadius::ZERO, c32(14, 34, 38, 170));
+            rp.line_segment(
+                [egui::pos2(tube_left, cy), egui::pos2(tube_right, cy)],
+                egui::Stroke::new(1.5_f32, c32(127, 227, 181, 95)),
+            );
+
+            // Calmly gliding luminous rings moving inside the translucent glass pipe
+            let inner_span = (tube_right - tube_left - 12.0).max(1.0);
+            for i in 0..5 {
+                let u = (t * 0.17 + i as f32 / 5.0).fract();
+                let rx = tube_left + 6.0 + u * inner_span;
+                // Smooth fade-in/fade-out at the docking flanges
+                let edge_fade = (u * 8.0).min(1.0).min(((1.0 - u) * 8.0).min(1.0));
+                let is_mint = i % 2 == 0;
+                let base_r = if is_mint { 127 } else { 125 };
+                let base_g = if is_mint { 227 } else { 211 };
+                let base_b = if is_mint { 181 } else { 252 };
+
+                // Soft bloom halo around the ring inside the glass
+                let halo = egui::Rect::from_min_max(
+                    egui::pos2((rx - 10.0).max(tube_left), tube_top + 1.0),
+                    egui::pos2((rx + 10.0).min(tube_right), tube_bot - 1.0),
                 );
-                rp.rect_filled(lead, egui::CornerRadius::ZERO, cyan);
+                rp.rect_filled(
+                    halo,
+                    egui::CornerRadius::ZERO,
+                    c32(base_r, base_g, base_b, (48.0 * edge_fade) as u8),
+                );
+
+                // Glowing 3D ring collar (outer luminous rim + bright white-mint specular core)
+                let ring_outer = egui::Rect::from_min_max(
+                    egui::pos2((rx - 3.5).max(tube_left), tube_top + 1.0),
+                    egui::pos2((rx + 3.5).min(tube_right), tube_bot - 1.0),
+                );
+                rp.rect_stroke(
+                    ring_outer,
+                    egui::CornerRadius::ZERO,
+                    egui::Stroke::new(
+                        1.4_f32,
+                        c32(base_r, base_g, base_b, (230.0 * edge_fade) as u8),
+                    ),
+                    egui::StrokeKind::Inside,
+                );
+                let ring_core = egui::Rect::from_min_max(
+                    egui::pos2((rx - 1.2).max(tube_left), tube_top + 2.0),
+                    egui::pos2((rx + 1.2).min(tube_right), tube_bot - 2.0),
+                );
+                rp.rect_filled(
+                    ring_core,
+                    egui::CornerRadius::ZERO,
+                    c32(236, 253, 250, (240.0 * edge_fade) as u8),
+                );
+            }
+
+            // Glass outer walls + crisp upper specular reflection streak
+            rp.line_segment(
+                [egui::pos2(tube_left, tube_top), egui::pos2(tube_right, tube_top)],
+                egui::Stroke::new(1.0_f32, c32(127, 227, 181, 165)),
+            );
+            rp.line_segment(
+                [egui::pos2(tube_left, tube_bot), egui::pos2(tube_right, tube_bot)],
+                egui::Stroke::new(1.0_f32, c32(125, 211, 252, 125)),
+            );
+            rp.line_segment(
+                [
+                    egui::pos2(tube_left + 2.0, tube_top + 2.2),
+                    egui::pos2(tube_right - 2.0, tube_top + 2.2),
+                ],
+                egui::Stroke::new(1.0_f32, c32(239, 247, 255, 85)),
+            );
+
+            // Machined dark-chrome docking flanges + glowing mint gaskets at both pipe ends
+            for is_left in [true, false] {
+                let fx0 = if is_left {
+                    pipe_box.left()
+                } else {
+                    pipe_box.right() - flange_w
+                };
+                let flange = egui::Rect::from_min_max(
+                    egui::pos2(fx0, pipe_box.top() + 1.0),
+                    egui::pos2(fx0 + flange_w, pipe_box.bottom() - 1.0),
+                );
+                rp.rect_filled(flange, egui::CornerRadius::ZERO, c32(24, 35, 52, 250));
+                rp.rect_stroke(
+                    flange,
+                    egui::CornerRadius::ZERO,
+                    egui::Stroke::new(1.0_f32, c32(125, 211, 252, 115)),
+                    egui::StrokeKind::Inside,
+                );
+                let gx = if is_left { fx0 + flange_w } else { fx0 - 2.0 };
+                let gasket = egui::Rect::from_min_max(
+                    egui::pos2(gx, tube_top - 1.0),
+                    egui::pos2(gx + 2.0, tube_bot + 1.0),
+                );
+                rp.rect_filled(gasket, egui::CornerRadius::ZERO, mint);
             }
 
             w.add_space(10.0);
@@ -5865,74 +5957,121 @@ fn render_modals(
                 .size(12.0)
                 .color(c32(203, 218, 235, 255)),
             );
-            w.add_space(12.0);
+            w.add_space(10.0);
 
-            // Animated 6-Sided Voxel Architecture Matrix (2x3 sharp obsidian cells cycling live!)
-            let active_face_idx = ((t / 1.45) as usize) % 6;
+            // 6 True 1:1 Voxel Face Squares (78x78 sharp squares lined up like actual voxel faces!)
+            let auto_face_idx = ((t / 1.8) as usize) % 6;
             let face_specs = [
-                ("01 FRONT", "File categories & archive view", cyan),
-                ("02 BACK", "Stats, rename, copy/cut & ops", c32(251, 191, 36, 255)),
-                ("03 LEFT", "Create folders/files & paste", mint),
-                ("04 RIGHT", "Open, inline edit & preview", c32(165, 180, 252, 255)),
-                ("05 TOP", "Subtree map & children above", mint),
-                ("06 BOTTOM", "Parent anchor & storage share", c32(192, 132, 252, 255)),
+                ("01", "FRONT", "Categories", "& archives", cyan),
+                ("02", "BACK", "Stats, ops", "& delete", c32(251, 191, 36, 255)),
+                ("03", "LEFT", "Create new", "& paste", mint),
+                ("04", "RIGHT", "Open, edit", "& preview", c32(165, 180, 252, 255)),
+                ("05", "TOP", "Subtree", "map above", mint),
+                ("06", "BOTTOM", "Parent &", "storage", c32(192, 132, 252, 255)),
             ];
-            let cell_w = 164.0_f32;
-            for row_idx in 0..2 {
-                w.horizontal(|row| {
-                    row.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
-                    for col_idx in 0..3 {
-                        let idx = row_idx * 3 + col_idx;
-                        let (title, desc, col) = face_specs[idx];
-                        let lit = idx == active_face_idx;
-                        let cell_resp = egui::Frame::NONE
-                            .fill(if lit {
-                                c32(14, 24, 38, 240)
-                            } else {
-                                c32(10, 15, 25, 220)
-                            })
-                            .stroke(egui::Stroke::new(
-                                if lit { 1.2_f32 } else { 1.0_f32 },
-                                if lit {
-                                    col
-                                } else {
-                                    c32(125, 211, 252, 34)
-                                },
-                            ))
-                            .corner_radius(egui::CornerRadius::ZERO)
-                            .inner_margin(egui::Margin::symmetric(9, 7))
-                            .show(row, |c| {
-                                c.set_width(cell_w - 20.0);
-                                c.label(
-                                    egui::RichText::new(title)
-                                        .monospace()
-                                        .strong()
-                                        .size(10.0)
-                                        .color(if lit { col } else { c32(180, 200, 222, 255) }),
-                                );
-                                c.label(
-                                    egui::RichText::new(desc)
-                                        .size(10.0)
-                                        .color(c32(138, 156, 178, 255)),
-                                );
-                            });
-                        // Crisp 2.5px sharp left bar on each voxel face tile
-                        let cr = cell_resp.response.rect;
-                        let bar = egui::Rect::from_min_max(
-                            cr.left_top(),
-                            egui::pos2(cr.left() + 2.5, cr.bottom()),
-                        );
-                        row.painter().rect_filled(
-                            bar,
-                            egui::CornerRadius::ZERO,
-                            if lit { col } else { c32(col.r(), col.g(), col.b(), 110) },
-                        );
-                    }
-                });
-                w.add_space(6.0);
-            }
+            let sq = 78.0_f32;
+            w.horizontal(|row| {
+                row.spacing_mut().item_spacing = egui::vec2(8.0, 0.0);
+                for (idx, (num, title, line1, line2, col)) in face_specs.iter().enumerate() {
+                    let (rect, resp) =
+                        row.allocate_exact_size(egui::vec2(sq, sq), egui::Sense::hover());
+                    let lit = resp.hovered() || idx == auto_face_idx;
+                    let p = row.painter();
 
-            w.add_space(8.0);
+                    // Sharp 1:1 obsidian voxel square face
+                    p.rect_filled(
+                        rect,
+                        egui::CornerRadius::ZERO,
+                        if lit {
+                            c32(14, 24, 38, 244)
+                        } else {
+                            c32(10, 15, 25, 228)
+                        },
+                    );
+                    // Subtle internal voxel crosshairs
+                    p.line_segment(
+                        [
+                            egui::pos2(rect.center().x, rect.top() + 4.0),
+                            egui::pos2(rect.center().x, rect.bottom() - 4.0),
+                        ],
+                        egui::Stroke::new(1.0_f32, c32(125, 211, 252, 14)),
+                    );
+                    p.line_segment(
+                        [
+                            egui::pos2(rect.left() + 4.0, rect.center().y),
+                            egui::pos2(rect.right() - 4.0, rect.center().y),
+                        ],
+                        egui::Stroke::new(1.0_f32, c32(125, 211, 252, 14)),
+                    );
+                    // Crisp 2.5px top accent bar (matches 3D voxel face headers)
+                    p.rect_filled(
+                        egui::Rect::from_min_max(
+                            rect.left_top(),
+                            egui::pos2(rect.right(), rect.top() + 2.5),
+                        ),
+                        egui::CornerRadius::ZERO,
+                        if lit {
+                            *col
+                        } else {
+                            c32(col.r(), col.g(), col.b(), 125)
+                        },
+                    );
+                    // Outer sharp 90° border
+                    p.rect_stroke(
+                        rect,
+                        egui::CornerRadius::ZERO,
+                        egui::Stroke::new(
+                            if lit { 1.3_f32 } else { 1.0_f32 },
+                            if lit { *col } else { c32(125, 211, 252, 42) },
+                        ),
+                        egui::StrokeKind::Inside,
+                    );
+
+                    // Top-left face index number + top-right pip
+                    p.text(
+                        egui::pos2(rect.left() + 6.0, rect.top() + 7.0),
+                        egui::Align2::LEFT_TOP,
+                        *num,
+                        egui::FontId::monospace(8.5),
+                        c32(120, 140, 165, 230),
+                    );
+                    p.rect_filled(
+                        egui::Rect::from_min_size(
+                            egui::pos2(rect.right() - 10.0, rect.top() + 8.5),
+                            egui::vec2(4.0, 4.0),
+                        ),
+                        egui::CornerRadius::ZERO,
+                        if lit { *col } else { c32(col.r(), col.g(), col.b(), 110) },
+                    );
+
+                    // Centered bold face title
+                    p.text(
+                        egui::pos2(rect.center().x, rect.top() + 29.0),
+                        egui::Align2::CENTER_CENTER,
+                        *title,
+                        egui::FontId::monospace(10.5),
+                        if lit { *col } else { c32(226, 238, 250, 255) },
+                    );
+
+                    // Crisp 2-line face role caption inside the square
+                    p.text(
+                        egui::pos2(rect.center().x, rect.top() + 48.0),
+                        egui::Align2::CENTER_CENTER,
+                        *line1,
+                        egui::FontId::proportional(9.5),
+                        c32(162, 180, 200, 255),
+                    );
+                    p.text(
+                        egui::pos2(rect.center().x, rect.top() + 60.0),
+                        egui::Align2::CENTER_CENTER,
+                        *line2,
+                        egui::FontId::proportional(9.5),
+                        c32(138, 156, 178, 255),
+                    );
+                }
+            });
+
+            w.add_space(12.0);
 
             // 01 // SELECT WORKSPACE ROOT
             w.label(
