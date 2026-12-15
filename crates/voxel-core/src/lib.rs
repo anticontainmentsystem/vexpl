@@ -105,10 +105,10 @@ pub fn run_app(platform: Arc<dyn PlatformAdapter>) {
         ),
     };
 
-    // On Linux/WSLg (typically 1.0x DPI), start at 1540x850 so the physical window matches Windows (1280x720 @ 1.25x = 1600x900)
+    // On Linux/WSLg (typically 1.0x DPI), start at 1596x890 so the physical window matches Windows (1280x720 @ 1.25x)
     // without triggering an XWayland/Vulkan post-startup swapchain resize!
     let initial_res: (f32, f32) = if cfg!(target_os = "linux") {
-        (1540.0, 850.0)
+        (1596.0, 890.0)
     } else {
         (1280.0, 720.0)
     };
@@ -267,8 +267,15 @@ fn apply_initial_window_layout_system(
     let outer_h = final_h + (40.0 * scale) as u32;
     let taskbar_pad = (48.0 * scale) as u32;
     let usable_h = mon_phys.height.saturating_sub(taskbar_pad);
-    let x = mon_pos.x + (mon_phys.width.saturating_sub(outer_w) / 2) as i32;
-    let y = mon_pos.y + (usable_h.saturating_sub(outer_h) / 2) as i32;
+    let mut x = mon_pos.x + (mon_phys.width.saturating_sub(outer_w) / 2) as i32;
+    let mut y = mon_pos.y + (usable_h.saturating_sub(outer_h) / 2) as i32;
+
+    // Under WSLg X11, Weston's server-side frame shifts outer_position slightly left & down;
+    // keep y safely >= mon_pos.y + 24 so Weston doesn't clamp/cascade it across a monitor seam!
+    if cfg!(target_os = "linux") && std::env::var_os("WSL_DISTRO_NAME").is_some() {
+        x += 58;
+        y = (y - 36).max(mon_pos.y + 24);
+    }
 
     info!(
         "Centering window {}x{} on monitor {}x{}+{}+{} (scale={:.2}) -> ({}, {})",
