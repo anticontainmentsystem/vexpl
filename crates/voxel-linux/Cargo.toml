@@ -1,0 +1,13 @@
+[package]
+name = "voxel-linux"
+version.workspace = true
+edition.workspace = true
+description = "VEXPL - Voxel-Based File Explorer for Linux (POSIX Symlinks, FUSE & virtio-fs Virtual Folders, XDG/Wayland/X11)"
+
+[[bin]]
+name = "vexpl-linux"
+path = "src/main.rs"
+
+[dependencies]
+voxel-core = { path = "../voxel-core" }
+bevy = { workspace = true, features = ["x11", "wayland"] }

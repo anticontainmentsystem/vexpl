@@ -1,0 +1,482 @@
+pub mod archives;
+pub mod classifier;
+pub mod hotkeys;
+pub mod platform;
+pub mod scanner;
+pub mod scene;
+pub mod textures;
+pub mod ui;
+
+use bevy::core_pipeline::bloom::Bloom;
+use bevy::core_pipeline::core_3d::ScreenSpaceTransmissionQuality;
+use bevy::input::mouse::{MouseMotion, MouseWheel};
+use bevy::prelude::*;
+use bevy::window::PrimaryWindow;
+use bevy::winit::WinitWindows;
+use bevy_egui::{EguiContexts, EguiPlugin};
+use hotkeys::{AppActionEvent, HotkeyStore};
+use platform::{PlatformAdapter, PlatformHandle};
+use scanner::{FsUpdate, LiveFsService};
+use scene::{
+    animate_voxel_and_pipe_travel_system, pointer_pick_and_click_system,
+    rebuild_voxel_scene_system, MainCamera, VoxelWorldState, DEFAULT_CAMERA_Z, MAX_CAMERA_Z,
+    MIN_CAMERA_Z,
+};
+use std::path::PathBuf;
+use std::sync::mpsc::Receiver;
+use std::sync::{Arc, Mutex};
+use textures::{FaceKind, VoxelTextureCache};
+use ui::{render_hud_system, FsCommandSender, UiState};
+
+#[derive(Resource)]
+struct FsUpdateReceiver(Mutex<Receiver<FsUpdate>>);
+
+fn parse_cli_root(args: impl IntoIterator<Item = String>) -> Option<PathBuf> {
+    let mut cwd: Option<PathBuf> = None;
+    let mut it = args.into_iter().peekable();
+    while let Some(a) = it.next() {
+        if !a.starts_with("--") {
+            if cwd.is_none() && !a.trim().is_empty() {
+                cwd = Some(PathBuf::from(a));
+            }
+            continue;
+        }
+        let (name, inline) = match a.split_once('=') {
+            Some((n, v)) => (n.to_string(), Some(v.to_string())),
+            None => (a, None),
+        };
+        match name.as_str() {
+            "--cwd" => {
+                if let Some(v) = inline
+                    .or_else(|| it.next_if(|v| !v.starts_with("--")))
+                    .filter(|v| !v.trim().is_empty())
+                {
+                    cwd = Some(PathBuf::from(v));
+                }
+            }
+            "--lang" | "--theme" => {
+                if inline.is_none() {
+                    let _ = it.next_if(|v| !v.starts_with("--"));
+                }
+            }
+            _ => {}
+        }
+    }
+    cwd.filter(|p| p.exists() && p.is_dir())
+}
+
+pub fn run_app(platform: Arc<dyn PlatformAdapter>) {
+    let root_path =
+        parse_cli_root(std::env::args().skip(1)).unwrap_or_else(|| platform.default_root());
+
+    let cfg_dir = platform.config_dir();
+    let tex_cache = VoxelTextureCache::from_platform(platform.as_ref());
+    let ui_state = UiState::from_platform(platform.as_ref());
+    let hotkey_store = HotkeyStore::from_config_dir(&cfg_dir);
+
+    let live_fs = LiveFsService::spawn(root_path.clone(), false, true, platform.clone());
+
+    let title = format!(
+        "VEXPL [{}] · {} (Rust + Live Hot Update)",
+        platform.os_name(),
+        root_path.display()
+    );
+
+    App::new()
+        .insert_resource(ClearColor(Color::srgb(0.024, 0.039, 0.078)))
+        .insert_resource(AmbientLight {
+            color: Color::srgb(0.84, 0.90, 1.0),
+            brightness: 550.0,
+        })
+        .insert_resource(PlatformHandle(platform))
+        .insert_resource(FsUpdateReceiver(Mutex::new(live_fs.rx)))
+        .insert_resource(FsCommandSender(live_fs.cmd_tx))
+        .init_resource::<VoxelWorldState>()
+        .insert_resource(tex_cache)
+        .insert_resource(ui_state)
+        .insert_resource(hotkey_store)
+        .add_event::<AppActionEvent>()
+        .add_plugins(DefaultPlugins.set(WindowPlugin {
+            primary_window: Some(Window {
+                title,
+                resolution: (1280.0_f32, 720.0_f32).into(),
+                position: WindowPosition::Centered(MonitorSelection::Primary),
+                present_mode: bevy::window::PresentMode::AutoVsync,
+                ..default()
+            }),
+            ..default()
+        }))
+        .add_plugins(EguiPlugin)
+        .add_systems(Startup, (setup_window_icon, setup_camera_and_studio))
+        .add_systems(
+            Update,
+            (
+                poll_hot_updates_system,
+                keyboard_and_zoom_system,
+                pointer_pick_and_click_system,
+                animate_voxel_and_pipe_travel_system,
+                rebuild_voxel_scene_system,
+                render_hud_system,
+            )
+                .chain(),
+        )
+        .run();
+}
+
+/// Sets the native window & taskbar icon using the embedded approved VEXPL 64x64 PNG icon.
+fn setup_window_icon(
+    windows: NonSend<WinitWindows>,
+    primary_q: Query<Entity, With<PrimaryWindow>>,
+) {
+    const ICON_PNG: &[u8] = include_bytes!("../../../assets/icons/vexpl-64.png");
+    let Ok(pixmap) = tiny_skia::Pixmap::decode_png(ICON_PNG) else {
+        return;
+    };
+    let w = pixmap.width();
+    let h = pixmap.height();
+    let src = pixmap.data();
+    // Convert tiny-skia premultiplied RGBA to straight RGBA8 for winit
+    let mut rgba = vec![0u8; src.len()];
+    for i in (0..src.len()).step_by(4) {
+        let a = src[i + 3];
+        if a == 255 || a == 0 {
+            rgba[i] = src[i];
+            rgba[i + 1] = src[i + 1];
+            rgba[i + 2] = src[i + 2];
+            rgba[i + 3] = a;
+        } else {
+            let af = a as f32 / 255.0;
+            rgba[i] = ((src[i] as f32 / af).min(255.0)) as u8;
+            rgba[i + 1] = ((src[i + 1] as f32 / af).min(255.0)) as u8;
+            rgba[i + 2] = ((src[i + 2] as f32 / af).min(255.0)) as u8;
+            rgba[i + 3] = a;
+        }
+    }
+    let Ok(icon) = winit::window::Icon::from_rgba(rgba, w, h) else {
+        return;
+    };
+    if let Ok(entity) = primary_q.get_single() {
+        if let Some(winit_win) = windows.get_window(entity) {
+            winit_win.set_window_icon(Some(icon));
+            // Clamp initial window size to usable monitor area (accounting for DPI & taskbar) and center it
+            if let Some(mon) = winit_win
+                .current_monitor()
+                .or_else(|| winit_win.primary_monitor())
+            {
+                let scale = mon.scale_factor();
+                let mon_phys = mon.size();
+                let mon_pos = mon.position();
+                let max_w = (mon_phys.width as f64 * 0.90) as u32;
+                let max_h = (mon_phys.height as f64 * 0.82) as u32;
+                let cur = winit_win.inner_size();
+                let clamped_w = cur.width.min(max_w);
+                let clamped_h = cur.height.min(max_h);
+                if clamped_w != cur.width || clamped_h != cur.height {
+                    let _ = winit_win.request_inner_size(winit::dpi::PhysicalSize::new(
+                        clamped_w, clamped_h,
+                    ));
+                }
+                let outer_w = clamped_w + (16.0 * scale) as u32;
+                let outer_h = clamped_h + (40.0 * scale) as u32;
+                let taskbar_pad = (48.0 * scale) as u32;
+                let usable_h = mon_phys.height.saturating_sub(taskbar_pad);
+                let x = mon_pos.x + (mon_phys.width.saturating_sub(outer_w) / 2) as i32;
+                let y = mon_pos.y + (usable_h.saturating_sub(outer_h) / 2) as i32;
+                winit_win.set_outer_position(winit::dpi::PhysicalPosition::new(x, y));
+            }
+        }
+    }
+}
+
+fn setup_camera_and_studio(
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    commands.spawn((
+        MainCamera,
+        Camera {
+            hdr: true,
+            ..default()
+        },
+        Camera3d {
+            screen_space_specular_transmission_steps: 2,
+            screen_space_specular_transmission_quality: ScreenSpaceTransmissionQuality::High,
+            ..default()
+        },
+        Bloom {
+            intensity: 0.18,
+            low_frequency_boost: 0.45,
+            ..default()
+        },
+        Projection::Perspective(PerspectiveProjection {
+            fov: 42.0_f32.to_radians(),
+            near: 0.1,
+            far: 200.0,
+            ..default()
+        }),
+        Transform::from_xyz(0.0, 0.0, DEFAULT_CAMERA_Z),
+    ));
+
+    // Multi-angle studio lights so transmissive glass pipes & 90° elbows catch crisp reflection streaks
+    commands.spawn((
+        DirectionalLight {
+            illuminance: 6800.0,
+            color: Color::srgb(0.98, 0.99, 1.0),
+            shadows_enabled: false,
+            ..default()
+        },
+        Transform::from_xyz(7.0, 12.0, 15.0).looking_at(Vec3::ZERO, Vec3::Y),
+    ));
+    commands.spawn((
+        DirectionalLight {
+            illuminance: 3600.0,
+            color: Color::srgb(0.55, 0.85, 1.0),
+            shadows_enabled: false,
+            ..default()
+        },
+        Transform::from_xyz(-11.0, -7.0, 10.0).looking_at(Vec3::ZERO, Vec3::Y),
+    ));
+    commands.spawn((
+        DirectionalLight {
+            illuminance: 2400.0,
+            color: Color::srgb(0.88, 0.72, 1.0),
+            shadows_enabled: false,
+            ..default()
+        },
+        Transform::from_xyz(-6.0, 14.0, 6.0).looking_at(Vec3::ZERO, Vec3::Y),
+    ));
+
+    // Subtle deep architectural backdrop grid lines on z = -4.5
+    let grid_mat = materials.add(StandardMaterial {
+        base_color: Color::srgba(0.16, 0.23, 0.36, 0.25),
+        unlit: true,
+        alpha_mode: AlphaMode::Blend,
+        ..default()
+    });
+    let h_line = meshes.add(Cuboid::new(140.0, 0.018, 0.01));
+    let v_line = meshes.add(Cuboid::new(0.018, 96.0, 0.01));
+    for i in -24..=24 {
+        commands.spawn((
+            Mesh3d(h_line.clone()),
+            MeshMaterial3d(grid_mat.clone()),
+            Transform::from_xyz(0.0, i as f32 * 1.8, -4.5),
+        ));
+    }
+    for i in -36..=36 {
+        commands.spawn((
+            Mesh3d(v_line.clone()),
+            MeshMaterial3d(grid_mat.clone()),
+            Transform::from_xyz(i as f32 * 1.8, 0.0, -4.5),
+        ));
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn poll_hot_updates_system(
+    time: Res<Time>,
+    platform: Res<PlatformHandle>,
+    rx_res: Res<FsUpdateReceiver>,
+    mut state: ResMut<VoxelWorldState>,
+    mut ui: ResMut<UiState>,
+    mut tex_cache: ResMut<VoxelTextureCache>,
+    mut images: ResMut<Assets<Image>>,
+    mut windows: Query<&mut Window>,
+) {
+    let mut latest: Option<FsUpdate> = None;
+    if let Ok(guard) = rx_res.0.lock() {
+        while let Ok(ev) = guard.try_recv() {
+            latest = Some(ev);
+        }
+    }
+
+    let Some(update) = latest else {
+        return;
+    };
+
+    let now = time.elapsed_secs_f64();
+    state.is_scanning = false;
+
+    let new_tree = match update {
+        FsUpdate::Tree(t) => t,
+        FsUpdate::Error(msg) => {
+            state.status_toast = Some((msg, now, true));
+            return;
+        }
+    };
+
+    let prev_root = state.tree.as_ref().map(|t| t.root_path.clone());
+    let root_changed = prev_root
+        .as_ref()
+        .map(|p| !p.as_os_str().eq_ignore_ascii_case(new_tree.root_path.as_os_str()))
+        .unwrap_or(false);
+    let was_initialized = state.tree.is_some();
+
+    if let Ok(mut win) = windows.get_single_mut() {
+        win.title = format!(
+            "VEXPL [{}] · {} (Rust + Live Hot Update)",
+            platform.0.os_name(),
+            new_tree.root_path.display()
+        );
+    }
+    ui.record_recent_root(&new_tree.root_path);
+
+    if root_changed {
+        state.active_id = new_tree.root_id;
+        state.active_rel_path = String::new();
+        state.active_face = FaceKind::Front;
+        state.active_flipped = false;
+        state.voxel_rotation = Quat::IDENTITY;
+        state.rot_anim = None;
+        state.voxel_drag = None;
+        state.pipe_travel = None;
+        state.camera_pan = Vec2::ZERO;
+        state.target_camera_pan = Vec2::ZERO;
+        state.history_back.clear();
+        state.history_forward.clear();
+        state.status_toast = Some((
+            format!("Root set to {}", new_tree.root_path.display()),
+            now,
+            false,
+        ));
+    } else {
+        let mut target_rel = state.active_rel_path.clone();
+        let new_active_id = loop {
+            if let Some(&id) = new_tree.by_rel_path.get(&target_rel) {
+                break id;
+            }
+            if let Some(pos) = target_rel.rfind('/') {
+                target_rel.truncate(pos);
+            } else {
+                break new_tree.root_id;
+            }
+        };
+        state.active_id = new_active_id;
+        state.active_rel_path = new_tree.node(new_active_id).rel_path.clone();
+    }
+
+    state.tree = Some(new_tree);
+    tex_cache.clear(&mut images);
+    state.needs_rebuild = true;
+
+    if was_initialized && !root_changed {
+        state.hot_update_count += 1;
+        state.last_hot_update_time = Some(now);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn keyboard_and_zoom_system(
+    mut contexts: EguiContexts,
+    windows: Query<&Window>,
+    keys: Res<ButtonInput<KeyCode>>,
+    mouse_buttons: Res<ButtonInput<MouseButton>>,
+    mut motion_ev: EventReader<MouseMotion>,
+    mut wheel_ev: EventReader<MouseWheel>,
+    mut state: ResMut<VoxelWorldState>,
+    mut ui: ResMut<UiState>,
+    mut hotkeys: ResMut<HotkeyStore>,
+    mut action_writer: EventWriter<AppActionEvent>,
+) {
+    let egui_ctx = contexts.ctx_mut();
+    let pointer_over_ui = state.ui_wants_pointer
+        || egui_ctx.is_pointer_over_area()
+        || egui_ctx.wants_pointer_input()
+        || egui_ctx.is_using_pointer();
+
+    let mut raw_motion = Vec2::ZERO;
+    for ev in motion_ev.read() {
+        raw_motion += ev.delta;
+    }
+
+    if let Ok(window) = windows.get_single() {
+        let win_h = window.height().max(1.0);
+        state.viewport_aspect = (window.width() / win_h).clamp(0.4, 4.0);
+
+        let mid_down = mouse_buttons.pressed(MouseButton::Middle);
+
+        if mid_down
+            && !state.is_panning
+            && !state.ui_blocks_pan
+            && !pointer_over_ui
+            && state.pipe_travel.is_none()
+        {
+            state.is_panning = true;
+            state.last_pan_cursor = window.cursor_position();
+        }
+        if !mid_down || state.pipe_travel.is_some() {
+            state.is_panning = false;
+            state.last_pan_cursor = None;
+        }
+        if state.is_panning {
+            let cur_pos = window.cursor_position();
+            let delta = if raw_motion.length_squared() > 0.0001 {
+                raw_motion
+            } else if let (Some(cur), Some(prev)) = (cur_pos, state.last_pan_cursor) {
+                cur - prev
+            } else {
+                Vec2::ZERO
+            };
+            state.last_pan_cursor = cur_pos;
+
+            if delta.length_squared() > 0.0001 {
+                let sf = window.scale_factor().max(0.5);
+                let logical_delta = if raw_motion.length_squared() > 0.0001 {
+                    delta / sf
+                } else {
+                    delta
+                };
+                let fov_rad = 42.0_f32.to_radians();
+                let world_h = 2.0 * state.camera_z * (fov_rad * 0.5).tan();
+                let units_per_px = world_h / win_h;
+                state.target_camera_pan.x =
+                    (state.target_camera_pan.x - logical_delta.x * units_per_px).clamp(-80.0, 80.0);
+                state.target_camera_pan.y =
+                    (state.target_camera_pan.y + logical_delta.y * units_per_px).clamp(-50.0, 50.0);
+                state.camera_pan = state.target_camera_pan;
+            }
+        }
+    }
+
+    if !pointer_over_ui {
+        for ev in wheel_ev.read() {
+            let delta = ev.y * 0.95;
+            state.target_camera_z =
+                (state.target_camera_z - delta).clamp(MIN_CAMERA_Z, MAX_CAMERA_Z);
+        }
+    } else {
+        wheel_ev.clear();
+    }
+
+    if hotkeys.recording_action.is_some() {
+        let _ = hotkeys.try_capture_recording(&keys);
+        return;
+    }
+
+    if keys.just_pressed(KeyCode::Escape) {
+        if ui.pending_warn_root.is_some() {
+            ui.pending_warn_root = None;
+        } else if ui.show_virtual_folders_modal {
+            ui.show_virtual_folders_modal = false;
+        } else if ui.show_hotkey_station {
+            ui.show_hotkey_station = false;
+        } else if ui.show_file_rules_modal {
+            ui.show_file_rules_modal = false;
+        } else if ui.show_set_root_modal {
+            ui.show_set_root_modal = false;
+        } else if ui.show_help_controls {
+            ui.show_help_controls = false;
+        } else if ui.show_about_modal {
+            ui.show_about_modal = false;
+        } else if !ui.search_query.is_empty() {
+            ui.search_query.clear();
+        } else if ui.drawer_open {
+            ui.drawer_open = false;
+        }
+        return;
+    }
+
+    for action in hotkeys.triggered_actions(&keys, state.ui_wants_keyboard) {
+        action_writer.send(AppActionEvent(action));
+    }
+}

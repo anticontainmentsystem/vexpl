@@ -1,0 +1,497 @@
+mod virtual_fs;
+
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::mpsc::Sender;
+use std::sync::{Arc, RwLock};
+use std::thread;
+use std::time::{Duration, Instant};
+use voxel_core::classifier::map_mime_str;
+use voxel_core::platform::{
+    FolderProperties, PlatformAdapter, SymlinkInspection, TerminalKind, VirtualFolderSpec,
+    VirtualMountEntry,
+};
+use voxel_core::scanner::Category;
+
+struct LinuxPlatform {
+    mounts_cache: RwLock<(Instant, Vec<VirtualMountEntry>)>,
+}
+
+impl LinuxPlatform {
+    fn new() -> Self {
+        let initial = virtual_fs::read_virtual_mounts();
+        Self {
+            mounts_cache: RwLock::new((Instant::now(), initial)),
+        }
+    }
+
+    fn cached_mounts(&self) -> Vec<VirtualMountEntry> {
+        if let Ok(guard) = self.mounts_cache.read() {
+            if guard.0.elapsed() < Duration::from_secs(3) {
+                return guard.1.clone();
+            }
+        }
+        let fresh = virtual_fs::read_virtual_mounts();
+        if let Ok(mut guard) = self.mounts_cache.write() {
+            *guard = (Instant::now(), fresh.clone());
+        }
+        fresh
+    }
+}
+
+impl PlatformAdapter for LinuxPlatform {
+    fn os_name(&self) -> &'static str {
+        "Linux"
+    }
+
+    fn default_root(&self) -> PathBuf {
+        // Prefer /mnt/c/Work when running inside WSL if present, otherwise $HOME
+        let wsl_work = PathBuf::from("/mnt/c/Work");
+        if wsl_work.exists() && wsl_work.is_dir() {
+            return wsl_work;
+        }
+        if let Ok(home) = std::env::var("HOME") {
+            let hp = PathBuf::from(home);
+            if hp.exists() && hp.is_dir() {
+                return hp;
+            }
+        }
+        PathBuf::from("/")
+    }
+
+    fn config_dir(&self) -> PathBuf {
+        if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
+            if !xdg.trim().is_empty() {
+                return PathBuf::from(xdg).join("voxel-explorer");
+            }
+        }
+        if let Ok(home) = std::env::var("HOME") {
+            return PathBuf::from(home).join(".config").join("voxel-explorer");
+        }
+        PathBuf::from(".voxel-explorer")
+    }
+
+    fn quick_root_presets(&self) -> Vec<(String, PathBuf)> {
+        let mut out = Vec::new();
+        if let Ok(home) = std::env::var("HOME") {
+            out.push(("Home (~)".to_string(), PathBuf::from(home)));
+        }
+        let wsl_work = PathBuf::from("/mnt/c/Work");
+        if wsl_work.exists() {
+            out.push(("/mnt/c/Work".to_string(), wsl_work));
+        }
+        out.push(("/mnt".to_string(), PathBuf::from("/mnt")));
+        out
+    }
+
+    fn font_candidates(
+        &self,
+    ) -> (
+        &'static [&'static str],
+        &'static [&'static str],
+        &'static [&'static str],
+        &'static [&'static str],
+    ) {
+        (
+            &[
+                "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+                "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+                "/usr/share/fonts/truetype/ubuntu/Ubuntu-R.ttf",
+                "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+                "/usr/share/fonts/TTF/DejaVuSans.ttf",
+                "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf",
+                "/mnt/c/Windows/Fonts/segoeui.ttf",
+            ],
+            &[
+                "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+                "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+                "/usr/share/fonts/truetype/ubuntu/Ubuntu-B.ttf",
+                "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
+                "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
+                "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans-Bold.ttf",
+                "/mnt/c/Windows/Fonts/segoeuib.ttf",
+            ],
+            &[
+                "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+                "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
+                "/usr/share/fonts/truetype/ubuntu/UbuntuMono-R.ttf",
+                "/usr/share/fonts/TTF/DejaVuSansMono.ttf",
+                "/usr/share/fonts/dejavu-sans-mono-fonts/DejaVuSansMono.ttf",
+                "/mnt/c/Windows/Fonts/consola.ttf",
+            ],
+            &[
+                "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf",
+                "/usr/share/fonts/truetype/liberation/LiberationMono-Bold.ttf",
+                "/usr/share/fonts/truetype/ubuntu/UbuntuMono-B.ttf",
+                "/usr/share/fonts/TTF/DejaVuSansMono-Bold.ttf",
+                "/usr/share/fonts/dejavu-sans-mono-fonts/DejaVuSansMono-Bold.ttf",
+                "/mnt/c/Windows/Fonts/consolab.ttf",
+            ],
+        )
+    }
+
+    fn is_root_drive(&self, path: &Path) -> bool {
+        path == Path::new("/")
+    }
+
+    /// Queries Linux freedesktop shared-mime-info (`/usr/share/mime/globs2`) when available
+    fn lookup_os_ext_category(&self, ext: &str) -> Option<Category> {
+        let globs = fs::read_to_string("/usr/share/mime/globs2").ok()?;
+        let suffix = format!(":*.{ext}");
+        for line in globs.lines() {
+            if line.ends_with(&suffix) {
+                let mut parts = line.split(':');
+                let _weight = parts.next();
+                if let Some(mime) = parts.next() {
+                    if let Some(cat) = map_mime_str(mime) {
+                        return Some(cat);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// Detects Linux POSIX File Symlinks, Directory Symlinks, and Broken Symlinks safely!
+    fn inspect_symlink(&self, path: &Path, is_symlink_hint: bool) -> Option<SymlinkInspection> {
+        if !is_symlink_hint {
+            let meta = fs::symlink_metadata(path).ok()?;
+            if !meta.file_type().is_symlink() {
+                return None;
+            }
+        }
+
+        let read_target = fs::read_link(path).ok();
+        let resolved_meta = fs::metadata(path).ok();
+        let is_broken = resolved_meta.is_none();
+        let is_dir_link = resolved_meta.as_ref().map(|m| m.is_dir()).unwrap_or(false);
+
+        let target_path = read_target.as_ref().map(|raw| {
+            if raw.is_absolute() {
+                raw.clone()
+            } else {
+                path.parent().map(|p| p.join(raw)).unwrap_or_else(|| raw.clone())
+            }
+        });
+        let target_display = read_target
+            .as_ref()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|| "(unresolved symlink)".to_string());
+
+        Some(SymlinkInspection {
+            is_dir_link,
+            is_broken,
+            kind_label: "Symlink",
+            target_display,
+            target_path,
+        })
+    }
+
+    fn open_in_file_manager(&self, dir: &Path) {
+        let _ = Command::new("xdg-open").arg(dir).spawn();
+    }
+
+    fn open_file_default(&self, path: &Path) -> Result<(), String> {
+        Command::new("xdg-open")
+            .arg(path)
+            .spawn()
+            .map_err(|e| format!("Failed to open file: {e}"))?;
+        Ok(())
+    }
+
+    fn open_file_in_editor(&self, path: &Path) -> Result<(), String> {
+        for var in ["VISUAL", "EDITOR"] {
+            if let Ok(ed) = std::env::var(var) {
+                let ed = ed.trim().to_string();
+                if !ed.is_empty() && Command::new(&ed).arg(path).spawn().is_ok() {
+                    return Ok(());
+                }
+            }
+        }
+        for cand in ["code", "gedit", "kate", "mousepad", "xed", "xdg-open"] {
+            if Command::new(cand).arg(path).spawn().is_ok() {
+                return Ok(());
+            }
+        }
+        Err("Could not launch an editor on Linux".to_string())
+    }
+
+    fn get_folder_properties(&self, path: &Path) -> FolderProperties {
+        let ro = fs::metadata(path)
+            .map(|m| m.permissions().readonly())
+            .unwrap_or(false);
+        let hidden = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(|s| s.starts_with('.'))
+            .unwrap_or(false);
+        FolderProperties {
+            read_only: ro,
+            hidden,
+            system: false,
+            archive_attr: false,
+        }
+    }
+
+    fn set_folder_properties(
+        &self,
+        path: &Path,
+        props: FolderProperties,
+    ) -> Result<String, String> {
+        let mut perms = fs::metadata(path)
+            .map_err(|e| format!("Could not read metadata: {e}"))?
+            .permissions();
+        perms.set_readonly(props.read_only);
+        fs::set_permissions(path, perms)
+            .map_err(|e| format!("Could not update POSIX permissions: {e}"))?;
+        Ok(format!("Updated POSIX permissions on {}", path.display()))
+    }
+
+    fn extract_archive(
+        &self,
+        archive_path: &Path,
+        dest_dir: &Path,
+        result_tx: Sender<(String, bool)>,
+    ) {
+        let arch = archive_path.to_path_buf();
+        let dest = dest_dir.to_path_buf();
+        thread::spawn(move || {
+            if let Err(e) = fs::create_dir_all(&dest) {
+                let _ = result_tx.send((format!("Failed to create extract folder: {e}"), true));
+                return;
+            }
+            let name = arch
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| "archive".to_string());
+            let lower = name.to_ascii_lowercase();
+            let res = if lower.ends_with(".zip") {
+                Command::new("unzip")
+                    .args(["-o", &arch.to_string_lossy(), "-d", &dest.to_string_lossy()])
+                    .output()
+                    .or_else(|_| {
+                        Command::new("bsdtar")
+                            .args(["-xf", &arch.to_string_lossy(), "-C", &dest.to_string_lossy()])
+                            .output()
+                    })
+            } else if lower.ends_with(".7z") {
+                Command::new("7z")
+                    .args(["x", "-y", &format!("-o{}", dest.display()), &arch.to_string_lossy()])
+                    .output()
+            } else {
+                Command::new("tar")
+                    .args(["-xf", &arch.to_string_lossy(), "-C", &dest.to_string_lossy()])
+                    .output()
+            };
+            match res {
+                Ok(o) if o.status.success() => {
+                    let _ = result_tx.send((
+                        format!("📦 Extracted '{name}' → {}", dest.display()),
+                        false,
+                    ));
+                }
+                Ok(o) => {
+                    let err = String::from_utf8_lossy(&o.stderr).trim().to_string();
+                    let _ = result_tx.send((
+                        format!("Extract failed for '{name}': {err}"),
+                        true,
+                    ));
+                }
+                Err(e) => {
+                    let _ = result_tx.send((format!("Extract tool unavailable: {e}"), true));
+                }
+            }
+        });
+    }
+
+    fn compress_folder_to_zip(
+        &self,
+        folder_path: &Path,
+        dest_zip: &Path,
+        result_tx: Sender<(String, bool)>,
+    ) {
+        let src = folder_path.to_path_buf();
+        let dst = dest_zip.to_path_buf();
+        thread::spawn(move || {
+            let folder_name = src
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| "folder".to_string());
+            let parent = src.parent().unwrap_or(&src);
+            let out = Command::new("zip")
+                .current_dir(parent)
+                .args(["-r", &dst.to_string_lossy(), &folder_name])
+                .output();
+            match out {
+                Ok(o) if o.status.success() => {
+                    let zname = dst
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_else(|| "archive.zip".to_string());
+                    let _ = result_tx.send((format!("📦 Compressed '{folder_name}' → {zname}"), false));
+                }
+                Ok(o) => {
+                    let err = String::from_utf8_lossy(&o.stderr).trim().to_string();
+                    let _ = result_tx.send((format!("Compress failed: {err}"), true));
+                }
+                Err(e) => {
+                    let _ = result_tx.send((format!("Install `zip` on Linux to compress: {e}"), true));
+                }
+            }
+        });
+    }
+
+    fn list_archive_entries_fallback(&self, archive_path: &Path) -> Vec<(String, u64, bool)> {
+        let Ok(out) = Command::new("tar")
+            .args(["-tf", &archive_path.to_string_lossy()])
+            .output()
+        else {
+            return Vec::new();
+        };
+        if !out.status.success() {
+            return Vec::new();
+        }
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .take(500)
+            .filter_map(|line| {
+                let norm = line.trim().replace('\\', "/");
+                let is_dir = norm.ends_with('/');
+                let clean = norm.trim_matches('/').to_string();
+                if clean.is_empty() {
+                    None
+                } else {
+                    Some((clean, 0, is_dir))
+                }
+            })
+            .collect()
+    }
+
+    fn copy_to_clipboard(&self, text: &str) {
+        let candidates: &[(&str, &[&str])] = &[
+            ("wl-copy", &[]),
+            ("xclip", &["-selection", "clipboard"]),
+            ("xsel", &["--clipboard", "--input"]),
+        ];
+        for (bin, args) in candidates {
+            if let Ok(mut child) = Command::new(bin)
+                .args(*args)
+                .stdin(Stdio::piped())
+                .spawn()
+            {
+                if let Some(mut stdin) = child.stdin.take() {
+                    let _ = stdin.write_all(text.as_bytes());
+                }
+                let _ = child.wait();
+                return;
+            }
+        }
+    }
+
+    fn spawn_folder_picker(&self, initial_dir: PathBuf, tx: Sender<PathBuf>) {
+        thread::spawn(move || {
+            let init_str = format!("{}/", initial_dir.to_string_lossy().trim_end_matches('/'));
+            let picked = Command::new("zenity")
+                .args([
+                    "--file-selection",
+                    "--directory",
+                    "--title=Select Parent / Root Folder",
+                    &format!("--filename={init_str}"),
+                ])
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    Command::new("kdialog")
+                        .args(["--getexistingdirectory", &init_str])
+                        .output()
+                        .ok()
+                        .filter(|o| o.status.success())
+                        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                        .filter(|s| !s.is_empty())
+                });
+
+            if let Some(p) = picked {
+                let _ = tx.send(PathBuf::from(p));
+            }
+        });
+    }
+
+    fn terminal_labels(&self) -> (&'static str, &'static str, &'static str) {
+        ("System Terminal", "Bash Shell", "Modern Terminal (kitty/alacritty)")
+    }
+
+    fn open_terminal(&self, dir: &Path, kind: TerminalKind, as_admin: bool) {
+        let dir_s = dir.to_string_lossy().to_string();
+        let shell_cmd = if as_admin {
+            format!("cd '{}' && sudo -i", dir_s.replace('\'', "'\\''"))
+        } else {
+            format!("cd '{}' && exec $SHELL", dir_s.replace('\'', "'\\''"))
+        };
+
+        let candidates: &[&str] = match kind {
+            TerminalKind::Primary => &[
+                "x-terminal-emulator",
+                "gnome-terminal",
+                "konsole",
+                "xfce4-terminal",
+                "xterm",
+            ],
+            TerminalKind::Secondary => &["xterm", "gnome-terminal", "konsole", "x-terminal-emulator"],
+            TerminalKind::Modern => &["kitty", "alacritty", "wezterm", "konsole", "gnome-terminal"],
+        };
+
+        for term in candidates {
+            let res = match *term {
+                "gnome-terminal" => Command::new(term)
+                    .args(["--working-directory", &dir_s, "--", "bash", "-lc", &shell_cmd])
+                    .spawn(),
+                "konsole" => Command::new(term)
+                    .args(["--workdir", &dir_s, "-e", "bash", "-lc", &shell_cmd])
+                    .spawn(),
+                "kitty" | "alacritty" => Command::new(term)
+                    .args(["--working-directory", &dir_s, "-e", "bash", "-lc", &shell_cmd])
+                    .spawn(),
+                _ => Command::new(term)
+                    .args(["-e", "bash", "-lc", &shell_cmd])
+                    .spawn(),
+            };
+            if res.is_ok() {
+                return;
+            }
+        }
+    }
+
+    fn supports_virtual_folders(&self) -> bool {
+        true
+    }
+
+    fn list_virtual_mounts(&self) -> Vec<VirtualMountEntry> {
+        let fresh = virtual_fs::read_virtual_mounts();
+        if let Ok(mut guard) = self.mounts_cache.write() {
+            *guard = (Instant::now(), fresh.clone());
+        }
+        fresh
+    }
+
+    fn detect_mount_badge(&self, path: &Path) -> Option<String> {
+        let mounts = self.cached_mounts();
+        virtual_fs::detect_mount_badge(path, &mounts)
+    }
+
+    fn create_virtual_folder(&self, spec: VirtualFolderSpec) -> Result<String, String> {
+        virtual_fs::create_virtual_folder(spec)
+    }
+
+    fn unmount_virtual_folder(&self, mount_point: &Path) -> Result<String, String> {
+        virtual_fs::unmount_virtual_folder(mount_point)
+    }
+}
+
+fn main() {
+    voxel_core::run_app(Arc::new(LinuxPlatform::new()));
+}

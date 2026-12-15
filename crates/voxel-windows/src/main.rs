@@ -1,0 +1,1174 @@
+use std::fs;
+use std::io::Write;
+use std::os::windows::fs::MetadataExt;
+use std::os::windows::process::CommandExt;
+use std::path::{Component, Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::mpsc::Sender;
+use std::sync::Arc;
+use std::thread;
+use voxel_core::classifier::map_mime_str;
+use voxel_core::platform::{
+    FerryPeer, FolderProperties, PlatformAdapter, RustyFilesRecentFolder, SymlinkInspection,
+    TerminalKind,
+};
+use voxel_core::scanner::Category;
+use winreg::enums::{HKEY_CLASSES_ROOT, HKEY_CURRENT_USER};
+use winreg::RegKey;
+
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const FILE_ATTRIBUTE_READONLY: u32 = 0x0000_0001;
+const FILE_ATTRIBUTE_HIDDEN: u32 = 0x0000_0002;
+const FILE_ATTRIBUTE_SYSTEM: u32 = 0x0000_0004;
+const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x0000_0010;
+const FILE_ATTRIBUTE_ARCHIVE: u32 = 0x0000_0020;
+const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
+
+struct WindowsPlatform;
+
+impl PlatformAdapter for WindowsPlatform {
+    fn os_name(&self) -> &'static str {
+        "Windows"
+    }
+
+    fn default_root(&self) -> PathBuf {
+        let work = PathBuf::from(r"C:\Work");
+        if work.exists() && work.is_dir() {
+            work
+        } else if let Ok(home) = std::env::var("USERPROFILE") {
+            PathBuf::from(home)
+        } else {
+            PathBuf::from(r"C:\")
+        }
+    }
+
+    fn config_dir(&self) -> PathBuf {
+        if let Ok(appdata) = std::env::var("APPDATA") {
+            PathBuf::from(appdata).join("VoxelExplorer")
+        } else {
+            PathBuf::from("VoxelExplorer")
+        }
+    }
+
+    fn quick_root_presets(&self) -> Vec<(String, PathBuf)> {
+        let mut out = vec![(r"C:\Work".to_string(), PathBuf::from(r"C:\Work"))];
+        if let Ok(home) = std::env::var("USERPROFILE") {
+            out.push(("Home Folder".to_string(), PathBuf::from(home)));
+        }
+        out
+    }
+
+    fn font_candidates(
+        &self,
+    ) -> (
+        &'static [&'static str],
+        &'static [&'static str],
+        &'static [&'static str],
+        &'static [&'static str],
+    ) {
+        (
+            &[
+                r"C:\Windows\Fonts\segoeui.ttf",
+                r"C:\Windows\Fonts\arial.ttf",
+                r"C:\Windows\Fonts\calibri.ttf",
+            ],
+            &[
+                r"C:\Windows\Fonts\segoeuib.ttf",
+                r"C:\Windows\Fonts\arialbd.ttf",
+                r"C:\Windows\Fonts\calibrib.ttf",
+            ],
+            &[
+                r"C:\Windows\Fonts\consola.ttf",
+                r"C:\Windows\Fonts\lucon.ttf",
+                r"C:\Windows\Fonts\cour.ttf",
+            ],
+            &[
+                r"C:\Windows\Fonts\consolab.ttf",
+                r"C:\Windows\Fonts\courbd.ttf",
+            ],
+        )
+    }
+
+    fn is_root_drive(&self, path: &Path) -> bool {
+        let mut has_normal = false;
+        let mut has_prefix_or_root = false;
+        for comp in path.components() {
+            match comp {
+                Component::Prefix(_) | Component::RootDir => has_prefix_or_root = true,
+                Component::Normal(_) => has_normal = true,
+                _ => {}
+            }
+        }
+        has_prefix_or_root && !has_normal
+    }
+
+    fn lookup_os_ext_category(&self, ext: &str) -> Option<Category> {
+        let hkcr = RegKey::predef(HKEY_CLASSES_ROOT);
+        let subkey_name = format!(".{ext}");
+        let sub = hkcr.open_subkey(&subkey_name).ok()?;
+
+        if let Ok(perceived) = sub.get_value::<String, _>("PerceivedType") {
+            match perceived.trim().to_ascii_lowercase().as_str() {
+                "image" => return Some(Category::Images),
+                "video" | "audio" => return Some(Category::Media),
+                "document" | "text" => return Some(Category::Docs),
+                "compressed" => return Some(Category::Archives),
+                "system" | "application" => return Some(Category::Binaries),
+                _ => {}
+            }
+        }
+
+        if let Ok(content_type) = sub.get_value::<String, _>("Content Type") {
+            if let Some(c) = map_mime_str(&content_type.to_ascii_lowercase()) {
+                return Some(c);
+            }
+        }
+        None
+    }
+
+    /// Detects Windows File Symlinks, Directory Symlinks, and NTFS Junctions safely!
+    fn inspect_symlink(&self, path: &Path, is_symlink_hint: bool) -> Option<SymlinkInspection> {
+        let sym_meta = fs::symlink_metadata(path).ok()?;
+        let attrs = sym_meta.file_attributes();
+        let is_reparse = (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+
+        if !is_symlink_hint && !is_reparse {
+            return None;
+        }
+
+        // Ignore OneDrive / Windows cloud placeholder reparse points unless read_link succeeds
+        let read_target = fs::read_link(path).ok();
+        if !is_symlink_hint && read_target.is_none() {
+            return None;
+        }
+
+        let resolved_meta = fs::metadata(path).ok();
+        let is_broken = resolved_meta.is_none();
+        let is_dir_link = resolved_meta
+            .as_ref()
+            .map(|m| m.is_dir())
+            .unwrap_or((attrs & FILE_ATTRIBUTE_DIRECTORY) != 0);
+
+        // Distinguish NTFS Junction vs Symlink
+        let kind_label = if !is_symlink_hint && is_reparse && is_dir_link {
+            "Junction"
+        } else {
+            "Symlink"
+        };
+
+        let target_path = read_target.as_ref().map(|raw| {
+            let abs = if raw.is_absolute() {
+                raw.clone()
+            } else {
+                path.parent().map(|p| p.join(raw)).unwrap_or_else(|| raw.clone())
+            };
+            strip_win_verbatim(&abs)
+        });
+
+        let target_display = target_path
+            .as_ref()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|| "(unresolved link)".to_string());
+
+        Some(SymlinkInspection {
+            is_dir_link,
+            is_broken,
+            kind_label,
+            target_display,
+            target_path,
+        })
+    }
+
+    fn open_in_file_manager(&self, dir: &Path) {
+        let _ = Command::new("explorer.exe").arg(dir).spawn();
+    }
+
+    fn reveal_file_in_file_manager(&self, file_path: &Path) {
+        let arg = format!("/select,{}", file_path.to_string_lossy());
+        let _ = Command::new("explorer.exe").arg(arg).spawn();
+    }
+
+    fn open_file_default(&self, path: &Path) -> Result<(), String> {
+        let p = path.to_string_lossy().to_string();
+        Command::new("cmd.exe")
+            .args(["/C", "start", "", &p])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map_err(|e| format!("Failed to open file: {e}"))?;
+        Ok(())
+    }
+
+    fn open_file_in_editor(&self, path: &Path) -> Result<(), String> {
+        // Prefer user's Notepad++ or standard Windows Notepad (never forces VS Code install)
+        let candidates = [
+            PathBuf::from(r"C:\Program Files\Notepad++\notepad++.exe"),
+            PathBuf::from(r"C:\Program Files (x86)\Notepad++\notepad++.exe"),
+        ];
+        for cand in candidates {
+            if cand.is_file() && Command::new(&cand).arg(path).spawn().is_ok() {
+                return Ok(());
+            }
+        }
+        Command::new("notepad.exe")
+            .arg(path)
+            .spawn()
+            .map_err(|e| format!("Failed to launch Notepad: {e}"))?;
+        Ok(())
+    }
+
+    fn rustyfiles_path(&self) -> Option<PathBuf> {
+        find_rustyfiles_exe()
+    }
+
+    fn rustyfiles_directlook_path(&self) -> Option<PathBuf> {
+        find_directlook_exe()
+    }
+
+    fn rustyfiles_inalterm_path(&self) -> Option<PathBuf> {
+        find_inalterm_exe()
+    }
+
+    fn open_in_rustyfiles(&self, path: &Path) -> Result<(), String> {
+        let exe = find_rustyfiles_exe()
+            .ok_or_else(|| "RustyFiles was not found on this machine".to_string())?;
+        Command::new(&exe)
+            .arg(path)
+            .spawn()
+            .map_err(|e| format!("Failed to launch RustyFiles: {e}"))?;
+        Ok(())
+    }
+
+    fn reveal_file_in_rustyfiles(&self, file_path: &Path) -> Result<(), String> {
+        let exe = find_rustyfiles_exe()
+            .ok_or_else(|| "RustyFiles was not found on this machine".to_string())?;
+        let arg = format!("/select,{}", file_path.to_string_lossy());
+        Command::new(&exe)
+            .arg(arg)
+            .spawn()
+            .map_err(|e| format!("Failed to reveal file in RustyFiles: {e}"))?;
+        Ok(())
+    }
+
+    fn preview_in_directlook(&self, files: &[PathBuf]) -> Result<(), String> {
+        if files.is_empty() {
+            return Err("Select a file to preview in DirectLook".to_string());
+        }
+        let exe = find_directlook_exe()
+            .ok_or_else(|| "RustyFiles DirectLook (directlook.exe) was not found".to_string())?;
+        let mut cmd = Command::new(&exe);
+        for f in files.iter().take(2) {
+            cmd.arg(f);
+        }
+        cmd.spawn()
+            .map_err(|e| format!("Failed to launch DirectLook: {e}"))?;
+        Ok(())
+    }
+
+    fn convert_with_rustyfiles(
+        &self,
+        files: &[PathBuf],
+        target_format: &str,
+        result_tx: Sender<(String, bool)>,
+    ) {
+        let Some(exe) = find_rustyfiles_exe() else {
+            let _ = result_tx.send(("RustyFiles was not found on this machine".to_string(), true));
+            return;
+        };
+        let files = files.to_vec();
+        let fmt = target_format.trim().trim_start_matches('.').to_string();
+        thread::spawn(move || {
+            let mut cmd = Command::new(&exe);
+            cmd.arg("convert");
+            for f in &files {
+                cmd.arg(f);
+            }
+            cmd.args(["--to", &fmt]);
+            cmd.creation_flags(CREATE_NO_WINDOW);
+            match cmd.output() {
+                Ok(out) if out.status.success() => {
+                    let count = files.len();
+                    let label = if count == 1 {
+                        files[0]
+                            .file_name()
+                            .map(|n| n.to_string_lossy().to_string())
+                            .unwrap_or_else(|| "file".to_string())
+                    } else {
+                        format!("{count} files")
+                    };
+                    let _ = result_tx.send((
+                        format!("RustyFiles converted {label} → .{fmt}"),
+                        false,
+                    ));
+                }
+                Ok(out) => {
+                    let err_txt = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                    let out_txt = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                    let detail = if !err_txt.is_empty() {
+                        err_txt
+                    } else if !out_txt.is_empty() {
+                        out_txt
+                    } else {
+                        format!("exit code {:?}", out.status.code())
+                    };
+                    let _ = result_tx.send((
+                        format!("RustyFiles convert → .{fmt} failed: {detail}"),
+                        true,
+                    ));
+                }
+                Err(e) => {
+                    let _ = result_tx.send((
+                        format!("Failed to invoke rustyfiles convert: {e}"),
+                        true,
+                    ));
+                }
+            }
+        });
+    }
+
+    fn rustyfiles_recent_folders(&self, limit: usize) -> Vec<RustyFilesRecentFolder> {
+        read_rustyfiles_folder_history(limit)
+    }
+
+    fn rustyfiles_active_folder(&self) -> Option<PathBuf> {
+        detect_rustyfiles_active_folder()
+    }
+
+    fn rustyfiles_ferry_peers(&self) -> Vec<FerryPeer> {
+        read_rustyfiles_ferry_peers()
+    }
+
+    fn open_inalterm(&self, dir: &Path, as_admin: bool) -> Result<(), String> {
+        let exe = find_inalterm_exe()
+            .ok_or_else(|| "RustyFiles Inalterm addon was not found".to_string())?;
+        let dir_clean = strip_win_verbatim(dir);
+        if as_admin {
+            let exe_s = exe.to_string_lossy().replace('\'', "''");
+            let dir_s = dir_clean.to_string_lossy().replace('\'', "''");
+            let dir_arg_s = dir_clean.to_string_lossy().replace('"', "\\\"");
+            let script = format!(
+                "Start-Process -FilePath '{exe_s}' -WorkingDirectory '{dir_s}' -ArgumentList @('--cwd', '\"{dir_arg_s}\"') -Verb RunAs"
+            );
+            Command::new("powershell.exe")
+                .args(["-NoProfile", "-Command", &script])
+                .creation_flags(CREATE_NO_WINDOW)
+                .spawn()
+                .map_err(|e| format!("Failed to launch Inalterm as Admin: {e}"))?;
+        } else {
+            Command::new(&exe)
+                .arg("--cwd")
+                .arg(&dir_clean)
+                .current_dir(&dir_clean)
+                .spawn()
+                .map_err(|e| format!("Failed to launch Inalterm: {e}"))?;
+        }
+        Ok(())
+    }
+
+    fn is_installed_as_rustyfiles_addon(&self) -> bool {
+        let has_app_path = RegKey::predef(HKEY_CURRENT_USER)
+            .open_subkey(r"Software\Microsoft\Windows\CurrentVersion\App Paths\vexpl.exe")
+            .is_ok();
+        let has_dock_pin = std::env::var("APPDATA")
+            .ok()
+            .and_then(|r| fs::read_to_string(PathBuf::from(r).join("rustyfiles").join("dock-pins.json")).ok())
+            .map(|raw| raw.contains("\"name\": \"VEXPL\"") || raw.contains("\"name\":\"VEXPL\""))
+            .unwrap_or(false);
+        has_app_path && has_dock_pin
+    }
+
+    fn install_as_rustyfiles_addon(&self) -> Result<String, String> {
+        let exe = std::env::current_exe()
+            .map_err(|e| format!("Could not resolve current vexpl.exe: {e}"))?;
+        let exe = strip_win_verbatim(&exe);
+        let exe_s = exe.to_string_lossy().to_string();
+        let exe_lower = exe_s.to_ascii_lowercase();
+
+        // Clean up any oversized debug copy previously placed in addons\vexpl
+        if let Ok(local) = std::env::var("LOCALAPPDATA") {
+            let old_addon = PathBuf::from(&local)
+                .join("rustyfiles")
+                .join("addons")
+                .join("vexpl");
+            if old_addon.exists() && !exe.starts_with(&old_addon) {
+                let _ = fs::remove_dir_all(&old_addon);
+            }
+        }
+
+        // 1. Register HKCU App Paths so typing `vexpl .` in RustyFiles's address bar works
+        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+        if let Ok((ap, _)) =
+            hkcu.create_subkey(r"Software\Microsoft\Windows\CurrentVersion\App Paths\vexpl.exe")
+        {
+            let _ = ap.set_value("", &exe_s);
+            if let Some(parent) = exe.parent() {
+                let _ = ap.set_value("Path", &parent.to_string_lossy().to_string());
+            }
+        }
+
+        // 2. Register 'Open in VEXPL' right-click menu in RustyFiles & Explorer
+        for (base_key, arg_token) in [
+            (r"Software\Classes\Directory\shell\VEXPL", "%1"),
+            (r"Software\Classes\Directory\Background\shell\VEXPL", "%V"),
+        ] {
+            if let Ok((key, _)) = hkcu.create_subkey(base_key) {
+                let _ = key.set_value("", &"Open in VEXPL");
+                let _ = key.set_value("Icon", &format!("{exe_s},0"));
+                if let Ok((cmd_key, _)) = key.create_subkey("command") {
+                    let _ = cmd_key.set_value("", &format!("\"{exe_s}\" \"{arg_token}\""));
+                }
+            }
+        }
+
+        // 3. Pin VEXPL directly into RustyFiles's Dock (`dock-pins.json`) so it appears on the Dock!
+        let mut dock_added = false;
+        if let Ok(roaming) = std::env::var("APPDATA") {
+            let rf_roaming = PathBuf::from(roaming).join("rustyfiles");
+            let dock_json = rf_roaming.join("dock-pins.json");
+            if let Ok(raw) = fs::read_to_string(&dock_json) {
+                if !raw.contains("\"name\": \"VEXPL\"") && !raw.contains("\"name\":\"VEXPL\"") {
+                    if let Some(close_arr) = raw.rfind(']') {
+                        let esc_path = exe_s.replace('\\', "\\\\").replace('"', "\\\"");
+                        let esc_lower = exe_lower.replace('\\', "\\\\").replace('"', "\\\"");
+                        let before = raw[..close_arr].trim_end();
+                        let comma = if before.ends_with('[') { "" } else { "," };
+                        let entry = format!(
+                            "{comma}\n    {{\n      \"name\": \"VEXPL\",\n      \"aumid\": null,\n      \"exe\": \"{esc_lower}\",\n      \"launch\": {{\n        \"kind\": \"exe\",\n        \"path\": \"{esc_path}\",\n        \"args\": \"\"\n      }},\n      \"icon\": {{\n        \"kind\": \"file\",\n        \"path\": \"{esc_path}\"\n      }}\n    }}\n  "
+                        );
+                        let mut updated = String::with_capacity(raw.len() + entry.len());
+                        updated.push_str(before);
+                        updated.push_str(&entry);
+                        updated.push_str(&raw[close_arr..]);
+                        if fs::write(&dock_json, updated).is_ok() {
+                            dock_added = true;
+                        }
+                    }
+                } else {
+                    dock_added = true;
+                }
+            }
+        }
+
+        Ok(if dock_added {
+            "Integrated VEXPL with RustyFiles: Dock Pin, Right-Click 'Open in VEXPL' & `vexpl .` address bar (restart RustyFiles to refresh Dock)".to_string()
+        } else {
+            "Integrated VEXPL with RustyFiles: Right-Click 'Open in VEXPL' & `vexpl .` address bar".to_string()
+        })
+    }
+
+    fn uninstall_rustyfiles_addon(&self) -> Result<String, String> {
+        if let Ok(local) = std::env::var("LOCALAPPDATA") {
+            let addon_root = PathBuf::from(&local)
+                .join("rustyfiles")
+                .join("addons")
+                .join("vexpl");
+            if addon_root.exists() {
+                let _ = fs::remove_dir_all(&addon_root);
+            }
+        }
+        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+        let _ = hkcu
+            .delete_subkey_all(r"Software\Microsoft\Windows\CurrentVersion\App Paths\vexpl.exe");
+        if let Ok(roaming) = std::env::var("APPDATA") {
+            let rf_roaming = PathBuf::from(roaming).join("rustyfiles");
+            let lnk = rf_roaming.join("dock-pins").join("VEXPL.lnk");
+            let _ = fs::remove_file(lnk);
+            // Remove VEXPL object from dock-pins.json cleanly
+            let dock_json = rf_roaming.join("dock-pins.json");
+            if let Ok(raw) = fs::read_to_string(&dock_json) {
+                if let Some(name_idx) = raw.find("\"name\": \"VEXPL\"") {
+                    if let Some(obj_start) = raw[..name_idx].rfind('{') {
+                        // Find matching closing brace for the pin object
+                        let mut depth = 0usize;
+                        let mut obj_end = None;
+                        for (rel_i, b) in raw[obj_start..].bytes().enumerate() {
+                            if b == b'{' {
+                                depth += 1;
+                            } else if b == b'}' {
+                                depth = depth.saturating_sub(1);
+                                if depth == 0 {
+                                    obj_end = Some(obj_start + rel_i + 1);
+                                    break;
+                                }
+                            }
+                        }
+                        if let Some(end_i) = obj_end {
+                            let mut start_cut = obj_start;
+                            let mut end_cut = end_i;
+                            // Strip preceding comma/whitespace if not first element, else trailing comma
+                            let trimmed_before = raw[..start_cut].trim_end();
+                            if trimmed_before.ends_with(',') {
+                                start_cut = trimmed_before.len() - 1;
+                            } else {
+                                let after = &raw[end_cut..];
+                                let ws = after.len() - after.trim_start().len();
+                                if after[ws..].starts_with(',') {
+                                    end_cut += ws + 1;
+                                }
+                            }
+                            let mut cleaned = String::with_capacity(raw.len());
+                            cleaned.push_str(&raw[..start_cut]);
+                            cleaned.push_str(&raw[end_cut..]);
+                            let _ = fs::write(&dock_json, cleaned);
+                        }
+                    }
+                }
+            }
+        }
+        Ok("Removed VEXPL RustyFiles Dock Pin & `vexpl .` App Path".to_string())
+    }
+
+    fn get_folder_properties(&self, path: &Path) -> FolderProperties {
+        let attrs = fs::metadata(path)
+            .map(|m| m.file_attributes())
+            .unwrap_or(0);
+        FolderProperties {
+            read_only: (attrs & FILE_ATTRIBUTE_READONLY) != 0,
+            hidden: (attrs & FILE_ATTRIBUTE_HIDDEN) != 0,
+            system: (attrs & FILE_ATTRIBUTE_SYSTEM) != 0,
+            archive_attr: (attrs & FILE_ATTRIBUTE_ARCHIVE) != 0,
+        }
+    }
+
+    fn set_folder_properties(
+        &self,
+        path: &Path,
+        props: FolderProperties,
+    ) -> Result<String, String> {
+        let p = strip_win_verbatim(path);
+        let mut args = vec![
+            if props.read_only { "+R" } else { "-R" }.to_string(),
+            if props.hidden { "+H" } else { "-H" }.to_string(),
+            if props.system { "+S" } else { "-S" }.to_string(),
+            if props.archive_attr { "+A" } else { "-A" }.to_string(),
+            p.to_string_lossy().to_string(),
+        ];
+        if p.is_dir() {
+            args.push("/D".to_string());
+        }
+        let out = Command::new("attrib.exe")
+            .args(&args)
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .map_err(|e| format!("Failed to run attrib.exe: {e}"))?;
+        if out.status.success() {
+            Ok(format!("Updated Windows attributes on {}", p.display()))
+        } else {
+            let err = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            Err(if err.is_empty() {
+                "attrib.exe failed (folder may require elevated permissions)".to_string()
+            } else {
+                err
+            })
+        }
+    }
+
+    fn extract_archive(
+        &self,
+        archive_path: &Path,
+        dest_dir: &Path,
+        result_tx: Sender<(String, bool)>,
+    ) {
+        let arch = strip_win_verbatim(archive_path);
+        let dest = strip_win_verbatim(dest_dir);
+        thread::spawn(move || {
+            if let Err(e) = fs::create_dir_all(&dest) {
+                let _ = result_tx.send((format!("Failed to create extract folder: {e}"), true));
+                return;
+            }
+            let name = arch
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| "archive".to_string());
+            // Windows 10/11 ships libarchive bsdtar supporting .zip, .7z, .tar, .tgz, .iso, .rar
+            let out = Command::new("tar.exe")
+                .args([
+                    "-xf",
+                    &arch.to_string_lossy(),
+                    "-C",
+                    &dest.to_string_lossy(),
+                ])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output();
+            match out {
+                Ok(o) if o.status.success() => {
+                    let _ = result_tx.send((
+                        format!("📦 Extracted '{name}' → {}", dest.display()),
+                        false,
+                    ));
+                }
+                Ok(o) => {
+                    let err = String::from_utf8_lossy(&o.stderr).trim().to_string();
+                    let _ = result_tx.send((
+                        format!("Extract failed for '{name}': {}", if err.is_empty() { "unsupported format" } else { &err }),
+                        true,
+                    ));
+                }
+                Err(e) => {
+                    let _ = result_tx.send((format!("Failed to run tar.exe: {e}"), true));
+                }
+            }
+        });
+    }
+
+    fn compress_folder_to_zip(
+        &self,
+        folder_path: &Path,
+        dest_zip: &Path,
+        result_tx: Sender<(String, bool)>,
+    ) {
+        let src = strip_win_verbatim(folder_path);
+        let dst = strip_win_verbatim(dest_zip);
+        thread::spawn(move || {
+            let folder_name = src
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| "folder".to_string());
+            let parent = src.parent().unwrap_or(&src);
+            // bsdtar -a -cf <dest.zip> -C <parent> <folder_name>
+            let out = Command::new("tar.exe")
+                .args([
+                    "-a",
+                    "-cf",
+                    &dst.to_string_lossy(),
+                    "-C",
+                    &parent.to_string_lossy(),
+                    &folder_name,
+                ])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output();
+            match out {
+                Ok(o) if o.status.success() => {
+                    let zname = dst
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_else(|| "archive.zip".to_string());
+                    let _ = result_tx.send((format!("📦 Compressed '{folder_name}' → {zname}"), false));
+                }
+                Ok(o) => {
+                    let err = String::from_utf8_lossy(&o.stderr).trim().to_string();
+                    let _ = result_tx.send((
+                        format!("Compress failed: {}", if err.is_empty() { "tar.exe error" } else { &err }),
+                        true,
+                    ));
+                }
+                Err(e) => {
+                    let _ = result_tx.send((format!("Failed to run tar.exe: {e}"), true));
+                }
+            }
+        });
+    }
+
+    fn list_archive_entries_fallback(&self, archive_path: &Path) -> Vec<(String, u64, bool)> {
+        let arch = strip_win_verbatim(archive_path);
+        let Ok(out) = Command::new("tar.exe")
+            .args(["-tf", &arch.to_string_lossy()])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+        else {
+            return Vec::new();
+        };
+        if !out.status.success() {
+            return Vec::new();
+        }
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .take(500)
+            .filter_map(|line| {
+                let norm = line.trim().replace('\\', "/");
+                if norm.is_empty() {
+                    return None;
+                }
+                let is_dir = norm.ends_with('/');
+                let clean = norm.trim_matches('/').to_string();
+                if clean.is_empty() {
+                    None
+                } else {
+                    Some((clean, 0, is_dir))
+                }
+            })
+            .collect()
+    }
+
+    fn supports_context_menu_integration(&self) -> bool {
+        true
+    }
+
+    fn is_context_menu_registered(&self) -> bool {
+        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+        hkcu.open_subkey(r"Software\Classes\Directory\shell\VEXPL")
+            .is_ok()
+    }
+
+    fn register_context_menu(&self) -> Result<String, String> {
+        let exe = std::env::current_exe()
+            .map_err(|e| format!("Could not determine vexpl.exe path: {e}"))?;
+        let exe_s = strip_win_verbatim(&exe).to_string_lossy().to_string();
+        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+
+        for (base_key, arg_token) in [
+            (r"Software\Classes\Directory\shell\VEXPL", "%1"),
+            (r"Software\Classes\Directory\Background\shell\VEXPL", "%V"),
+        ] {
+            let (key, _) = hkcu
+                .create_subkey(base_key)
+                .map_err(|e| format!("Registry write failed: {e}"))?;
+            let _ = key.set_value("", &"Open in VEXPL");
+            let _ = key.set_value("Icon", &format!("{exe_s},0"));
+            let (cmd_key, _) = key
+                .create_subkey("command")
+                .map_err(|e| format!("Registry command write failed: {e}"))?;
+            let _ = cmd_key.set_value("", &format!("\"{exe_s}\" \"{arg_token}\""));
+        }
+
+        Ok("Registered 'Open in VEXPL' right-click menu for RustyFiles & Explorer".to_string())
+    }
+
+    fn unregister_context_menu(&self) -> Result<String, String> {
+        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+        let _ = hkcu.delete_subkey_all(r"Software\Classes\Directory\shell\VEXPL");
+        let _ = hkcu.delete_subkey_all(r"Software\Classes\Directory\Background\shell\VEXPL");
+        Ok("Removed 'Open in VEXPL' context menu entry".to_string())
+    }
+
+    fn copy_to_clipboard(&self, text: &str) {
+        if let Ok(mut child) = Command::new("clip.exe")
+            .stdin(Stdio::piped())
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+        {
+            if let Some(mut stdin) = child.stdin.take() {
+                let _ = stdin.write_all(text.as_bytes());
+            }
+            let _ = child.wait();
+        }
+    }
+
+    fn spawn_folder_picker(&self, initial_dir: PathBuf, tx: Sender<PathBuf>) {
+        thread::spawn(move || {
+            let initial_escaped = initial_dir.to_string_lossy().replace('\'', "''");
+            let ps_script = format!(
+                "Add-Type -AssemblyName System.Windows.Forms; \
+                 $f = New-Object System.Windows.Forms.Form; $f.TopMost = $true; \
+                 $d = New-Object System.Windows.Forms.FolderBrowserDialog; \
+                 $d.Description = 'Select Parent / Root Folder for VEXPL'; \
+                 $d.ShowNewFolderButton = $true; \
+                 if (Test-Path -LiteralPath '{initial_escaped}') {{ $d.SelectedPath = '{initial_escaped}' }}; \
+                 if ($d.ShowDialog($f) -eq [System.Windows.Forms.DialogResult]::OK) {{ Write-Output $d.SelectedPath }}"
+            );
+
+            let output = Command::new("powershell.exe")
+                .args(["-NoProfile", "-STA", "-Command", &ps_script])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output();
+
+            if let Ok(out) = output {
+                let chosen = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if !chosen.is_empty() {
+                    let _ = tx.send(PathBuf::from(chosen));
+                }
+            }
+        });
+    }
+
+    fn terminal_labels(&self) -> (&'static str, &'static str, &'static str) {
+        ("PowerShell", "Command Prompt (cmd)", "Windows Terminal")
+    }
+
+    fn open_terminal(&self, dir: &Path, kind: TerminalKind, as_admin: bool) {
+        match (kind, as_admin) {
+            (TerminalKind::Primary, false) => open_powershell_in(dir),
+            (TerminalKind::Primary, true) => open_powershell_admin_in(dir),
+            (TerminalKind::Secondary, false) => open_cmd_in(dir),
+            (TerminalKind::Secondary, true) => open_cmd_admin_in(dir),
+            (TerminalKind::Modern, false) => open_windows_terminal_in(dir),
+            (TerminalKind::Modern, true) => open_windows_terminal_admin_in(dir),
+        }
+    }
+}
+
+fn find_rustyfiles_exe() -> Option<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Ok(local) = std::env::var("LOCALAPPDATA") {
+        let base = PathBuf::from(&local).join("rustyfiles");
+        candidates.push(base.join("current").join("rustyfiles.exe"));
+        candidates.push(base.join("rustyfiles.exe"));
+    }
+    if let Ok(pf) = std::env::var("ProgramFiles") {
+        candidates.push(PathBuf::from(pf).join("RustyFiles").join("rustyfiles.exe"));
+    }
+    if let Ok(path_var) = std::env::var("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            candidates.push(dir.join("rustyfiles.exe"));
+        }
+    }
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+fn find_directlook_exe() -> Option<PathBuf> {
+    if let Some(rf) = find_rustyfiles_exe() {
+        if let Some(dir) = rf.parent() {
+            let sibling = dir.join("directlook.exe");
+            if sibling.is_file() {
+                return Some(sibling);
+            }
+            let current_sub = dir.join("current").join("directlook.exe");
+            if current_sub.is_file() {
+                return Some(current_sub);
+            }
+        }
+    }
+    if let Ok(local) = std::env::var("LOCALAPPDATA") {
+        let p = PathBuf::from(local)
+            .join("rustyfiles")
+            .join("current")
+            .join("directlook.exe");
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    None
+}
+
+fn find_inalterm_exe() -> Option<PathBuf> {
+    let local = std::env::var("LOCALAPPDATA").ok()?;
+    let addon_dir = PathBuf::from(local)
+        .join("rustyfiles")
+        .join("addons")
+        .join("inalterm");
+    if !addon_dir.is_dir() {
+        return None;
+    }
+    let mut versions: Vec<PathBuf> = fs::read_dir(&addon_dir)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .collect();
+    versions.sort();
+    for dir in versions.into_iter().rev() {
+        let exe = dir.join("inalterm.exe");
+        if exe.is_file() {
+            return Some(exe);
+        }
+    }
+    None
+}
+
+fn extract_json_string_field(obj: &str, key: &str) -> Option<String> {
+    let needle = format!("\"{key}\"");
+    let start = obj.find(&needle)?;
+    let rest = &obj[start + needle.len()..];
+    let colon = rest.find(':')?;
+    let rest = rest[colon + 1..].trim_start();
+    if !rest.starts_with('"') {
+        return None;
+    }
+    let mut out = String::new();
+    let mut chars = rest[1..].chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => match chars.next() {
+                Some('\\') => out.push('\\'),
+                Some('"') => out.push('"'),
+                Some('/') => out.push('/'),
+                Some('n') => out.push('\n'),
+                Some('r') => out.push('\r'),
+                Some('t') => out.push('\t'),
+                Some(other) => out.push(other),
+                None => break,
+            },
+            '"' => return Some(out),
+            other => out.push(other),
+        }
+    }
+    None
+}
+
+fn extract_json_u64_field(obj: &str, key: &str) -> Option<u64> {
+    let needle = format!("\"{key}\"");
+    let start = obj.find(&needle)?;
+    let rest = &obj[start + needle.len()..];
+    let colon = rest.find(':')?;
+    let rest = rest[colon + 1..].trim_start();
+    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    digits.parse::<u64>().ok()
+}
+
+fn split_json_objects(src: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut in_str = false;
+    let mut escape = false;
+    let mut depth = 0usize;
+    let mut obj_start: Option<usize> = None;
+    for (idx, b) in src.bytes().enumerate() {
+        if in_str {
+            if escape {
+                escape = false;
+            } else if b == b'\\' {
+                escape = true;
+            } else if b == b'"' {
+                in_str = false;
+            }
+            continue;
+        }
+        match b {
+            b'"' => in_str = true,
+            b'{' => {
+                if depth == 0 {
+                    obj_start = Some(idx);
+                }
+                depth += 1;
+            }
+            b'}' => {
+                if depth > 0 {
+                    depth -= 1;
+                    if depth == 0 {
+                        if let Some(s) = obj_start.take() {
+                            out.push(&src[s..=idx]);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn read_rustyfiles_folder_history(limit: usize) -> Vec<RustyFilesRecentFolder> {
+    let Ok(local) = std::env::var("LOCALAPPDATA") else {
+        return Vec::new();
+    };
+    let hist_path = PathBuf::from(local)
+        .join("rustyfiles")
+        .join("folder_history.json");
+    let Ok(raw) = fs::read_to_string(&hist_path) else {
+        return Vec::new();
+    };
+    let mut items: Vec<RustyFilesRecentFolder> = split_json_objects(&raw)
+        .into_iter()
+        .filter_map(|obj| {
+            let path_s = extract_json_string_field(obj, "path")?;
+            let last_ms = extract_json_u64_field(obj, "last_ms").unwrap_or(0);
+            let count = extract_json_u64_field(obj, "count").unwrap_or(1);
+            Some(RustyFilesRecentFolder {
+                path: PathBuf::from(path_s),
+                last_ms,
+                count,
+            })
+        })
+        .collect();
+    items.sort_by(|a, b| b.last_ms.cmp(&a.last_ms));
+    items.truncate(limit);
+    items
+}
+
+fn normalize_win_path(p: &Path) -> PathBuf {
+    let clean = strip_win_verbatim(p);
+    let s = clean.to_string_lossy().to_string();
+    // Preserve drive roots like C:\, strip trailing \ from subfolders
+    if s.len() > 3 && s.ends_with('\\') && !s.starts_with(r"\\") {
+        PathBuf::from(s.trim_end_matches('\\'))
+    } else {
+        clean
+    }
+}
+
+fn parse_session_from_toml(toml_src: &str) -> (usize, Vec<PathBuf>) {
+    let mut active_idx: usize = 0;
+    for line in toml_src.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("session_active") {
+            let rest = rest.trim_start();
+            if let Some(rest) = rest.strip_prefix('=') {
+                if let Ok(idx) = rest.trim().parse::<usize>() {
+                    active_idx = idx;
+                }
+            }
+        }
+    }
+
+    // Parse single-line or multi-line `session_tabs = [ ... ]`
+    let mut tabs = Vec::new();
+    if let Some(key_pos) = toml_src.find("session_tabs") {
+        let after_key = &toml_src[key_pos + "session_tabs".len()..];
+        if let Some(eq_pos) = after_key.find('=') {
+            let after_eq = &after_key[eq_pos + 1..];
+            if let Some(open_b) = after_eq.find('[') {
+                let mut chars = after_eq[open_b + 1..].chars();
+                while let Some(c) = chars.next() {
+                    match c {
+                        ']' => break,
+                        '\'' => {
+                            let mut s = String::new();
+                            for ch in chars.by_ref() {
+                                if ch == '\'' {
+                                    break;
+                                }
+                                s.push(ch);
+                            }
+                            if !s.is_empty() {
+                                tabs.push(normalize_win_path(Path::new(&s)));
+                            }
+                        }
+                        '"' => {
+                            let mut s = String::new();
+                            while let Some(ch) = chars.next() {
+                                if ch == '\\' {
+                                    if let Some(esc) = chars.next() {
+                                        s.push(esc);
+                                    }
+                                } else if ch == '"' {
+                                    break;
+                                } else {
+                                    s.push(ch);
+                                }
+                            }
+                            if !s.is_empty() {
+                                tabs.push(normalize_win_path(Path::new(&s)));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+
+    (active_idx, tabs)
+}
+
+fn detect_rustyfiles_active_folder() -> Option<PathBuf> {
+    let settings_path = std::env::var("APPDATA")
+        .ok()
+        .map(|r| PathBuf::from(r).join("rustyfiles").join("settings.toml"));
+
+    // Primary authoritative source: RustyFiles's live `session_tabs` + `session_active` index.
+    // This updates immediately on every folder change, Back/Forward, and tab switch,
+    // unlike `folder_history.json` which flushes on a ~2s debounce timer.
+    if let Some(ref sp) = settings_path {
+        if let Ok(raw) = fs::read_to_string(sp) {
+            let (active_idx, tabs) = parse_session_from_toml(&raw);
+            if !tabs.is_empty() {
+                let idx = active_idx.min(tabs.len() - 1);
+                return Some(tabs[idx].clone());
+            }
+            // settings.toml exists and session_tabs is explicitly empty (e.g. Home view)
+            return None;
+        }
+    }
+
+    // Fallback only if settings.toml is unavailable
+    read_rustyfiles_folder_history(1)
+        .into_iter()
+        .next()
+        .map(|r| normalize_win_path(&r.path))
+}
+
+fn read_rustyfiles_ferry_peers() -> Vec<FerryPeer> {
+    let Ok(roaming) = std::env::var("APPDATA") else {
+        return Vec::new();
+    };
+    let ferry_path = PathBuf::from(roaming)
+        .join("rustyfiles")
+        .join("ferry")
+        .join("trusted.json");
+    let Ok(raw) = fs::read_to_string(&ferry_path) else {
+        return Vec::new();
+    };
+    split_json_objects(&raw)
+        .into_iter()
+        .filter_map(|obj| {
+            let id = extract_json_string_field(obj, "id")?;
+            let name = extract_json_string_field(obj, "name").unwrap_or_else(|| id.clone());
+            let fingerprint = extract_json_string_field(obj, "fingerprint").unwrap_or_default();
+            Some(FerryPeer {
+                id,
+                name,
+                fingerprint,
+            })
+        })
+        .collect()
+}
+
+fn strip_win_verbatim(path: &Path) -> PathBuf {
+    let s = path.to_string_lossy();
+    if let Some(stripped) = s.strip_prefix(r"\\?\") {
+        PathBuf::from(stripped)
+    } else {
+        path.to_path_buf()
+    }
+}
+
+fn open_powershell_in(dir: &Path) {
+    let escaped = dir.to_string_lossy().replace('\'', "''");
+    let _ = Command::new("cmd.exe")
+        .args([
+            "/C",
+            "start",
+            "powershell.exe",
+            "-NoExit",
+            "-Command",
+            &format!("Set-Location -LiteralPath '{escaped}'"),
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn();
+}
+
+fn open_cmd_in(dir: &Path) {
+    let path_str = dir.to_string_lossy().to_string();
+    let _ = Command::new("cmd.exe")
+        .args(["/C", "start", "cmd.exe", "/K", "cd", "/d", &path_str])
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn();
+}
+
+fn open_windows_terminal_in(dir: &Path) {
+    let path_str = dir.to_string_lossy().to_string();
+    let res = Command::new("wt.exe").args(["-d", &path_str]).spawn();
+    if res.is_err() {
+        open_powershell_in(dir);
+    }
+}
+
+fn open_powershell_admin_in(dir: &Path) {
+    let escaped = dir.to_string_lossy().replace('\'', "''''");
+    let script = format!(
+        "Start-Process powershell.exe -Verb RunAs -ArgumentList @('-NoExit','-Command',\"Set-Location -LiteralPath '{escaped}'\")"
+    );
+    let _ = Command::new("powershell.exe")
+        .args(["-NoProfile", "-Command", &script])
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn();
+}
+
+fn open_cmd_admin_in(dir: &Path) {
+    let escaped = dir.to_string_lossy().replace('"', "\\\"");
+    let script = format!(
+        "Start-Process cmd.exe -Verb RunAs -ArgumentList '/K cd /d \"{escaped}\"'"
+    );
+    let _ = Command::new("powershell.exe")
+        .args(["-NoProfile", "-Command", &script])
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn();
+}
+
+fn open_windows_terminal_admin_in(dir: &Path) {
+    let escaped_wt = dir.to_string_lossy().replace('"', "\\\"");
+    let escaped_ps = dir.to_string_lossy().replace('\'', "''''");
+    let script = format!(
+        "if (Get-Command wt.exe -ErrorAction SilentlyContinue) {{ \
+            Start-Process wt.exe -Verb RunAs -ArgumentList '-d', '\"{escaped_wt}\"' \
+         }} else {{ \
+            Start-Process powershell.exe -Verb RunAs -ArgumentList @('-NoExit','-Command',\"Set-Location -LiteralPath '{escaped_ps}'\") \
+         }}"
+    );
+    let _ = Command::new("powershell.exe")
+        .args(["-NoProfile", "-Command", &script])
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn();
+}
+
+fn main() {
+    voxel_core::run_app(Arc::new(WindowsPlatform));
+}

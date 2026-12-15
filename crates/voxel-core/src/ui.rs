@@ -1,0 +1,6546 @@
+use crate::archives::copy_dir_recursive;
+use crate::classifier::{custom_rules_path, load_custom_rules, save_custom_rules};
+use crate::hotkeys::{
+    Action, AppActionEvent, HotkeyCategory, HotkeyStore, ALL_ACTIONS, ALL_HOTKEY_CATEGORIES,
+};
+use crate::platform::{
+    FerryPeer, FolderProperties, PlatformAdapter, PlatformHandle, RustyFilesRecentFolder,
+    TerminalKind, VirtualFolderSpec, VirtualMountEntry,
+};
+use crate::scanner::{
+    format_bytes, format_datetime, format_number, list_direct_files, nat_cmp, truncate_str,
+    Category, DirectFileEntry, NodeId, WatcherCommand, ALL_CATEGORIES,
+};
+use crate::scene::{face_label, VoxelWorldState, DEFAULT_CAMERA_Z, MAX_CAMERA_Z, MIN_CAMERA_Z};
+use crate::textures::{FaceKind, VoxelTextureCache};
+use bevy::app::AppExit;
+use bevy::prelude::*;
+use bevy_egui::{egui, EguiContexts};
+use chrono::Local;
+use std::collections::{HashMap, VecDeque};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::Mutex;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DrawerTab {
+    Files,
+    Create,
+    Specs,
+    RustyFiles,
+}
+
+#[derive(Debug, Clone)]
+pub struct NotificationEntry {
+    pub time_str: String,
+    pub message: String,
+    pub is_err: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FolderClipboardOp {
+    Copy,
+    Cut,
+}
+
+#[derive(Debug, Clone)]
+pub struct FolderClipboard {
+    pub path: PathBuf,
+    pub name: String,
+    pub op: FolderClipboardOp,
+    pub is_archive: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileSort {
+    Name,
+    Size,
+    Modified,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MinimapDock {
+    Right,
+    Left,
+    Floating,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VirtualFolderMode {
+    FuseOverlay,
+    FuseBind,
+    VirtioFs,
+    SymlinkCollection,
+}
+
+#[derive(Resource)]
+pub struct UiState {
+    pub drawer_open: bool,
+    pub drawer_tab: DrawerTab,
+    pub search_query: String,
+    pub request_focus_search: bool,
+    pub file_filter: String,
+    pub file_sort: FileSort,
+    pub selected_category: Option<Category>,
+    pub highlight_file: Option<String>,
+    pub cached_files_folder: String,
+    pub cached_files_gen: u64,
+    pub direct_files: Vec<DirectFileEntry>,
+    pub selected_files: Vec<String>,
+    pub editing_file_path: Option<PathBuf>,
+    pub editing_file_content: String,
+    pub editing_file_dirty: bool,
+    pub renaming_file: Option<String>,
+    pub rename_input: String,
+    pub confirm_delete_file: Option<PathBuf>,
+    pub convert_target_file: Option<PathBuf>,
+    pub convert_format_input: String,
+
+    // Create Hub (Left Face) & Back Folder Operations / Clipboard
+    pub new_sibling_folder_name: String,
+    pub new_child_folder_name: String,
+    pub new_file_name: String,
+    pub new_file_in_parent: bool,
+    pub new_file_template_idx: usize,
+    pub new_file_open_after: bool,
+    pub folder_clipboard: Option<FolderClipboard>,
+    pub paste_folder_in_parent: bool,
+    pub rename_folder_for_path: PathBuf,
+    pub rename_folder_input: String,
+    pub confirm_delete_folder: Option<PathBuf>,
+    pub folder_props_cache_path: PathBuf,
+    pub folder_props: FolderProperties,
+
+    // Right-Side Guides, Notifications & Inline Minimap
+    pub right_panel_open: bool,
+    pub live_watch_paused: bool,
+    pub show_legend: bool,
+    pub show_notifications: bool,
+    pub notifications: VecDeque<NotificationEntry>,
+    pub last_toast_recorded: Option<(String, f64)>,
+    pub last_hot_update_recorded: u64,
+    pub minimap_pinned: bool,
+    pub minimap_pos: Option<egui::Pos2>,
+    pub minimap_dock: MinimapDock,
+    pub minimap_dragging: bool,
+    pub style_applied: bool,
+
+    // Menu modals & root picker state
+    pub show_set_root_modal: bool,
+    pub set_root_input: String,
+    pub pending_warn_root: Option<PathBuf>,
+    pub recent_roots: Vec<PathBuf>,
+    pub show_help_controls: bool,
+    pub show_about_modal: bool,
+    pub show_hotkey_station: bool,
+    pub hotkey_filter: String,
+    pub hotkey_category: Option<HotkeyCategory>,
+    pub show_file_rules_modal: bool,
+    pub custom_ext_rules: HashMap<String, Category>,
+    pub new_rule_ext: String,
+    pub new_rule_cat: Category,
+    // Linux Virtual Folders (FUSE / virtio-fs) modal state
+    pub show_virtual_folders_modal: bool,
+    pub vfs_mode: VirtualFolderMode,
+    pub vfs_mount_input: String,
+    pub vfs_sources_input: String,
+    pub vfs_tag_input: String,
+    pub vfs_mounts_cache: Vec<VirtualMountEntry>,
+    // Optional RustyFiles integration state
+    pub rustyfiles_exe: Option<PathBuf>,
+    pub directlook_exe: Option<PathBuf>,
+    pub inalterm_exe: Option<PathBuf>,
+    pub rustyfiles_addon_installed: bool,
+    pub follow_rustyfiles: bool,
+    pub follow_rf_auto_root: bool,
+    pub last_rf_poll_time: f64,
+    pub last_rf_seen_path: Option<PathBuf>,
+    pub pending_follow_target: Option<PathBuf>,
+    pub rf_recent_cache: Vec<RustyFilesRecentFolder>,
+    pub rf_ferry_peers: Vec<FerryPeer>,
+    pub async_msg_tx: Sender<(String, bool)>,
+    pub async_msg_rx: Mutex<Receiver<(String, bool)>>,
+    pub context_menu_registered: bool,
+    pub browse_tx: Sender<PathBuf>,
+    pub browse_rx: Mutex<Receiver<PathBuf>>,
+    pub browse_in_progress: bool,
+}
+
+impl UiState {
+    pub fn from_platform(platform: &dyn PlatformAdapter) -> Self {
+        let (browse_tx, browse_rx) = mpsc::channel();
+        let (async_msg_tx, async_msg_rx) = mpsc::channel();
+        let def_root = platform.default_root();
+        let cfg_dir = platform.config_dir();
+        let rf_exe = platform.rustyfiles_path();
+        let rf_recents = if rf_exe.is_some() {
+            platform.rustyfiles_recent_folders(16)
+        } else {
+            Vec::new()
+        };
+        let rf_ferry_peers = if rf_exe.is_some() {
+            platform.rustyfiles_ferry_peers()
+        } else {
+            Vec::new()
+        };
+        let mut notifications = VecDeque::new();
+        notifications.push_front(NotificationEntry {
+            time_str: Local::now().format("%H:%M:%S").to_string(),
+            message: if rf_exe.is_some() {
+                "VEXPL ready · RustyFiles companion detected".to_string()
+            } else {
+                "VEXPL ready · Live watch active".to_string()
+            },
+            is_err: false,
+        });
+        Self {
+            drawer_open: false,
+            drawer_tab: DrawerTab::Files,
+            search_query: String::new(),
+            request_focus_search: false,
+            file_filter: String::new(),
+            file_sort: FileSort::Name,
+            selected_category: None,
+            highlight_file: None,
+            cached_files_folder: String::new(),
+            cached_files_gen: 0,
+            direct_files: Vec::new(),
+            selected_files: Vec::new(),
+            editing_file_path: None,
+            editing_file_content: String::new(),
+            editing_file_dirty: false,
+            renaming_file: None,
+            rename_input: String::new(),
+            confirm_delete_file: None,
+            convert_target_file: None,
+            convert_format_input: "png".to_string(),
+            new_sibling_folder_name: String::new(),
+            new_child_folder_name: String::new(),
+            new_file_name: String::new(),
+            new_file_in_parent: false,
+            new_file_template_idx: 0,
+            new_file_open_after: true,
+            folder_clipboard: None,
+            paste_folder_in_parent: true,
+            rename_folder_for_path: PathBuf::new(),
+            rename_folder_input: String::new(),
+            confirm_delete_folder: None,
+            folder_props_cache_path: PathBuf::new(),
+            folder_props: FolderProperties::default(),
+            right_panel_open: true,
+            live_watch_paused: false,
+            show_legend: true,
+            show_notifications: true,
+            notifications,
+            last_toast_recorded: None,
+            last_hot_update_recorded: 0,
+            minimap_pinned: true,
+            minimap_pos: None,
+            minimap_dock: MinimapDock::Right,
+            minimap_dragging: false,
+            style_applied: false,
+            show_set_root_modal: false,
+            set_root_input: def_root.to_string_lossy().to_string(),
+            pending_warn_root: None,
+            recent_roots: vec![def_root],
+            show_help_controls: false,
+            show_about_modal: false,
+            show_hotkey_station: false,
+            hotkey_filter: String::new(),
+            hotkey_category: None,
+            show_file_rules_modal: false,
+            custom_ext_rules: load_custom_rules(&cfg_dir),
+            new_rule_ext: String::new(),
+            new_rule_cat: Category::Code,
+            show_virtual_folders_modal: false,
+            vfs_mode: VirtualFolderMode::FuseOverlay,
+            vfs_mount_input: String::new(),
+            vfs_sources_input: String::new(),
+            vfs_tag_input: String::new(),
+            vfs_mounts_cache: platform.list_virtual_mounts(),
+            rustyfiles_exe: rf_exe,
+            directlook_exe: platform.rustyfiles_directlook_path(),
+            inalterm_exe: platform.rustyfiles_inalterm_path(),
+            rustyfiles_addon_installed: platform.is_installed_as_rustyfiles_addon(),
+            follow_rustyfiles: false,
+            follow_rf_auto_root: true,
+            last_rf_poll_time: -10.0,
+            last_rf_seen_path: None,
+            pending_follow_target: None,
+            rf_recent_cache: rf_recents,
+            rf_ferry_peers,
+            async_msg_tx,
+            async_msg_rx: Mutex::new(async_msg_rx),
+            context_menu_registered: platform.is_context_menu_registered(),
+            browse_tx,
+            browse_rx: Mutex::new(browse_rx),
+            browse_in_progress: false,
+        }
+    }
+
+    pub fn push_notification(&mut self, message: impl Into<String>, is_err: bool) {
+        self.notifications.push_front(NotificationEntry {
+            time_str: Local::now().format("%H:%M:%S").to_string(),
+            message: message.into(),
+            is_err,
+        });
+        while self.notifications.len() > 14 {
+            self.notifications.pop_back();
+        }
+    }
+
+    pub fn record_recent_root(&mut self, path: &Path) {
+        let pb = path.to_path_buf();
+        self.recent_roots
+            .retain(|p| !p.as_os_str().eq_ignore_ascii_case(pb.as_os_str()));
+        self.recent_roots.insert(0, pb);
+        self.recent_roots.truncate(10);
+    }
+}
+
+#[derive(Resource)]
+pub struct FsCommandSender(pub Sender<WatcherCommand>);
+
+fn c32(r: u8, g: u8, b: u8, a: u8) -> egui::Color32 {
+    egui::Color32::from_rgba_unmultiplied(r, g, b, a)
+}
+
+fn normalize_path_cmp(p: &Path) -> String {
+    let s = p.to_string_lossy();
+    let stripped = s.strip_prefix(r"\\?\").unwrap_or(&s);
+    let lower = stripped.to_ascii_lowercase();
+    if lower.len() > 3 && !lower.starts_with(r"\\") {
+        lower.trim_end_matches(['\\', '/']).to_string()
+    } else {
+        lower
+    }
+}
+
+fn rgb32(rgb: [u8; 3]) -> egui::Color32 {
+    egui::Color32::from_rgb(rgb[0], rgb[1], rgb[2])
+}
+
+fn apply_studio_theme(ctx: &egui::Context) {
+    let mut visuals = egui::Visuals::dark();
+    visuals.window_fill = c32(11, 17, 32, 228);
+    visuals.panel_fill = c32(11, 17, 32, 224);
+    visuals.faint_bg_color = c32(15, 23, 42, 200);
+    visuals.extreme_bg_color = c32(8, 13, 25, 240);
+    visuals.window_stroke = egui::Stroke::new(1.0_f32, c32(148, 163, 184, 52));
+    visuals.window_corner_radius = egui::CornerRadius::same(10);
+    visuals.widgets.noninteractive.bg_fill = c32(15, 23, 42, 180);
+    visuals.widgets.noninteractive.fg_stroke =
+        egui::Stroke::new(1.0_f32, c32(226, 232, 240, 255));
+    visuals.widgets.inactive.bg_fill = c32(30, 41, 59, 195);
+    visuals.widgets.inactive.weak_bg_fill = c32(30, 41, 59, 175);
+    visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0_f32, c32(148, 163, 184, 56));
+    visuals.widgets.inactive.corner_radius = egui::CornerRadius::same(7);
+    visuals.widgets.hovered.bg_fill = c32(51, 65, 85, 225);
+    visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, c32(56, 189, 248, 150));
+    visuals.widgets.hovered.corner_radius = egui::CornerRadius::same(7);
+    visuals.widgets.active.bg_fill = c32(56, 189, 248, 65);
+    visuals.widgets.active.bg_stroke = egui::Stroke::new(1.0_f32, c32(56, 189, 248, 220));
+    visuals.widgets.active.corner_radius = egui::CornerRadius::same(7);
+    visuals.selection.bg_fill = c32(56, 189, 248, 70);
+    visuals.selection.stroke = egui::Stroke::new(1.0_f32, c32(56, 189, 248, 200));
+    ctx.set_visuals(visuals);
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn render_hud_system(
+    mut contexts: EguiContexts,
+    time: Res<Time>,
+    platform: Res<PlatformHandle>,
+    mut state: ResMut<VoxelWorldState>,
+    mut ui: ResMut<UiState>,
+    mut hotkeys: ResMut<HotkeyStore>,
+    mut action_events: EventReader<AppActionEvent>,
+    mut tex_cache: ResMut<VoxelTextureCache>,
+    mut images: ResMut<Assets<Image>>,
+    fs_cmd: Res<FsCommandSender>,
+    mut exit_writer: EventWriter<AppExit>,
+) {
+    let ctx = contexts.ctx_mut();
+    if !ui.style_applied {
+        apply_studio_theme(ctx);
+        ui.style_applied = true;
+    }
+
+    let now = time.elapsed_secs_f64();
+
+    // Process keyboard-triggered actions from HotkeyStore
+    let triggered: Vec<Action> = action_events.read().map(|e| e.0).collect();
+    for action in triggered {
+        execute_action(
+            action,
+            &platform,
+            &mut state,
+            &mut ui,
+            &mut tex_cache,
+            &mut images,
+            &fs_cmd,
+            now,
+        );
+    }
+
+    // Drain async worker notifications (e.g. rustyfiles convert)
+    let mut async_msgs = Vec::new();
+    if let Ok(rx) = ui.async_msg_rx.lock() {
+        while let Ok(item) = rx.try_recv() {
+            async_msgs.push(item);
+        }
+    }
+    for (msg, is_err) in async_msgs {
+        ui.push_notification(msg.clone(), is_err);
+        state.status_toast = Some((msg, now, is_err));
+    }
+
+    // Auto-record new status toasts & live hot-updates into the Right Notifications panel
+    if let Some((ref msg, ts, is_err)) = state.status_toast {
+        let already = ui
+            .last_toast_recorded
+            .as_ref()
+            .map_or(false, |(m, t)| m == msg && (*t - ts).abs() < 0.001);
+        if !already {
+            ui.last_toast_recorded = Some((msg.clone(), ts));
+            ui.push_notification(msg.clone(), is_err);
+        }
+    }
+    if state.hot_update_count > ui.last_hot_update_recorded {
+        ui.last_hot_update_recorded = state.hot_update_count;
+        ui.push_notification(
+            format!("Live hot-update #{} synced from disk", state.hot_update_count),
+            false,
+        );
+    }
+
+    // Sync voxel face snaps with the Left Operations Panel!
+    // Back face = Folder Ops & Properties · Left face = Create & Paste · Right face = Open & Edit files
+    if let Some(snapped) = state.face_just_snapped.take() {
+        match snapped {
+            FaceKind::Back => {
+                ui.drawer_open = true;
+                ui.drawer_tab = DrawerTab::Specs;
+            }
+            FaceKind::Left => {
+                ui.drawer_open = true;
+                ui.drawer_tab = DrawerTab::Create;
+            }
+            FaceKind::Right => {
+                ui.drawer_open = true;
+                ui.drawer_tab = DrawerTab::Files;
+            }
+            FaceKind::Top | FaceKind::Bottom => {
+                ui.drawer_open = true;
+                ui.drawer_tab = DrawerTab::Specs;
+            }
+            _ => {}
+        }
+    }
+
+    // Complete any pending follow target once the newly switched root finishes scanning
+    if let Some(pending_path) = ui.pending_follow_target.clone() {
+        if !state.is_scanning {
+            if let Some(ref tree) = state.tree {
+                let target_norm = normalize_path_cmp(&pending_path);
+                if let Some(node) = tree
+                    .nodes
+                    .iter()
+                    .find(|n| normalize_path_cmp(&n.full_path) == target_norm)
+                {
+                    let tid = node.id;
+                    let tname = node.name.clone();
+                    state.set_active_immediate(tid);
+                    ui.pending_follow_target = None;
+                    ui.push_notification(format!("⚡ Followed RustyFiles → {tname}"), false);
+                }
+            }
+        }
+    }
+
+    // Live "Follow RustyFiles" camera sync (polls settings.toml session_tabs + folder_history.json every 0.25s)
+    if ui.follow_rustyfiles && ui.rustyfiles_exe.is_some() && (now - ui.last_rf_poll_time) > 0.25 {
+        ui.last_rf_poll_time = now;
+        if let Some(active_rf_path) = platform.0.rustyfiles_active_folder() {
+            let active_norm = normalize_path_cmp(&active_rf_path);
+            let prev_norm = ui
+                .last_rf_seen_path
+                .as_ref()
+                .map(|p| normalize_path_cmp(p));
+            if prev_norm.as_deref() != Some(active_norm.as_str()) {
+                ui.last_rf_seen_path = Some(active_rf_path.clone());
+                ui.rf_recent_cache = platform.0.rustyfiles_recent_folders(16);
+
+                let matched_id = state.tree.as_ref().and_then(|tree| {
+                    tree.nodes
+                        .iter()
+                        .find(|n| normalize_path_cmp(&n.full_path) == active_norm)
+                        .map(|n| (n.id, n.name.clone()))
+                });
+
+                if let Some((target_id, target_name)) = matched_id {
+                    ui.pending_follow_target = None;
+                    if state.active_id != target_id {
+                        state.navigate_to(target_id);
+                        ui.push_notification(
+                            format!("⚡ Followed RustyFiles → {target_name}"),
+                            false,
+                        );
+                    }
+                } else if ui.follow_rf_auto_root && active_rf_path.is_dir() {
+                    if platform.0.is_root_drive(&active_rf_path) {
+                        ui.push_notification(
+                            format!(
+                                "⚡ RustyFiles at {} (skipped full-drive auto-scan)",
+                                active_rf_path.display()
+                            ),
+                            false,
+                        );
+                    } else {
+                        // Switch directly to the exact RustyFiles folder so VEXPL focuses it
+                        // immediately without scanning an unexpectedly large parent directory.
+                        ui.pending_follow_target = Some(active_rf_path.clone());
+                        apply_new_root(active_rf_path.clone(), &mut ui, &mut state, &fs_cmd, now);
+                        ui.push_notification(
+                            format!(
+                                "⚡ Switching root to follow RustyFiles → {}",
+                                active_rf_path.display()
+                            ),
+                            false,
+                        );
+                    }
+                } else {
+                    ui.push_notification(
+                        format!(
+                            "⚡ RustyFiles outside current root: {}",
+                            active_rf_path.display()
+                        ),
+                        false,
+                    );
+                }
+            }
+        }
+    }
+
+    // Check if background native OS folder browser returned a chosen folder
+    let mut picked_root: Option<PathBuf> = None;
+    if let Ok(rx) = ui.browse_rx.lock() {
+        while let Ok(p) = rx.try_recv() {
+            picked_root = Some(p);
+        }
+    }
+    if let Some(new_root) = picked_root {
+        ui.browse_in_progress = false;
+        request_set_root(new_root, &platform, &mut ui, &mut state, &fs_cmd, now);
+    }
+
+    // Track whether egui owns pointer/keyboard.
+    let modal_open = ui.show_set_root_modal
+        || ui.pending_warn_root.is_some()
+        || ui.show_hotkey_station
+        || ui.show_file_rules_modal
+        || ui.show_virtual_folders_modal
+        || ui.show_help_controls
+        || ui.show_about_modal;
+    state.ui_wants_pointer = ctx.is_pointer_over_area() || ctx.wants_pointer_input();
+    state.ui_blocks_pan = modal_open || ctx.wants_pointer_input() || ctx.is_using_pointer();
+    state.ui_wants_keyboard = ctx.wants_keyboard_input();
+
+    if !state.ui_blocks_pan && state.pipe_travel.is_none() {
+        let egui_mid = ctx.input(|i| i.pointer.button_down(egui::PointerButton::Middle));
+        if egui_mid && !state.is_panning && !ctx.is_pointer_over_area() {
+            state.is_panning = true;
+        }
+    }
+
+    let tree_opt = state.tree.clone();
+    let current_root_path = tree_opt
+        .as_ref()
+        .map(|t| t.root_path.clone())
+        .unwrap_or_else(|| platform.0.default_root());
+
+    let mut pending_nav: Option<NodeId> = None;
+    let mut pending_jump_instant: Option<NodeId> = None;
+    let mut pending_flip = false;
+    let mut pending_set_root: Option<PathBuf> = None;
+    let mut pending_actions: Vec<Action> = Vec::new();
+
+    let hk_btn = |label: &str, action: Action, hotkeys: &HotkeyStore| -> egui::Button<'_> {
+        let sc = hotkeys.label_for(action);
+        if sc.is_empty() {
+            egui::Button::new(label)
+        } else {
+            egui::Button::new(label).shortcut_text(sc)
+        }
+    };
+
+    /* ---------------- 0. TOP IDE MENU BAR (File, Edit, Selection, View, Go, Terminal, Help) ---------------- */
+    egui::TopBottomPanel::top("ide_menu_bar")
+        .frame(
+            egui::Frame::NONE
+                .fill(c32(8, 12, 23, 245))
+                .stroke(egui::Stroke::new(1.0_f32, c32(148, 163, 184, 34)))
+                .inner_margin(egui::Margin::symmetric(10, 4)),
+        )
+        .show(ctx, |panel| {
+            egui::menu::bar(panel, |mb| {
+                mb.spacing_mut().item_spacing = egui::vec2(6.0, 2.0);
+
+                // ---- FILE ----
+                mb.menu_button("File", |m| {
+                    m.set_min_width(310.0);
+                    if m.add(hk_btn("📄 New File… (Left Ops)", Action::NewFile, &hotkeys))
+                        .clicked()
+                    {
+                        pending_actions.push(Action::NewFile);
+                        m.close_menu();
+                    }
+                    if m.add(hk_btn(
+                        "📁 New Sibling Folder… (Left Ops)",
+                        Action::NewSiblingFolder,
+                        &hotkeys,
+                    ))
+                    .clicked()
+                    {
+                        pending_actions.push(Action::NewSiblingFolder);
+                        m.close_menu();
+                    }
+                    if m.add(hk_btn(
+                        "📂 New Child Folder… (Left Ops)",
+                        Action::NewChildFolder,
+                        &hotkeys,
+                    ))
+                    .clicked()
+                    {
+                        pending_actions.push(Action::NewChildFolder);
+                        m.close_menu();
+                    }
+                    m.separator();
+                    if m.add(hk_btn("📂 Set Parent / Root Folder… (Browse)", Action::SetRootBrowse, &hotkeys))
+                        .on_hover_text("Open folder picker to set any folder as the root")
+                        .clicked()
+                    {
+                        pending_actions.push(Action::SetRootBrowse);
+                        m.close_menu();
+                    }
+                    if m.add(hk_btn("⌨ Set Parent / Root Folder by Path…", Action::SetRootByPath, &hotkeys))
+                        .on_hover_text("Type or paste any folder path")
+                        .clicked()
+                    {
+                        pending_actions.push(Action::SetRootByPath);
+                        m.close_menu();
+                    }
+                    if let Some(ref tree) = tree_opt {
+                        let active = tree.node(state.active_id.min(tree.nodes.len() - 1));
+                        let can_promote = active.parent.is_some();
+                        let label = format!("📌 Make '{}' the Root", truncate_str(&active.name, 18));
+                        let sc = hotkeys.label_for(Action::PromoteCurrentToRoot);
+                        let btn = if sc.is_empty() {
+                            egui::Button::new(label)
+                        } else {
+                            egui::Button::new(label).shortcut_text(sc)
+                        };
+                        if m.add_enabled(can_promote, btn).clicked() {
+                            pending_actions.push(Action::PromoteCurrentToRoot);
+                            m.close_menu();
+                        }
+                    }
+
+                    m.menu_button("Recent Root Folders", |sub| {
+                        let recents = ui.recent_roots.clone();
+                        for r in recents {
+                            if sub.button(r.to_string_lossy().as_ref()).clicked() {
+                                pending_set_root = Some(r);
+                                sub.close_menu();
+                            }
+                        }
+                    });
+
+                    m.separator();
+
+                    if platform.0.supports_virtual_folders() {
+                        if m.add(hk_btn(
+                            "🌐 Virtual Folders (FUSE / virtio-fs)…",
+                            Action::OpenVirtualFolders,
+                            &hotkeys,
+                        ))
+                        .clicked()
+                        {
+                            pending_actions.push(Action::OpenVirtualFolders);
+                            m.close_menu();
+                        }
+                        m.separator();
+                    }
+
+                    if ui.rustyfiles_exe.is_some() {
+                        if m.add(hk_btn(
+                            "⚡ Open Current Folder in RustyFiles",
+                            Action::OpenInExplorer,
+                            &hotkeys,
+                        ))
+                        .clicked()
+                        {
+                            pending_actions.push(Action::OpenInExplorer);
+                            m.close_menu();
+                        }
+                        if m.add(hk_btn(
+                            "Open Current Folder in System Explorer",
+                            Action::OpenInSystemManager,
+                            &hotkeys,
+                        ))
+                        .clicked()
+                        {
+                            pending_actions.push(Action::OpenInSystemManager);
+                            m.close_menu();
+                        }
+                        let addon_lbl = if ui.rustyfiles_addon_installed {
+                            "☑ RustyFiles Dock & Menu Integrated (Refresh)"
+                        } else {
+                            "🧩 Integrate into RustyFiles (Dock, Menu & `vexpl .`)"
+                        };
+                        if m.button(addon_lbl)
+                            .on_hover_text("Pins VEXPL to RustyFiles Dock, registers right-click 'Open in VEXPL', and enables `vexpl .` in RustyFiles's address bar")
+                            .clicked()
+                        {
+                            match platform.0.install_as_rustyfiles_addon() {
+                                Ok(msg) => {
+                                    ui.rustyfiles_addon_installed =
+                                        platform.0.is_installed_as_rustyfiles_addon();
+                                    ui.context_menu_registered =
+                                        platform.0.is_context_menu_registered();
+                                    state.status_toast = Some((msg, now, false));
+                                }
+                                Err(err) => {
+                                    state.status_toast = Some((err, now, true));
+                                }
+                            }
+                            m.close_menu();
+                        }
+                    } else {
+                        if m.add(hk_btn(
+                            "Open Current Folder in File Manager",
+                            Action::OpenInExplorer,
+                            &hotkeys,
+                        ))
+                        .clicked()
+                        {
+                            pending_actions.push(Action::OpenInExplorer);
+                            m.close_menu();
+                        }
+                        if m.button("✨ Optional Companion: RustyFiles…")
+                            .on_hover_text(
+                                "Not required — VEXPL works standalone, and auto-integrates with RustyFiles if installed",
+                            )
+                            .clicked()
+                        {
+                            ctx.open_url(egui::OpenUrl::new_tab(
+                                "https://github.com/gelenmedya/rustyfiles",
+                            ));
+                            m.close_menu();
+                        }
+                    }
+
+                    if platform.0.supports_context_menu_integration() {
+                        let ctx_lbl = if ui.context_menu_registered {
+                            "☑ 'Open in VEXPL' Context Menu (Remove)"
+                        } else {
+                            "📌 Register 'Open in VEXPL' Context Menu"
+                        };
+                        if m.button(ctx_lbl)
+                            .on_hover_text("Adds right-click 'Open in VEXPL' inside RustyFiles and Windows Explorer (no admin needed)")
+                            .clicked()
+                        {
+                            let res = if ui.context_menu_registered {
+                                platform.0.unregister_context_menu()
+                            } else {
+                                platform.0.register_context_menu()
+                            };
+                            match res {
+                                Ok(msg) => {
+                                    ui.context_menu_registered =
+                                        platform.0.is_context_menu_registered();
+                                    state.status_toast = Some((msg, now, false));
+                                }
+                                Err(err) => {
+                                    state.status_toast = Some((err, now, true));
+                                }
+                            }
+                            m.close_menu();
+                        }
+                    }
+
+                    if m.add(hk_btn("↻ Rescan Root Folder", Action::RescanDisk, &hotkeys))
+                        .clicked()
+                    {
+                        pending_actions.push(Action::RescanDisk);
+                        m.close_menu();
+                    }
+
+                    m.separator();
+                    if m.add(hk_btn("⌨ Hotkey Assigning Station…", Action::OpenHotkeyStation, &hotkeys))
+                        .clicked()
+                    {
+                        pending_actions.push(Action::OpenHotkeyStation);
+                        m.close_menu();
+                    }
+                    m.separator();
+                    if m.add(egui::Button::new("Exit").shortcut_text("Alt+F4")).clicked() {
+                        exit_writer.send(AppExit::Success);
+                        m.close_menu();
+                    }
+                });
+
+                // ---- EDIT ----
+                mb.menu_button("Edit", |m| {
+                    m.set_min_width(270.0);
+                    if m.add(hk_btn("Copy Folder Path", Action::CopyFolderPath, &hotkeys))
+                        .clicked()
+                    {
+                        pending_actions.push(Action::CopyFolderPath);
+                        m.close_menu();
+                    }
+                    if m.add(hk_btn("Copy Folder Name", Action::CopyFolderName, &hotkeys))
+                        .clicked()
+                    {
+                        pending_actions.push(Action::CopyFolderName);
+                        m.close_menu();
+                    }
+                    if m.add(hk_btn("Copy Folder Specs Summary", Action::CopyFolderSummary, &hotkeys))
+                        .clicked()
+                    {
+                        pending_actions.push(Action::CopyFolderSummary);
+                        m.close_menu();
+                    }
+                    m.separator();
+                    if m.add(hk_btn("Find Folders & Files…", Action::FocusSearch, &hotkeys))
+                        .clicked()
+                    {
+                        pending_actions.push(Action::FocusSearch);
+                        m.close_menu();
+                    }
+                    if m.add(hk_btn("Clear Search & File Filters", Action::ClearFilters, &hotkeys))
+                        .clicked()
+                    {
+                        pending_actions.push(Action::ClearFilters);
+                        m.close_menu();
+                    }
+                    m.separator();
+                    if m.add(hk_btn("⌨ Hotkey Assigning Station…", Action::OpenHotkeyStation, &hotkeys))
+                        .clicked()
+                    {
+                        pending_actions.push(Action::OpenHotkeyStation);
+                        m.close_menu();
+                    }
+                    if m.button("🏷 File Type Rules & Unknown Extensions…")
+                        .on_hover_text("View 5-tier auto-classification stats and assign custom categories to extensions")
+                        .clicked()
+                    {
+                        ui.show_file_rules_modal = true;
+                        m.close_menu();
+                    }
+                });
+
+                // ---- SELECTION ----
+                mb.menu_button("Selection", |m| {
+                    m.set_min_width(280.0);
+                    if m.add(hk_btn("Flip Active Voxel (Front ↔ Back)", Action::FlipFrontBack, &hotkeys))
+                        .clicked()
+                    {
+                        pending_actions.push(Action::FlipFrontBack);
+                        m.close_menu();
+                    }
+                    m.menu_button("Snap Active Voxel to Face", |sub| {
+                        sub.set_min_width(235.0);
+                        for (lbl, act) in [
+                            ("Front (Contents)", Action::SnapFaceFront),
+                            ("Back (Size & Specs)", Action::SnapFaceBack),
+                            ("Top (Subtree Map)", Action::SnapFaceTop),
+                            ("Bottom (Anchor & Parent)", Action::SnapFaceBottom),
+                            ("Left (Create Siblings & Files)", Action::SnapFaceLeft),
+                            ("Right (Open & Edit Files)", Action::SnapFaceRight),
+                        ] {
+                            if sub.add(hk_btn(lbl, act, &hotkeys)).clicked() {
+                                pending_actions.push(act);
+                                sub.close_menu();
+                            }
+                        }
+                    });
+                    m.separator();
+                    if m.add(hk_btn("Inspect Direct Files", Action::ToggleFilesDrawer, &hotkeys))
+                        .clicked()
+                    {
+                        ui.drawer_open = true;
+                        ui.drawer_tab = DrawerTab::Files;
+                        m.close_menu();
+                    }
+                    if m.add(hk_btn("Inspect 6 Faces & Specs", Action::InspectSpecsTab, &hotkeys))
+                        .clicked()
+                    {
+                        pending_actions.push(Action::InspectSpecsTab);
+                        m.close_menu();
+                    }
+                    m.separator();
+                    m.menu_button("Filter Files by Category", |sub| {
+                        if sub
+                            .selectable_label(ui.selected_category.is_none(), "All Categories")
+                            .clicked()
+                        {
+                            ui.selected_category = None;
+                            ui.drawer_open = true;
+                            ui.drawer_tab = DrawerTab::Files;
+                            sub.close_menu();
+                        }
+                        for cat in ALL_CATEGORIES {
+                            if sub
+                                .selectable_label(ui.selected_category == Some(cat), cat.label())
+                                .clicked()
+                            {
+                                ui.selected_category = Some(cat);
+                                ui.drawer_open = true;
+                                ui.drawer_tab = DrawerTab::Files;
+                                sub.close_menu();
+                            }
+                        }
+                    });
+                });
+
+                // ---- VIEW ----
+                mb.menu_button("View", |m| {
+                    m.set_min_width(290.0);
+                    if m.add(hk_btn("↻ Flip Voxel: Front ↔ Back", Action::FlipFrontBack, &hotkeys))
+                        .clicked()
+                    {
+                        pending_actions.push(Action::FlipFrontBack);
+                        m.close_menu();
+                    }
+                    if m.add(hk_btn(
+                        if state.direct_only {
+                            "Front Mode: Direct Only (Switch to Subtree)"
+                        } else {
+                            "Front Mode: Subtree Totals (Switch to Direct)"
+                        },
+                        Action::ToggleSubtreeDirect,
+                        &hotkeys,
+                    ))
+                    .clicked()
+                    {
+                        pending_actions.push(Action::ToggleSubtreeDirect);
+                        m.close_menu();
+                    }
+                    m.separator();
+                    if m.add(hk_btn(
+                        if state.include_system {
+                            "☑ System Folders (.git, target, .venv)"
+                        } else {
+                            "☐ System Folders (.git, target, .venv)"
+                        },
+                        Action::ToggleSystemDirs,
+                        &hotkeys,
+                    ))
+                    .clicked()
+                    {
+                        pending_actions.push(Action::ToggleSystemDirs);
+                        m.close_menu();
+                    }
+                    if m.add(hk_btn(
+                        if state.include_symlinks {
+                            "☑ Symlinks & Linked Folders"
+                        } else {
+                            "☐ Symlinks & Linked Folders"
+                        },
+                        Action::ToggleSymlinks,
+                        &hotkeys,
+                    ))
+                    .clicked()
+                    {
+                        pending_actions.push(Action::ToggleSymlinks);
+                        m.close_menu();
+                    }
+                    if m.add(hk_btn(
+                        if ui.drawer_open {
+                            "☑ Left Operations Panel (Files / Create / Tree)"
+                        } else {
+                            "☐ Left Operations Panel (Files / Create / Tree)"
+                        },
+                        Action::ToggleFilesDrawer,
+                        &hotkeys,
+                    ))
+                    .clicked()
+                    {
+                        pending_actions.push(Action::ToggleFilesDrawer);
+                        m.close_menu();
+                    }
+                    if m.add(hk_btn(
+                        if ui.minimap_pinned {
+                            "☑ Inline Pan Minimap (Right Widget)"
+                        } else {
+                            "☐ Inline Pan Minimap (Right Widget)"
+                        },
+                        Action::ToggleMinimapPin,
+                        &hotkeys,
+                    ))
+                    .clicked()
+                    {
+                        pending_actions.push(Action::ToggleMinimapPin);
+                        m.close_menu();
+                    }
+                    if m.add(hk_btn(
+                        if ui.show_legend {
+                            "☑ 6-Sided Voxel Guide (Right)"
+                        } else {
+                            "☐ 6-Sided Voxel Guide (Right)"
+                        },
+                        Action::ToggleLegend,
+                        &hotkeys,
+                    ))
+                    .clicked()
+                    {
+                        pending_actions.push(Action::ToggleLegend);
+                        m.close_menu();
+                    }
+                    if m.button(if ui.show_notifications {
+                        "☑ Notifications Feed (Right)"
+                    } else {
+                        "☐ Notifications Feed (Right)"
+                    })
+                    .clicked()
+                    {
+                        ui.show_notifications = !ui.show_notifications;
+                        m.close_menu();
+                    }
+                    m.separator();
+                    if m.add(hk_btn("Zoom In", Action::ZoomIn, &hotkeys)).clicked() {
+                        pending_actions.push(Action::ZoomIn);
+                        m.close_menu();
+                    }
+                    if m.add(hk_btn("Zoom Out", Action::ZoomOut, &hotkeys)).clicked() {
+                        pending_actions.push(Action::ZoomOut);
+                        m.close_menu();
+                    }
+                    if m.add(hk_btn("Center & Reset Zoom", Action::CenterResetView, &hotkeys))
+                        .clicked()
+                    {
+                        pending_actions.push(Action::CenterResetView);
+                        m.close_menu();
+                    }
+                });
+
+                // ---- GO ----
+                mb.menu_button("Go", |m| {
+                    m.set_min_width(270.0);
+                    if let Some(ref tree) = tree_opt {
+                        let active_id = state.active_id.min(tree.nodes.len() - 1);
+                        let active = tree.node(active_id);
+                        let sibs = tree.siblings(active_id);
+                        let prev_sib = active
+                            .sibling_index
+                            .checked_sub(1)
+                            .and_then(|i| sibs.get(i))
+                            .copied();
+                        let next_sib = sibs.get(active.sibling_index + 1).copied();
+                        let first_child = active.children.first().copied();
+
+                        if m.add_enabled(
+                            !state.history_back.is_empty(),
+                            hk_btn("◀ Back in History", Action::GoBack, &hotkeys),
+                        )
+                        .clicked()
+                        {
+                            pending_actions.push(Action::GoBack);
+                            m.close_menu();
+                        }
+                        if m.add_enabled(
+                            !state.history_forward.is_empty(),
+                            hk_btn("▶ Forward in History", Action::GoForward, &hotkeys),
+                        )
+                        .clicked()
+                        {
+                            pending_actions.push(Action::GoForward);
+                            m.close_menu();
+                        }
+                        m.separator();
+                        if m.add(hk_btn("🏠 Root Folder", Action::GoRoot, &hotkeys))
+                            .clicked()
+                        {
+                            pending_actions.push(Action::GoRoot);
+                            m.close_menu();
+                        }
+                        if m.add_enabled(
+                            active.parent.is_some(),
+                            hk_btn("↓ Parent Below", Action::GoParent, &hotkeys),
+                        )
+                        .clicked()
+                        {
+                            pending_actions.push(Action::GoParent);
+                            m.close_menu();
+                        }
+                        if m.add_enabled(
+                            first_child.is_some(),
+                            hk_btn("↑ Enter First Child Above", Action::GoFirstChild, &hotkeys),
+                        )
+                        .clicked()
+                        {
+                            pending_actions.push(Action::GoFirstChild);
+                            m.close_menu();
+                        }
+                        if m.add_enabled(
+                            prev_sib.is_some(),
+                            hk_btn("← Previous Sibling (A–Z)", Action::GoPrevSibling, &hotkeys),
+                        )
+                        .clicked()
+                        {
+                            pending_actions.push(Action::GoPrevSibling);
+                            m.close_menu();
+                        }
+                        if m.add_enabled(
+                            next_sib.is_some(),
+                            hk_btn("→ Next Sibling (A–Z)", Action::GoNextSibling, &hotkeys),
+                        )
+                        .clicked()
+                        {
+                            pending_actions.push(Action::GoNextSibling);
+                            m.close_menu();
+                        }
+
+                        if !active.children.is_empty() {
+                            m.separator();
+                            m.menu_button(
+                                format!("Child Folders Above ({})", active.children.len()),
+                                |sub| {
+                                    egui::ScrollArea::vertical().max_height(300.0).show(
+                                        sub,
+                                        |sc| {
+                                            for &cid in &active.children {
+                                                if sc.button(&tree.node(cid).name).clicked() {
+                                                    pending_nav = Some(cid);
+                                                    sc.close_menu();
+                                                }
+                                            }
+                                        },
+                                    );
+                                },
+                            );
+                        }
+                        if sibs.len() > 1 {
+                            m.menu_button(
+                                format!("Directory Siblings A–Z ({})", sibs.len()),
+                                |sub| {
+                                    egui::ScrollArea::vertical().max_height(300.0).show(
+                                        sub,
+                                        |sc| {
+                                            for &sid in &sibs {
+                                                let is_cur = sid == active_id;
+                                                if sc
+                                                    .selectable_label(is_cur, &tree.node(sid).name)
+                                                    .clicked()
+                                                    && !is_cur
+                                                {
+                                                    pending_nav = Some(sid);
+                                                    sc.close_menu();
+                                                }
+                                            }
+                                        },
+                                    );
+                                },
+                            );
+                        }
+                        if ui.rustyfiles_exe.is_some() {
+                            m.separator();
+                            if m.add(hk_btn(
+                                if ui.follow_rustyfiles {
+                                    "⚡ ☑ Follow RustyFiles Live Sync"
+                                } else {
+                                    "⚡ ☐ Follow RustyFiles Live Sync"
+                                },
+                                Action::ToggleFollowRustyFiles,
+                                &hotkeys,
+                            ))
+                            .clicked()
+                            {
+                                pending_actions.push(Action::ToggleFollowRustyFiles);
+                                m.close_menu();
+                            }
+                            m.menu_button("⚡ Recent in RustyFiles", |sub| {
+                                sub.set_min_width(300.0);
+                                let recents = ui.rf_recent_cache.clone();
+                                if recents.is_empty() {
+                                    sub.label("No RustyFiles folder history yet");
+                                } else {
+                                    egui::ScrollArea::vertical().max_height(300.0).show(sub, |sc| {
+                                        for item in recents {
+                                            let p_str = item.path.to_string_lossy().to_string();
+                                            let lower = p_str.to_ascii_lowercase();
+                                            let in_tree = tree
+                                                .nodes
+                                                .iter()
+                                                .find(|n| {
+                                                    n.full_path
+                                                        .to_string_lossy()
+                                                        .to_ascii_lowercase()
+                                                        == lower
+                                                })
+                                                .map(|n| n.id);
+                                            let label = if in_tree.is_some() {
+                                                format!("⚡ {}", truncate_str(&p_str, 38))
+                                            } else {
+                                                format!("📂 {}", truncate_str(&p_str, 38))
+                                            };
+                                            if sc.button(label).on_hover_text(&p_str).clicked() {
+                                                if let Some(nid) = in_tree {
+                                                    pending_jump_instant = Some(nid);
+                                                } else if item.path.is_dir() {
+                                                    pending_set_root = Some(item.path.clone());
+                                                } else {
+                                                    let _ = platform.0.open_in_rustyfiles(&item.path);
+                                                }
+                                                sc.close_menu();
+                                            }
+                                        }
+                                    });
+                                }
+                            });
+                        }
+                    }
+                });
+
+                // ---- TERMINAL ----
+                let (t_primary, t_secondary, t_modern) = platform.0.terminal_labels();
+                mb.menu_button("Terminal", |m| {
+                    m.set_min_width(330.0);
+                    let lbl1 = format!("Open {t_primary} (Current Folder)");
+                    let lbl2 = format!("Open {t_secondary} (Current Folder)");
+                    let lbl3 = format!("Open {t_modern} (Current Folder)");
+                    let lbl1a = format!("🛡 {t_primary} as Admin (Current)");
+                    let lbl2a = format!("🛡 {t_secondary} as Admin (Current)");
+                    let lbl3a = format!("🛡 {t_modern} as Admin (Current)");
+                    let lblr = format!("Open {t_primary} (Root Folder)");
+                    let lblra = format!("🛡 {t_primary} as Admin (Root)");
+
+                    if m.add(hk_btn(&lbl1, Action::OpenPowerShell, &hotkeys)).clicked() {
+                        pending_actions.push(Action::OpenPowerShell);
+                        m.close_menu();
+                    }
+                    if m.add(hk_btn(&lbl2, Action::OpenCmd, &hotkeys)).clicked() {
+                        pending_actions.push(Action::OpenCmd);
+                        m.close_menu();
+                    }
+                    if m.add(hk_btn(&lbl3, Action::OpenWindowsTerminal, &hotkeys)).clicked() {
+                        pending_actions.push(Action::OpenWindowsTerminal);
+                        m.close_menu();
+                    }
+                    if ui.inalterm_exe.is_some() {
+                        if m.add(hk_btn(
+                            "⚡ Open Inalterm (RustyFiles Add-on)",
+                            Action::OpenInalterm,
+                            &hotkeys,
+                        ))
+                        .clicked()
+                        {
+                            pending_actions.push(Action::OpenInalterm);
+                            m.close_menu();
+                        }
+                    }
+                    m.separator();
+                    if m.add(hk_btn(&lbl1a, Action::OpenPowerShellAdmin, &hotkeys)).clicked() {
+                        pending_actions.push(Action::OpenPowerShellAdmin);
+                        m.close_menu();
+                    }
+                    if m.add(hk_btn(&lbl2a, Action::OpenCmdAdmin, &hotkeys)).clicked() {
+                        pending_actions.push(Action::OpenCmdAdmin);
+                        m.close_menu();
+                    }
+                    if m.add(hk_btn(&lbl3a, Action::OpenWindowsTerminalAdmin, &hotkeys)).clicked() {
+                        pending_actions.push(Action::OpenWindowsTerminalAdmin);
+                        m.close_menu();
+                    }
+                    if ui.inalterm_exe.is_some() {
+                        if m.add(hk_btn(
+                            "🛡 Inalterm as Admin (RustyFiles)",
+                            Action::OpenInaltermAdmin,
+                            &hotkeys,
+                        ))
+                        .clicked()
+                        {
+                            pending_actions.push(Action::OpenInaltermAdmin);
+                            m.close_menu();
+                        }
+                    }
+                    m.separator();
+                    if m.add(hk_btn(&lblr, Action::OpenPowerShellRoot, &hotkeys)).clicked() {
+                        pending_actions.push(Action::OpenPowerShellRoot);
+                        m.close_menu();
+                    }
+                    if m.add(hk_btn(&lblra, Action::OpenPowerShellRootAdmin, &hotkeys)).clicked() {
+                        pending_actions.push(Action::OpenPowerShellRootAdmin);
+                        m.close_menu();
+                    }
+                });
+
+                // ---- HELP ----
+                mb.menu_button("Help", |m| {
+                    m.set_min_width(270.0);
+                    if m.add(hk_btn("⌨ Hotkey Assigning Station…", Action::OpenHotkeyStation, &hotkeys))
+                        .clicked()
+                    {
+                        pending_actions.push(Action::OpenHotkeyStation);
+                        m.close_menu();
+                    }
+                    if m.add(hk_btn("Controls & Mouse Gestures", Action::OpenHelpControls, &hotkeys))
+                        .clicked()
+                    {
+                        pending_actions.push(Action::OpenHelpControls);
+                        m.close_menu();
+                    }
+                    if m.add(hk_btn("Toggle 6-Sided Voxel Legend", Action::ToggleLegend, &hotkeys))
+                        .clicked()
+                    {
+                        pending_actions.push(Action::ToggleLegend);
+                        m.close_menu();
+                    }
+                    m.separator();
+                    if m.button("About VEXPL").clicked() {
+                        ui.show_about_modal = true;
+                        m.close_menu();
+                    }
+                });
+            });
+        });
+
+    let Some(tree) = tree_opt else {
+        egui::Area::new(egui::Id::new("loading_banner"))
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui_area| {
+                egui::Frame::window(ui_area.style()).show(ui_area, |ui_card| {
+                    ui_card.horizontal(|h| {
+                        h.spinner();
+                        h.label(
+                            egui::RichText::new("Scanning folder structure…")
+                                .size(15.0)
+                                .strong(),
+                        );
+                    });
+                });
+            });
+        // Still allow applying Set Root or menu actions while loading
+        for act in pending_actions {
+            execute_action(
+                act,
+                &platform,
+                &mut state,
+                &mut ui,
+                &mut tex_cache,
+                &mut images,
+                &fs_cmd,
+                now,
+            );
+        }
+        if let Some(new_root) = pending_set_root {
+            request_set_root(new_root, &platform, &mut ui, &mut state, &fs_cmd, now);
+        }
+        if let Some((new_root, confirmed)) = render_modals(
+            ctx,
+            &platform,
+            &mut ui,
+            &mut state,
+            &mut hotkeys,
+            &current_root_path,
+            &fs_cmd,
+            now,
+        ) {
+            if confirmed {
+                apply_new_root(new_root, &mut ui, &mut state, &fs_cmd, now);
+            } else {
+                request_set_root(new_root, &platform, &mut ui, &mut state, &fs_cmd, now);
+            }
+        }
+        return;
+    };
+
+    let active_id = state.active_id.min(tree.nodes.len().saturating_sub(1));
+    let active_node = tree.node(active_id);
+
+    // Refresh direct files cache whenever folder or hot-update generation changes while drawer open
+    if ui.drawer_open
+        && (ui.cached_files_folder != active_node.rel_path || ui.cached_files_gen != tree.generation)
+    {
+        ui.direct_files = list_direct_files(
+            &active_node.full_path,
+            state.include_symlinks,
+            &ui.custom_ext_rules,
+            &platform.0,
+        );
+        ui.cached_files_folder = active_node.rel_path.clone();
+        ui.cached_files_gen = tree.generation;
+    }
+
+    /* ---------------- 1. TOP TOOLBAR (Breadcrumbs, Live Badge, Search, Quick Actions) ---------------- */
+    egui::TopBottomPanel::top("top_hud_bar")
+        .frame(
+            egui::Frame::NONE
+                .fill(c32(11, 17, 32, 222))
+                .stroke(egui::Stroke::new(1.0_f32, c32(148, 163, 184, 48)))
+                .inner_margin(egui::Margin::symmetric(12, 7)),
+        )
+        .show(ctx, |bar| {
+            bar.horizontal_wrapped(|row| {
+                row.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
+
+                // Interactive Watcher Status Badge (`● ACTIVE` / `● UPDATED` / `⏸ PAUSED` / `SCANNING…`)
+                // Hover shows live watcher diagnostics; click opens live watcher options!
+                let recently_updated = !ui.live_watch_paused
+                    && state
+                        .last_hot_update_time
+                        .map(|t| (now - t) < 2.5)
+                        .unwrap_or(false);
+                if state.is_scanning {
+                    row.spinner();
+                }
+                let (badge_text, badge_color) = if state.is_scanning {
+                    ("SCANNING…", c32(56, 189, 248, 255))
+                } else if ui.live_watch_paused {
+                    ("⏸ PAUSED", c32(251, 191, 36, 255))
+                } else if recently_updated {
+                    ("● UPDATED", c32(52, 211, 153, 255))
+                } else {
+                    ("● ACTIVE", c32(34, 197, 94, 235))
+                };
+                let watcher_engine = if platform.0.os_name() == "Windows" {
+                    "ReadDirectoryChangesW (Windows)"
+                } else {
+                    "inotify (Linux)"
+                };
+                let last_upd_str = state
+                    .last_hot_update_time
+                    .map(|t| format!("{:.0}s ago", (now - t).max(0.0)))
+                    .unwrap_or_else(|| "None yet".to_string());
+                let badge_resp = row.menu_button(
+                    egui::RichText::new(badge_text)
+                        .monospace()
+                        .size(11.0)
+                        .strong()
+                        .color(badge_color),
+                    |m| {
+                        m.set_min_width(240.0);
+                        m.label(
+                            egui::RichText::new(if ui.live_watch_paused {
+                                "FILESYSTEM WATCHER · PAUSED"
+                            } else {
+                                "FILESYSTEM WATCHER · ACTIVE"
+                            })
+                            .monospace()
+                            .size(10.0)
+                            .strong()
+                            .color(badge_color),
+                        );
+                        m.separator();
+                        let pause_lbl = if ui.live_watch_paused {
+                            "▶ Resume Live Watch"
+                        } else {
+                            "⏸ Pause Live Watch"
+                        };
+                        if m.button(pause_lbl).clicked() {
+                            ui.live_watch_paused = !ui.live_watch_paused;
+                            let _ = fs_cmd
+                                .0
+                                .send(WatcherCommand::SetWatchPaused(ui.live_watch_paused));
+                            state.status_toast = Some((
+                                if ui.live_watch_paused {
+                                    "Paused automatic filesystem hot-updates".to_string()
+                                } else {
+                                    "Resumed automatic filesystem hot-updates".to_string()
+                                },
+                                now,
+                                false,
+                            ));
+                            m.close_menu();
+                        }
+                        if m.add(hk_btn("↻ Rescan Disk Now", Action::RescanDisk, &hotkeys))
+                            .clicked()
+                        {
+                            pending_actions.push(Action::RescanDisk);
+                            m.close_menu();
+                        }
+                        if ui.rustyfiles_exe.is_some() {
+                            if m.button(if ui.follow_rustyfiles {
+                                "⚡ ☑ Follow RustyFiles Sync"
+                            } else {
+                                "⚡ ☐ Follow RustyFiles Sync"
+                            })
+                            .clicked()
+                            {
+                                pending_actions.push(Action::ToggleFollowRustyFiles);
+                                m.close_menu();
+                            }
+                        }
+                        m.separator();
+                        if m.button(if state.include_system {
+                            "☑ Watch System Folders (.git, target…)"
+                        } else {
+                            "☐ Watch System Folders (.git, target…)"
+                        })
+                        .clicked()
+                        {
+                            pending_actions.push(Action::ToggleSystemDirs);
+                            m.close_menu();
+                        }
+                        if m.button(if state.include_symlinks {
+                            "☑ Watch Symlinks & Junctions"
+                        } else {
+                            "☐ Watch Symlinks & Junctions"
+                        })
+                        .clicked()
+                        {
+                            pending_actions.push(Action::ToggleSymlinks);
+                            m.close_menu();
+                        }
+                        m.separator();
+                        if m.button("🔔 Clear Notifications").clicked() {
+                            ui.notifications.clear();
+                            m.close_menu();
+                        }
+                    },
+                );
+                badge_resp.response.on_hover_ui(|tip| {
+                    tip.label(
+                        egui::RichText::new(if ui.live_watch_paused {
+                            "⏸ Live Watcher Paused"
+                        } else {
+                            "● Live Watcher Active"
+                        })
+                        .strong()
+                        .color(badge_color),
+                    );
+                    tip.label(
+                        egui::RichText::new(format!(
+                            "Engine: {watcher_engine}\nRoot: {}\nLast scan: {}ms · Hot updates: {} (last: {last_upd_str})",
+                            tree.root_path.display(),
+                            tree.scan_duration_ms,
+                            state.hot_update_count
+                        ))
+                        .monospace()
+                        .size(10.5)
+                        .color(c32(203, 213, 225, 255)),
+                    );
+                    tip.label(
+                        egui::RichText::new("Click for pause/resume, rescan & watch options")
+                            .size(10.5)
+                            .color(c32(148, 163, 184, 255)),
+                    );
+                });
+
+                row.label(
+                    egui::RichText::new(format!(
+                        "{} folders · {} files · {} ({}ms)",
+                        format_number(tree.root().total_dir_count + 1),
+                        format_number(tree.root().total_file_count),
+                        format_bytes(tree.root().total_bytes),
+                        tree.scan_duration_ms
+                    ))
+                    .monospace()
+                    .size(11.0)
+                    .color(c32(148, 163, 184, 255)),
+                );
+
+                if let Some(ref mb) = active_node.mount_badge {
+                    row.label(
+                        egui::RichText::new(format!("[{mb}]"))
+                            .monospace()
+                            .strong()
+                            .size(11.0)
+                            .color(c32(52, 211, 153, 255)),
+                    );
+                }
+
+                row.separator();
+
+                // Clickable Breadcrumbs
+                let mut chain = tree.ancestors(active_id);
+                chain.reverse();
+                chain.push(active_id);
+                for (i, cid) in chain.iter().copied().enumerate() {
+                    if i > 0 {
+                        row.label(
+                            egui::RichText::new("›")
+                                .color(c32(100, 116, 139, 255))
+                                .size(13.0),
+                        );
+                    }
+                    let cn = tree.node(cid);
+                    let is_cur = cid == active_id;
+                    let label = if i == 0 {
+                        format!("{}\\", cn.name)
+                    } else {
+                        cn.name.clone()
+                    };
+                    let btn = egui::Button::new(
+                        egui::RichText::new(label)
+                            .monospace()
+                            .size(12.0)
+                            .color(if is_cur {
+                                c32(248, 250, 252, 255)
+                            } else {
+                                c32(148, 163, 184, 255)
+                            }),
+                    )
+                    .fill(if is_cur {
+                        c32(56, 189, 248, 52)
+                    } else {
+                        egui::Color32::TRANSPARENT
+                    });
+                    if row.add(btn).clicked() && !is_cur {
+                        pending_nav = Some(cid);
+                    }
+                }
+
+                // Right-aligned controls
+                row.with_layout(egui::Layout::right_to_left(egui::Align::Center), |right| {
+                    if right
+                        .button("↻")
+                        .on_hover_text("Force rescan root folder from disk (F5)")
+                        .clicked()
+                    {
+                        state.is_scanning = true;
+                        let _ = fs_cmd.0.send(WatcherCommand::Rescan {
+                            include_system: state.include_system,
+                            include_symlinks: state.include_symlinks,
+                        });
+                    }
+
+                    if ui.rustyfiles_exe.is_some() {
+                        let rf_btn = egui::Button::new(if ui.follow_rustyfiles {
+                            "⚡ RF: Live"
+                        } else {
+                            "⚡ RF"
+                        })
+                        .fill(if ui.follow_rustyfiles {
+                            c32(52, 211, 153, 68)
+                        } else {
+                            c32(30, 41, 59, 195)
+                        });
+                        if right
+                            .add(rf_btn)
+                            .on_hover_text("Open Left Ops → RustyFiles Hub (DirectLook, Follow Sync, Convert, Ferry, Add-on)")
+                            .clicked()
+                        {
+                            ui.drawer_open = true;
+                            ui.drawer_tab = DrawerTab::RustyFiles;
+                        }
+                    }
+
+                    let create_btn = egui::Button::new("+ Create").fill(
+                        if ui.drawer_open && ui.drawer_tab == DrawerTab::Create {
+                            c32(52, 211, 153, 68)
+                        } else {
+                            c32(30, 41, 59, 195)
+                        },
+                    );
+                    if right
+                        .add(create_btn)
+                        .on_hover_text("Open Left Ops → Create Sibling Folders & Files (Ctrl+N)")
+                        .clicked()
+                    {
+                        ui.drawer_open = true;
+                        ui.drawer_tab = DrawerTab::Create;
+                    }
+
+                    let files_btn = egui::Button::new(format!(
+                        "☰ Ops & Files ({})",
+                        format_number(active_node.direct_file_count)
+                    ))
+                    .fill(if ui.drawer_open && ui.drawer_tab == DrawerTab::Files {
+                        c32(56, 189, 248, 60)
+                    } else {
+                        c32(30, 41, 59, 195)
+                    });
+                    if right
+                        .add(files_btn)
+                        .on_hover_text("Toggle Left Operations & Files Panel (I)")
+                        .clicked()
+                    {
+                        if ui.drawer_open && ui.drawer_tab == DrawerTab::Files {
+                            ui.drawer_open = false;
+                        } else {
+                            ui.drawer_open = true;
+                            ui.drawer_tab = DrawerTab::Files;
+                        }
+                    }
+
+                    let sym_btn = egui::Button::new(if state.include_symlinks {
+                        "↪ Links: On"
+                    } else {
+                        "↪ Links: Off"
+                    })
+                    .fill(if state.include_symlinks {
+                        c32(34, 211, 238, 52)
+                    } else {
+                        c32(30, 41, 59, 195)
+                    });
+                    if right
+                        .add(sym_btn)
+                        .on_hover_text("Toggle symlinks / junctions visibility (Y)")
+                        .clicked()
+                    {
+                        state.include_symlinks = !state.include_symlinks;
+                        state.is_scanning = true;
+                        let _ = fs_cmd.0.send(WatcherCommand::Rescan {
+                            include_system: state.include_system,
+                            include_symlinks: state.include_symlinks,
+                        });
+                    }
+
+                    let sys_btn = egui::Button::new(if state.include_system {
+                        "Sys Dirs: Shown"
+                    } else {
+                        "Sys Dirs: Hidden"
+                    })
+                    .fill(if state.include_system {
+                        c32(56, 189, 248, 60)
+                    } else {
+                        c32(30, 41, 59, 195)
+                    });
+                    if right
+                        .add(sys_btn)
+                        .on_hover_text("Toggle .git, node_modules, .venv, target, __pycache__")
+                        .clicked()
+                    {
+                        state.include_system = !state.include_system;
+                        state.is_scanning = true;
+                        let _ = fs_cmd.0.send(WatcherCommand::Rescan {
+                            include_system: state.include_system,
+                            include_symlinks: state.include_symlinks,
+                        });
+                    }
+
+                    let mode_btn = egui::Button::new(if state.direct_only {
+                        "Front: Direct"
+                    } else {
+                        "Front: Subtree"
+                    });
+                    if right
+                        .add(mode_btn)
+                        .on_hover_text("Switch Front face counts between Subtree total vs Direct files only")
+                        .clicked()
+                    {
+                        state.direct_only = !state.direct_only;
+                        tex_cache.clear(&mut images);
+                        state.needs_rebuild = true;
+                    }
+
+                    // Search box
+                    let search_resp = right.add(
+                        egui::TextEdit::singleline(&mut ui.search_query)
+                            .desired_width(190.0)
+                            .hint_text("Search folders & files… (Ctrl+F)"),
+                    );
+                    if ui.request_focus_search {
+                        search_resp.request_focus();
+                        ui.request_focus_search = false;
+                    }
+                });
+            });
+        });
+
+    /* ---------------- 1b. SEARCH DROPDOWN OVERLAY ---------------- */
+    if !ui.search_query.trim().is_empty() {
+        let (folder_hits, file_hits) = tree.search(&ui.search_query);
+        egui::Area::new(egui::Id::new("search_results_popup"))
+            .anchor(egui::Align2::RIGHT_TOP, [-16.0, 78.0])
+            .order(egui::Order::Foreground)
+            .show(ctx, |area| {
+                egui::Frame::window(area.style())
+                    .fill(c32(9, 14, 28, 246))
+                    .show(area, |box_ui| {
+                        box_ui.set_width(360.0);
+                        box_ui.horizontal(|h| {
+                            h.label(
+                                egui::RichText::new("SEARCH RESULTS")
+                                    .monospace()
+                                    .size(10.5)
+                                    .color(c32(100, 116, 139, 255)),
+                            );
+                            h.with_layout(egui::Layout::right_to_left(egui::Align::Center), |r| {
+                                if r.small_button("✕").clicked() {
+                                    ui.search_query.clear();
+                                }
+                            });
+                        });
+                        box_ui.separator();
+
+                        egui::ScrollArea::vertical()
+                            .max_height(360.0)
+                            .show(box_ui, |sc| {
+                                if folder_hits.is_empty() && file_hits.is_empty() {
+                                    sc.label(
+                                        egui::RichText::new("No matching folders or files.")
+                                            .color(c32(148, 163, 184, 255)),
+                                    );
+                                }
+
+                                if !folder_hits.is_empty() {
+                                    sc.label(
+                                        egui::RichText::new(format!(
+                                            "FOLDERS ({})",
+                                            folder_hits.len()
+                                        ))
+                                        .monospace()
+                                        .size(10.0)
+                                        .color(c32(56, 189, 248, 255)),
+                                    );
+                                    for fid in folder_hits {
+                                        let n = tree.node(fid);
+                                        let label = format!(
+                                            "📁 {}   ({})",
+                                            truncate_str(&n.name, 24),
+                                            format_bytes(n.total_bytes)
+                                        );
+                                        if sc.selectable_label(false, label).clicked() {
+                                            pending_jump_instant = Some(fid);
+                                            ui.search_query.clear();
+                                        }
+                                    }
+                                    sc.add_space(6.0);
+                                }
+
+                                if !file_hits.is_empty() {
+                                    sc.label(
+                                        egui::RichText::new(format!("FILES ({})", file_hits.len()))
+                                            .monospace()
+                                            .size(10.0)
+                                            .color(c32(251, 191, 36, 255)),
+                                    );
+                                    for fi in file_hits {
+                                        let label = format!(
+                                            "• {}  [{}]  {}",
+                                            truncate_str(&fi.name, 22),
+                                            fi.category.short(),
+                                            format_bytes(fi.size)
+                                        );
+                                        if sc
+                                            .selectable_label(false, label)
+                                            .on_hover_text(&fi.folder_rel)
+                                            .clicked()
+                                        {
+                                            pending_jump_instant = Some(fi.folder_id);
+                                            ui.drawer_open = true;
+                                            ui.drawer_tab = DrawerTab::Files;
+                                            ui.highlight_file = Some(fi.name.clone());
+                                            ui.search_query.clear();
+                                        }
+                                    }
+                                }
+                            });
+                    });
+            });
+    }
+
+    /* ---------------- 2. UNIFIED RIGHT SIDE PANEL (Guides, Notifications & Inline Minimap) ---------------- */
+    let is_panned_away =
+        state.camera_pan.length() > 0.12 || state.target_camera_pan.length() > 0.12;
+    let show_minimap = state.is_panning || is_panned_away || ui.minimap_pinned || ui.minimap_dragging;
+    let minimap_inline_right =
+        ui.right_panel_open && show_minimap && ui.minimap_dock == MinimapDock::Right && !ui.minimap_dragging;
+    let mut pointer_in_right_drawer = false;
+
+    if ui.right_panel_open {
+        let right_resp = egui::SidePanel::right("widgets_dock_panel")
+            .resizable(true)
+            .default_width(308.0)
+            .min_width(268.0)
+            .max_width(440.0)
+            .frame(
+                egui::Frame::NONE
+                    .fill(c32(11, 17, 32, 238))
+                    .stroke(egui::Stroke::new(1.0_f32, c32(148, 163, 184, 56)))
+                    .inner_margin(egui::Margin::same(12)),
+            )
+            .show(ctx, |panel| {
+                let panel_w = panel.available_width().floor();
+                // Keep all right cards strictly narrower than panel_w - (margin 20 + stroke 3 + slack)
+                // so SidePanel never receives a growth feedback request!
+                let right_card_w = (panel_w - 30.0).max(160.0);
+                let sc_card_w = right_card_w;
+                let map_card_w = right_card_w;
+
+                // Matching studio header bar
+                panel.horizontal(|h| {
+                    h.vertical(|v| {
+                        v.label(
+                            egui::RichText::new("Guides & Widgets")
+                                .strong()
+                                .size(14.5)
+                                .color(c32(248, 250, 252, 255)),
+                        );
+                        v.label(
+                            egui::RichText::new(format!("Face: {}", face_label(state.active_face)))
+                                .monospace()
+                                .size(10.0)
+                                .color(c32(56, 189, 248, 255)),
+                        );
+                    });
+                    h.with_layout(egui::Layout::right_to_left(egui::Align::Center), |r| {
+                        if r.button("✕")
+                            .on_hover_text("Collapse Right Widgets Panel")
+                            .clicked()
+                        {
+                            ui.right_panel_open = false;
+                        }
+                    });
+                });
+
+                panel.add_space(6.0);
+                // Compact widget visibility toggles (matching Left Panel tab style)
+                panel.horizontal_wrapped(|t| {
+                    if t.selectable_label(ui.show_legend, "🧭 Guide").clicked() {
+                        ui.show_legend = !ui.show_legend;
+                    }
+                    if t.selectable_label(
+                        ui.show_notifications,
+                        format!("🔔 Alerts ({})", ui.notifications.len()),
+                    )
+                    .clicked()
+                    {
+                        ui.show_notifications = !ui.show_notifications;
+                    }
+                    if t.selectable_label(ui.minimap_pinned, "🗺 Map").clicked() {
+                        ui.minimap_pinned = !ui.minimap_pinned;
+                        if ui.minimap_pinned {
+                            ui.minimap_dock = MinimapDock::Right;
+                        }
+                    }
+                });
+                panel.separator();
+
+                // Reserve clean bottom space for the inline Pan Minimap when docked in the Right Panel
+                let map_reserve_h = if minimap_inline_right { 276.0 } else { 0.0 };
+                let top_scroll_h = (panel.available_height() - map_reserve_h).max(90.0);
+
+                egui::ScrollArea::vertical()
+                    .id_salt("right_widgets_scroll")
+                    .auto_shrink([false, false])
+                    .max_height(top_scroll_h)
+                    .show(panel, |sc| {
+                        sc.set_max_width(panel_w - 10.0);
+
+                        if ui.show_legend {
+                            egui::Frame::NONE
+                                .fill(c32(15, 23, 42, 205))
+                                .stroke(egui::Stroke::new(1.0_f32, c32(56, 189, 248, 120)))
+                                .corner_radius(egui::CornerRadius::same(8))
+                                .inner_margin(egui::Margin::same(10))
+                                .show(sc, |card| {
+                                    card.set_width(sc_card_w);
+                                    card.horizontal(|h| {
+                                        h.label(
+                                            egui::RichText::new("🧭 6-SIDED VOXEL GUIDE")
+                                                .monospace()
+                                                .size(10.0)
+                                                .strong()
+                                                .color(c32(56, 189, 248, 255)),
+                                        );
+                                        h.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |r| {
+                                                if r.small_button("×")
+                                                    .on_hover_text("Hide Guide (L)")
+                                                    .clicked()
+                                                {
+                                                    ui.show_legend = false;
+                                                }
+                                            },
+                                        );
+                                    });
+                                    card.add_space(4.0);
+                                    let rows: [(FaceKind, [u8; 3], &str, &str); 6] = [
+                                        (FaceKind::Front, [0x38, 0xbd, 0xf8], "Front", "File categories (click spin)"),
+                                        (FaceKind::Back, [0xf5, 0x9e, 0x0b], "Back", "Folder ops, props & specs"),
+                                        (FaceKind::Left, [0x34, 0xd3, 0x99], "Left ←", "Create & paste folders/files"),
+                                        (FaceKind::Right, [0x81, 0x8c, 0xf8], "Right →", "Open, edit & preview files"),
+                                        (FaceKind::Top, [0x34, 0xd3, 0x99], "Top ↑", "Deep subtree hierarchy"),
+                                        (FaceKind::Bottom, [0xc0, 0x84, 0xfc], "Bot ↓", "Parent, anchor & storage"),
+                                    ];
+                                    for (fk, rgb, key, desc) in rows {
+                                        let is_active = state.active_face == fk;
+                                        card.horizontal_wrapped(|r| {
+                                            r.label(
+                                                egui::RichText::new("●")
+                                                    .color(rgb32(rgb))
+                                                    .size(9.5),
+                                            );
+                                            let lbl = egui::RichText::new(key)
+                                                .strong()
+                                                .size(11.0)
+                                                .color(if is_active {
+                                                    c32(248, 250, 252, 255)
+                                                } else {
+                                                    rgb32(rgb)
+                                                });
+                                            if r.selectable_label(is_active, lbl)
+                                                .on_hover_text("Click to snap voxel to this face")
+                                                .clicked()
+                                            {
+                                                state.snap_to_face(fk, 0.28);
+                                            }
+                                            r.label(
+                                                egui::RichText::new(desc)
+                                                    .size(10.5)
+                                                    .color(c32(148, 163, 184, 255)),
+                                            );
+                                        });
+                                    }
+                                });
+                            sc.add_space(8.0);
+                        }
+
+                        if ui.show_notifications {
+                            egui::Frame::NONE
+                                .fill(c32(15, 23, 42, 205))
+                                .stroke(egui::Stroke::new(1.0_f32, c32(251, 191, 36, 120)))
+                                .corner_radius(egui::CornerRadius::same(8))
+                                .inner_margin(egui::Margin::same(10))
+                                .show(sc, |card| {
+                                    card.set_width(sc_card_w);
+                                    card.horizontal(|h| {
+                                        h.label(
+                                            egui::RichText::new(format!(
+                                                "🔔 NOTIFICATIONS ({})",
+                                                ui.notifications.len()
+                                            ))
+                                            .monospace()
+                                            .size(10.0)
+                                            .strong()
+                                            .color(c32(251, 191, 36, 255)),
+                                        );
+                                        h.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |r| {
+                                                if r.small_button("×")
+                                                    .on_hover_text("Hide notifications")
+                                                    .clicked()
+                                                {
+                                                    ui.show_notifications = false;
+                                                }
+                                                if !ui.notifications.is_empty()
+                                                    && r.small_button("Clear").clicked()
+                                                {
+                                                    ui.notifications.clear();
+                                                }
+                                            },
+                                        );
+                                    });
+                                    card.add_space(4.0);
+                                    if ui.notifications.is_empty() {
+                                        card.label(
+                                            egui::RichText::new("No recent activity.")
+                                                .size(10.5)
+                                                .color(c32(100, 116, 139, 255)),
+                                        );
+                                    } else {
+                                        for item in ui.notifications.iter().take(10) {
+                                            card.horizontal_wrapped(|r| {
+                                                r.label(
+                                                    egui::RichText::new(&item.time_str)
+                                                        .monospace()
+                                                        .size(9.5)
+                                                        .color(c32(100, 116, 139, 255)),
+                                                );
+                                                r.label(
+                                                    egui::RichText::new(&item.message)
+                                                        .size(10.5)
+                                                        .color(if item.is_err {
+                                                            c32(248, 113, 113, 255)
+                                                        } else {
+                                                            c32(226, 232, 240, 255)
+                                                        }),
+                                                );
+                                            });
+                                        }
+                                    }
+                                });
+                            sc.add_space(8.0);
+                        }
+                    });
+
+                // Inline Pan Minimap docked cleanly at the bottom of the Right Side Panel!
+                // Dragging its header detaches it into a floating / left-snapping map window.
+                if minimap_inline_right {
+                    panel.with_layout(egui::Layout::bottom_up(egui::Align::Center), |bot| {
+                        egui::Frame::NONE
+                            .fill(c32(15, 23, 42, 222))
+                            .stroke(egui::Stroke::new(
+                                1.1_f32,
+                                if state.is_panning {
+                                    c32(56, 189, 248, 225)
+                                } else {
+                                    c32(56, 189, 248, 115)
+                                },
+                            ))
+                            .corner_radius(egui::CornerRadius::same(8))
+                            .inner_margin(egui::Margin::same(10))
+                            .show(bot, |card| {
+                                card.set_width(map_card_w);
+                                card.set_max_width(map_card_w);
+                                card.with_layout(egui::Layout::top_down(egui::Align::LEFT), |box_ui| {
+                                    let (hdr_rect, hdr_resp) = box_ui.allocate_exact_size(
+                                        egui::vec2(map_card_w, 22.0),
+                                        egui::Sense::drag(),
+                                    );
+                                    if hdr_resp.hovered() || hdr_resp.dragged() {
+                                        ctx.set_cursor_icon(egui::CursorIcon::Grab);
+                                    }
+                                    if hdr_resp.dragged() && hdr_resp.drag_delta().length() > 2.0 {
+                                        ui.minimap_dock = MinimapDock::Floating;
+                                        ui.minimap_dragging = true;
+                                        if let Some(pp) = ctx.pointer_interact_pos() {
+                                            ui.minimap_pos = Some(egui::pos2(pp.x - map_card_w * 0.5, pp.y - 12.0));
+                                        }
+                                    }
+                                    let mut hdr_ui = box_ui.new_child(
+                                        egui::UiBuilder::new()
+                                            .max_rect(hdr_rect)
+                                            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                                    );
+                                    hdr_ui.spacing_mut().item_spacing = egui::vec2(6.0, 2.0);
+                                    let status_dot = if state.is_panning {
+                                        egui::RichText::new("⋮⋮ ● PANNING")
+                                            .color(c32(56, 189, 248, 255))
+                                    } else {
+                                        egui::RichText::new("⋮⋮ MAP [DOCKED]")
+                                            .color(c32(56, 189, 248, 255))
+                                    };
+                                    hdr_ui
+                                        .label(status_dot.monospace().strong().size(10.0))
+                                        .on_hover_text("Drag header to undock & float/snap to left edge");
+                                    hdr_ui.label(
+                                        egui::RichText::new(format!(
+                                            "X{:+.0} Y{:+.0}",
+                                            state.camera_pan.x, state.camera_pan.y
+                                        ))
+                                        .monospace()
+                                        .size(9.5)
+                                        .color(c32(148, 163, 184, 255)),
+                                    );
+                                    hdr_ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |r| {
+                                            if r.small_button("×")
+                                                .on_hover_text("Unpin Pan Minimap (M)")
+                                                .clicked()
+                                            {
+                                                ui.minimap_pinned = false;
+                                            }
+                                        },
+                                    );
+
+                                    box_ui.add_space(4.0);
+                                    render_minimap_canvas_and_footer(
+                                        box_ui,
+                                        &mut state,
+                                        active_node.name.as_str(),
+                                        tree.root_id,
+                                        map_card_w,
+                                        178.0,
+                                    );
+                                });
+                            });
+                    });
+                }
+            });
+        if let Some(pos) = ctx.pointer_hover_pos() {
+            if right_resp.response.rect.contains(pos) {
+                pointer_in_right_drawer = true;
+            }
+        }
+    } else {
+        // Sleek compact re-open pill when the Right Widgets Panel is collapsed
+        egui::Area::new(egui::Id::new("reopen_right_widgets_pill"))
+            .anchor(egui::Align2::RIGHT_TOP, [-12.0, 82.0])
+            .show(ctx, |area| {
+                if area
+                    .add(
+                        egui::Button::new("◨ Widgets")
+                            .fill(c32(11, 17, 32, 224))
+                            .stroke(egui::Stroke::new(1.0_f32, c32(56, 189, 248, 140))),
+                    )
+                    .on_hover_text("Open Right Guides, Notifications & Minimap Panel")
+                    .clicked()
+                {
+                    ui.right_panel_open = true;
+                }
+            });
+    }
+
+    /* ---------------- 3. COLLAPSIBLE LEFT OPERATIONS PANEL (Files & Edit, Create, Tree & Anchor, RustyFiles) ---------------- */
+    let mut trigger_rescan = false;
+    let mut pointer_in_left_drawer = false;
+    if ui.drawer_open {
+        let side_resp = egui::SidePanel::left("operations_drawer")
+            .resizable(true)
+            .default_width(390.0)
+            .min_width(320.0)
+            .max_width(580.0)
+            .frame(
+                egui::Frame::NONE
+                    .fill(c32(11, 17, 32, 238))
+                    .stroke(egui::Stroke::new(1.0_f32, c32(148, 163, 184, 56)))
+                    .inner_margin(egui::Margin::same(12)),
+            )
+            .show(ctx, |panel| {
+                // Header
+                panel.horizontal(|h| {
+                    h.vertical(|v| {
+                        v.label(
+                            egui::RichText::new(&active_node.name)
+                                .strong()
+                                .size(15.5)
+                                .color(c32(248, 250, 252, 255)),
+                        );
+                        v.label(
+                            egui::RichText::new(truncate_str(
+                                &active_node.full_path.to_string_lossy(),
+                                44,
+                            ))
+                            .monospace()
+                            .size(10.5)
+                            .color(c32(148, 163, 184, 255)),
+                        );
+                    });
+                    h.with_layout(egui::Layout::right_to_left(egui::Align::Center), |r| {
+                        if r.button("✕").on_hover_text("Close operations panel (I)").clicked() {
+                            ui.drawer_open = false;
+                        }
+                        if ui.rustyfiles_exe.is_some() {
+                            if r.button("⚡")
+                                .on_hover_text("Open folder in RustyFiles (Ctrl+E)")
+                                .clicked()
+                            {
+                                if let Err(err) =
+                                    platform.0.open_in_rustyfiles(&active_node.full_path)
+                                {
+                                    state.status_toast = Some((err, now, true));
+                                }
+                            }
+                        }
+                        if r.button("📂")
+                            .on_hover_text("Open folder in system file manager")
+                            .clicked()
+                        {
+                            platform.0.open_in_file_manager(&active_node.full_path);
+                        }
+                        if r.button("🏷")
+                            .on_hover_text("File Type Rules & Unknown Extensions")
+                            .clicked()
+                        {
+                            ui.show_file_rules_modal = true;
+                        }
+                    });
+                });
+
+                panel.add_space(6.0);
+                // Operations Tabs
+                panel.horizontal_wrapped(|tabs| {
+                    if tabs
+                        .selectable_label(
+                            ui.drawer_tab == DrawerTab::Files,
+                            format!("📄 Files ({})", format_number(ui.direct_files.len() as u64)),
+                        )
+                        .on_hover_text("Right Face: Open, Edit, Preview, Convert & Manage Files")
+                        .clicked()
+                    {
+                        ui.drawer_tab = DrawerTab::Files;
+                    }
+                    if tabs
+                        .selectable_label(ui.drawer_tab == DrawerTab::Create, "➕ Create")
+                        .on_hover_text("Left Face: Create New Sibling Folders, Child Folders & Files")
+                        .clicked()
+                    {
+                        ui.drawer_tab = DrawerTab::Create;
+                    }
+                    if tabs
+                        .selectable_label(ui.drawer_tab == DrawerTab::Specs, "⚙ Folder & Tree")
+                        .on_hover_text("Back/Top/Bottom Faces: Rename, Delete, Properties, Copy/Cut, Archives & Subtree")
+                        .clicked()
+                    {
+                        ui.drawer_tab = DrawerTab::Specs;
+                    }
+                    if ui.rustyfiles_exe.is_some() {
+                        if tabs
+                            .selectable_label(ui.drawer_tab == DrawerTab::RustyFiles, "⚡ RustyFiles")
+                            .on_hover_text("DirectLook, Follow Sync, Recent Jump, Ferry LAN, Inalterm & Add-on")
+                            .clicked()
+                        {
+                            ui.drawer_tab = DrawerTab::RustyFiles;
+                            ui.rf_recent_cache = platform.0.rustyfiles_recent_folders(16);
+                            ui.rf_ferry_peers = platform.0.rustyfiles_ferry_peers();
+                            ui.rustyfiles_addon_installed =
+                                platform.0.is_installed_as_rustyfiles_addon();
+                        }
+                    }
+                });
+                panel.separator();
+
+                match ui.drawer_tab {
+                    DrawerTab::Files => {
+                        let has_rf = ui.rustyfiles_exe.is_some();
+                        let has_dl = ui.directlook_exe.is_some();
+                        let full_panel_w = panel.available_width();
+
+                        // 📦 Compressed Folder Banner & Archive Options (when focused on an archive voxel!)
+                        if active_node.is_archive {
+                            let arch_path = active_node.full_path.clone();
+                            let parent_dir = arch_path.parent().map(|p| p.to_path_buf());
+                            let stem = arch_path
+                                .file_stem()
+                                .map(|s| s.to_string_lossy().to_string())
+                                .unwrap_or_else(|| "extracted".to_string());
+                            egui::Frame::NONE
+                                .fill(c32(34, 24, 10, 230))
+                                .stroke(egui::Stroke::new(1.2_f32, c32(245, 158, 11, 190)))
+                                .corner_radius(egui::CornerRadius::same(8))
+                                .inner_margin(egui::Margin::same(9))
+                                .show(panel, |ac| {
+                                    ac.set_width((full_panel_w - 20.0).max(180.0));
+                                    ac.label(
+                                        egui::RichText::new(format!(
+                                            "📦 COMPRESSED FOLDER [{}] · {} zip / {} unpacked",
+                                            active_node.archive_format,
+                                            format_bytes(active_node.archive_compressed_bytes),
+                                            if active_node.archive_uncompressed_bytes > 0 {
+                                                format_bytes(active_node.archive_uncompressed_bytes)
+                                            } else {
+                                                "—".to_string()
+                                            }
+                                        ))
+                                        .monospace()
+                                        .strong()
+                                        .size(10.0)
+                                        .color(c32(251, 191, 36, 255)),
+                                    );
+                                    ac.add_space(5.0);
+                                    ac.horizontal_wrapped(|btns| {
+                                        if has_rf
+                                            && btns
+                                                .button("⚡ Browse & Edit in RustyFiles")
+                                                .on_hover_text("Open this archive directly as a live editable folder in RustyFiles")
+                                                .clicked()
+                                        {
+                                            if let Err(err) = platform.0.open_in_rustyfiles(&arch_path) {
+                                                state.status_toast = Some((err, now, true));
+                                            }
+                                        }
+                                        if let Some(ref pdir) = parent_dir {
+                                            if btns
+                                                .button(format!("📂 Extract → {}/", truncate_str(&stem, 14)))
+                                                .on_hover_text("Extract contents into a new subfolder right beside this archive")
+                                                .clicked()
+                                            {
+                                                let dest = pdir.join(&stem);
+                                                platform.0.extract_archive(
+                                                    &arch_path,
+                                                    &dest,
+                                                    ui.async_msg_tx.clone(),
+                                                );
+                                                state.status_toast = Some((
+                                                    format!("Extracting '{}' → {}/…", active_node.name, stem),
+                                                    now,
+                                                    false,
+                                                ));
+                                            }
+                                            if btns
+                                                .button("📂 Extract Here")
+                                                .on_hover_text("Extract directly into the parent folder")
+                                                .clicked()
+                                            {
+                                                platform.0.extract_archive(
+                                                    &arch_path,
+                                                    pdir,
+                                                    ui.async_msg_tx.clone(),
+                                                );
+                                                state.status_toast = Some((
+                                                    format!("Extracting '{}' into parent…", active_node.name),
+                                                    now,
+                                                    false,
+                                                ));
+                                            }
+                                        }
+                                        if has_rf && btns.button("🔄 Convert…").clicked() {
+                                            ui.convert_target_file = Some(arch_path.clone());
+                                            ui.convert_format_input = if active_node.archive_format == "ZIP" {
+                                                "7z".to_string()
+                                            } else {
+                                                "zip".to_string()
+                                            };
+                                        }
+                                    });
+                                });
+                            panel.add_space(6.0);
+                        }
+
+                        // Built-in Inline Quick Editor (when editing a file!)
+                        if let Some(edit_path) = ui.editing_file_path.clone() {
+                            let fname = edit_path
+                                .file_name()
+                                .map(|n| n.to_string_lossy().to_string())
+                                .unwrap_or_else(|| edit_path.to_string_lossy().to_string());
+                            egui::Frame::NONE
+                                .fill(c32(8, 13, 25, 235))
+                                .stroke(egui::Stroke::new(1.2_f32, c32(129, 140, 248, 180)))
+                                .corner_radius(egui::CornerRadius::same(8))
+                                .inner_margin(egui::Margin::same(8))
+                                .show(panel, |ed| {
+                                    ed.set_width((full_panel_w - 18.0).max(180.0));
+                                    ed.horizontal(|h| {
+                                        let dirty = if ui.editing_file_dirty { " *" } else { "" };
+                                        h.label(
+                                            egui::RichText::new(format!("✏ EDITING: {fname}{dirty}"))
+                                                .monospace()
+                                                .strong()
+                                                .size(11.0)
+                                                .color(c32(165, 180, 252, 255)),
+                                        );
+                                        h.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |r| {
+                                                if r.small_button("✕").on_hover_text("Close editor").clicked() {
+                                                    ui.editing_file_path = None;
+                                                    ui.editing_file_content.clear();
+                                                    ui.editing_file_dirty = false;
+                                                }
+                                                if r.small_button("↗ Ext")
+                                                    .on_hover_text("Open in external editor")
+                                                    .clicked()
+                                                {
+                                                    if let Err(err) =
+                                                        platform.0.open_file_in_editor(&edit_path)
+                                                    {
+                                                        state.status_toast = Some((err, now, true));
+                                                    }
+                                                }
+                                                if r.small_button("💾 Save").clicked() {
+                                                    match fs::write(&edit_path, &ui.editing_file_content) {
+                                                        Ok(_) => {
+                                                            ui.editing_file_dirty = false;
+                                                            state.status_toast = Some((
+                                                                format!("Saved {fname}"),
+                                                                now,
+                                                                false,
+                                                            ));
+                                                            trigger_rescan = true;
+                                                        }
+                                                        Err(e) => {
+                                                            state.status_toast = Some((
+                                                                format!("Save failed: {e}"),
+                                                                now,
+                                                                true,
+                                                            ));
+                                                        }
+                                                    }
+                                                }
+                                            },
+                                        );
+                                    });
+                                    ed.add_space(4.0);
+                                    egui::ScrollArea::vertical()
+                                        .id_salt("inline_file_editor_scroll")
+                                        .max_height(190.0)
+                                        .show(ed, |sc| {
+                                            let resp = sc.add(
+                                                egui::TextEdit::multiline(&mut ui.editing_file_content)
+                                                    .code_editor()
+                                                    .desired_width(f32::INFINITY)
+                                                    .desired_rows(10),
+                                            );
+                                            if resp.changed() {
+                                                ui.editing_file_dirty = true;
+                                            }
+                                        });
+                                });
+                            panel.add_space(6.0);
+                        }
+
+                        // Inline RustyFiles Convert bar (when triggered on a file)
+                        if let Some(conv_path) = ui.convert_target_file.clone() {
+                            let cname = conv_path
+                                .file_name()
+                                .map(|n| n.to_string_lossy().to_string())
+                                .unwrap_or_default();
+                            egui::Frame::NONE
+                                .fill(c32(15, 23, 42, 235))
+                                .stroke(egui::Stroke::new(1.0_f32, c32(251, 191, 36, 180)))
+                                .corner_radius(egui::CornerRadius::same(7))
+                                .inner_margin(egui::Margin::same(8))
+                                .show(panel, |cb| {
+                                    cb.set_width((full_panel_w - 18.0).max(180.0));
+                                    cb.horizontal(|h| {
+                                        h.label(
+                                            egui::RichText::new(format!("🔄 Convert {cname} →"))
+                                                .strong()
+                                                .size(11.0)
+                                                .color(c32(251, 191, 36, 255)),
+                                        );
+                                        h.add(
+                                            egui::TextEdit::singleline(&mut ui.convert_format_input)
+                                                .desired_width(64.0)
+                                                .hint_text("png / pdf"),
+                                        );
+                                        if h.small_button("Run").clicked() {
+                                            let fmt = ui.convert_format_input.trim().to_string();
+                                            if !fmt.is_empty() {
+                                                platform.0.convert_with_rustyfiles(
+                                                    &[conv_path.clone()],
+                                                    &fmt,
+                                                    ui.async_msg_tx.clone(),
+                                                );
+                                                state.status_toast = Some((
+                                                    format!("Converting {cname} → .{fmt} via RustyFiles…"),
+                                                    now,
+                                                    false,
+                                                ));
+                                                ui.convert_target_file = None;
+                                            }
+                                        }
+                                        if h.small_button("✕").clicked() {
+                                            ui.convert_target_file = None;
+                                        }
+                                    });
+                                    cb.horizontal_wrapped(|p| {
+                                        for quick in ["png", "jpg", "webp", "pdf", "mp3", "mp4", "zip", "json", "csv"] {
+                                            if p.small_button(format!(".{quick}")).clicked() {
+                                                ui.convert_format_input = quick.to_string();
+                                            }
+                                        }
+                                    });
+                                });
+                            panel.add_space(5.0);
+                        }
+
+                        // Multi-select batch action bar (DirectLook Preview / 2-File Compare / Batch Convert)
+                        if !ui.selected_files.is_empty() {
+                            let sel_paths: Vec<PathBuf> = ui
+                                .selected_files
+                                .iter()
+                                .map(|n| active_node.full_path.join(n))
+                                .collect();
+                            egui::Frame::NONE
+                                .fill(c32(14, 116, 144, 60))
+                                .stroke(egui::Stroke::new(1.0_f32, c32(56, 189, 248, 160)))
+                                .corner_radius(egui::CornerRadius::same(7))
+                                .inner_margin(egui::Margin::symmetric(8, 5))
+                                .show(panel, |bar| {
+                                    bar.set_width((full_panel_w - 18.0).max(180.0));
+                                    bar.horizontal_wrapped(|h| {
+                                        h.label(
+                                            egui::RichText::new(format!(
+                                                "{} selected",
+                                                sel_paths.len()
+                                            ))
+                                            .strong()
+                                            .size(11.0),
+                                        );
+                                        if has_dl {
+                                            let dl_lbl = if sel_paths.len() == 2 {
+                                                "👁 Compare in DirectLook"
+                                            } else {
+                                                "👁 DirectLook (Space)"
+                                            };
+                                            if h.small_button(dl_lbl).clicked() {
+                                                if let Err(err) =
+                                                    platform.0.preview_in_directlook(&sel_paths)
+                                                {
+                                                    state.status_toast = Some((err, now, true));
+                                                }
+                                            }
+                                        }
+                                        if has_rf && h.small_button("🔄 Convert…").clicked() {
+                                            if let Some(first) = sel_paths.first() {
+                                                ui.convert_target_file = Some(first.clone());
+                                            }
+                                        }
+                                        if h.small_button("Clear").clicked() {
+                                            ui.selected_files.clear();
+                                        }
+                                    });
+                                });
+                            panel.add_space(5.0);
+                        }
+
+                        // Inline Delete Confirmation bar
+                        if let Some(del_path) = ui.confirm_delete_file.clone() {
+                            let dname = del_path
+                                .file_name()
+                                .map(|n| n.to_string_lossy().to_string())
+                                .unwrap_or_default();
+                            egui::Frame::NONE
+                                .fill(c32(69, 10, 10, 220))
+                                .stroke(egui::Stroke::new(1.0_f32, c32(248, 113, 113, 210)))
+                                .corner_radius(egui::CornerRadius::same(7))
+                                .inner_margin(egui::Margin::same(8))
+                                .show(panel, |cf| {
+                                    cf.set_width((full_panel_w - 18.0).max(180.0));
+                                    cf.horizontal_wrapped(|h| {
+                                        h.label(
+                                            egui::RichText::new(format!("Delete '{dname}'?"))
+                                                .strong()
+                                                .color(c32(254, 202, 202, 255)),
+                                        );
+                                        if h.small_button("🗑 Confirm Delete").clicked() {
+                                            match fs::remove_file(&del_path) {
+                                                Ok(_) => {
+                                                    if ui.editing_file_path.as_ref() == Some(&del_path) {
+                                                        ui.editing_file_path = None;
+                                                    }
+                                                    ui.selected_files.retain(|n| n != &dname);
+                                                    state.status_toast = Some((
+                                                        format!("Deleted {dname}"),
+                                                        now,
+                                                        false,
+                                                    ));
+                                                    trigger_rescan = true;
+                                                }
+                                                Err(e) => {
+                                                    state.status_toast = Some((
+                                                        format!("Delete failed: {e}"),
+                                                        now,
+                                                        true,
+                                                    ));
+                                                }
+                                            }
+                                            ui.confirm_delete_file = None;
+                                        }
+                                        if h.small_button("Cancel").clicked() {
+                                            ui.confirm_delete_file = None;
+                                        }
+                                    });
+                                });
+                            panel.add_space(5.0);
+                        }
+
+                        let mut counts = [0u64; 10];
+                        for f in &ui.direct_files {
+                            counts[f.category.index()] += 1;
+                        }
+                        panel.horizontal_wrapped(|chips| {
+                            if chips
+                                .selectable_label(
+                                    ui.selected_category.is_none(),
+                                    format!("All ({})", ui.direct_files.len()),
+                                )
+                                .clicked()
+                            {
+                                ui.selected_category = None;
+                            }
+                            for cat in ALL_CATEGORIES {
+                                let c = counts[cat.index()];
+                                if c == 0 {
+                                    continue;
+                                }
+                                let active = ui.selected_category == Some(cat);
+                                let text = egui::RichText::new(format!("● {} ({c})", cat.short()))
+                                    .size(11.0)
+                                    .color(if active {
+                                        c32(248, 250, 252, 255)
+                                    } else {
+                                        rgb32(cat.rgb())
+                                    });
+                                if chips.selectable_label(active, text).clicked() {
+                                    ui.selected_category = Some(cat);
+                                }
+                            }
+                        });
+
+                        panel.add_space(4.0);
+                        panel.horizontal(|ctl| {
+                            let filter_w = (full_panel_w - 168.0).max(110.0);
+                            ctl.add(
+                                egui::TextEdit::singleline(&mut ui.file_filter)
+                                    .desired_width(filter_w)
+                                    .hint_text("Filter direct files…"),
+                            );
+                            egui::ComboBox::from_id_salt("file_sort_combo")
+                                .selected_text(match ui.file_sort {
+                                    FileSort::Name => "Name (A–Z)",
+                                    FileSort::Size => "Largest",
+                                    FileSort::Modified => "Recent",
+                                })
+                                .width(100.0)
+                                .show_ui(ctl, |cb| {
+                                    cb.selectable_value(&mut ui.file_sort, FileSort::Name, "Name (A–Z)");
+                                    cb.selectable_value(&mut ui.file_sort, FileSort::Size, "Largest First");
+                                    cb.selectable_value(
+                                        &mut ui.file_sort,
+                                        FileSort::Modified,
+                                        "Recently Modified",
+                                    );
+                                });
+                            if ctl
+                                .small_button("+ File")
+                                .on_hover_text("Switch to Create tab (Left Face)")
+                                .clicked()
+                            {
+                                ui.drawer_tab = DrawerTab::Create;
+                            }
+                        });
+                        panel.add_space(4.0);
+
+                        let q = ui.file_filter.trim().to_ascii_lowercase();
+                        let mut filtered: Vec<DirectFileEntry> = ui
+                            .direct_files
+                            .iter()
+                            .filter(|f| {
+                                ui.selected_category
+                                    .map_or(true, |cat| f.category == cat)
+                            })
+                            .filter(|f| q.is_empty() || f.name.to_ascii_lowercase().contains(&q))
+                            .cloned()
+                            .collect();
+
+                        match ui.file_sort {
+                            FileSort::Name => filtered.sort_by(|a, b| nat_cmp(&a.name, &b.name)),
+                            FileSort::Size => filtered.sort_by(|a, b| {
+                                b.size.cmp(&a.size).then_with(|| nat_cmp(&a.name, &b.name))
+                            }),
+                            FileSort::Modified => {
+                                filtered.sort_by(|a, b| b.mtime_ms.cmp(&a.mtime_ms))
+                            }
+                        }
+
+                        egui::ScrollArea::vertical()
+                            .id_salt("left_files_list_scroll")
+                            .auto_shrink([false, false])
+                            .show(panel, |sc| {
+                                let row_inner_w = (sc.available_width() - 20.0).max(180.0);
+                                if filtered.is_empty() {
+                                    sc.add_space(14.0);
+                                    let msg = if ui.direct_files.is_empty()
+                                        && !active_node.children.is_empty()
+                                    {
+                                        format!(
+                                            "No direct files in {}.\n{} subfolders sit above along the green 90° pipe ({} total files).",
+                                            active_node.name,
+                                            active_node.children.len(),
+                                            format_number(active_node.total_file_count)
+                                        )
+                                    } else {
+                                        "No matching direct files in this folder.".to_string()
+                                    };
+                                    sc.label(egui::RichText::new(msg).color(c32(148, 163, 184, 255)));
+                                } else {
+                                    for f in filtered.into_iter().take(400) {
+                                        let is_sel = ui.selected_files.iter().any(|s| s == &f.name);
+                                        let is_hl = ui
+                                            .highlight_file
+                                            .as_deref()
+                                            .map_or(false, |h| h == f.name);
+                                        let full_file = active_node.full_path.join(&f.name);
+                                        egui::Frame::NONE
+                                            .fill(if is_sel || is_hl {
+                                                c32(56, 189, 248, 45)
+                                            } else {
+                                                c32(15, 23, 42, 172)
+                                            })
+                                            .corner_radius(egui::CornerRadius::same(7))
+                                            .inner_margin(egui::Margin::symmetric(8, 5))
+                                            .show(sc, |row_ui| {
+                                                row_ui.set_width(row_inner_w);
+                                                row_ui.horizontal(|r| {
+                                                    let mut checked = is_sel;
+                                                    if r.checkbox(&mut checked, "").changed() {
+                                                        if checked {
+                                                            ui.selected_files.push(f.name.clone());
+                                                        } else {
+                                                            ui.selected_files.retain(|s| s != &f.name);
+                                                        }
+                                                    }
+                                                    r.label(
+                                                        egui::RichText::new("●")
+                                                            .color(rgb32(f.category.rgb()))
+                                                            .size(9.5),
+                                                    );
+                                                    r.vertical(|v| {
+                                                        let disp_name = if f.is_symlink {
+                                                            format!("↪ {}", truncate_str(&f.name, 22))
+                                                        } else {
+                                                            truncate_str(&f.name, 24)
+                                                        };
+                                                        let name_col = if f.symlink_broken {
+                                                            c32(248, 113, 113, 255)
+                                                        } else if f.is_symlink {
+                                                            c32(103, 232, 249, 255)
+                                                        } else {
+                                                            c32(241, 245, 249, 255)
+                                                        };
+                                                        let tip = if let Some(ref tgt) = f.symlink_target {
+                                                            format!("{}\n{} → {}\nClick to open", f.name, f.symlink_kind, tgt)
+                                                        } else {
+                                                            format!("{}\nClick to open with default app", f.name)
+                                                        };
+                                                        if v.link(
+                                                            egui::RichText::new(disp_name)
+                                                                .size(12.0)
+                                                                .color(name_col),
+                                                        )
+                                                        .on_hover_text(tip)
+                                                        .clicked()
+                                                        {
+                                                            if let Err(err) =
+                                                                platform.0.open_file_default(&full_file)
+                                                            {
+                                                                state.status_toast =
+                                                                    Some((err, now, true));
+                                                            }
+                                                        }
+
+                                                        let sub_text = format!(
+                                                            "{} · {} · {}",
+                                                            f.category.short(),
+                                                            f.ext,
+                                                            format_bytes(f.size)
+                                                        );
+                                                        v.label(
+                                                            egui::RichText::new(sub_text)
+                                                                .monospace()
+                                                                .size(9.5)
+                                                                .color(c32(100, 116, 139, 255)),
+                                                        );
+                                                    });
+
+                                                    r.with_layout(
+                                                        egui::Layout::right_to_left(egui::Align::Center),
+                                                        |acts| {
+                                                            acts.spacing_mut().item_spacing =
+                                                                egui::vec2(3.0, 2.0);
+                                                            if acts
+                                                                .small_button("🗑")
+                                                                .on_hover_text("Delete file")
+                                                                .clicked()
+                                                            {
+                                                                ui.confirm_delete_file =
+                                                                    Some(full_file.clone());
+                                                            }
+                                                            if acts
+                                                                .small_button("↗")
+                                                                .on_hover_text(if has_rf {
+                                                                    "Reveal in RustyFiles"
+                                                                } else {
+                                                                    "Reveal in system file manager"
+                                                                })
+                                                                .clicked()
+                                                            {
+                                                                if has_rf {
+                                                                    if let Err(err) = platform
+                                                                        .0
+                                                                        .reveal_file_in_rustyfiles(
+                                                                            &full_file,
+                                                                        )
+                                                                    {
+                                                                        state.status_toast =
+                                                                            Some((err, now, true));
+                                                                    }
+                                                                } else {
+                                                                    platform
+                                                                        .0
+                                                                        .reveal_file_in_file_manager(
+                                                                            &full_file,
+                                                                        );
+                                                                }
+                                                            }
+                                                            let is_rf_archive = has_rf
+                                                                && matches!(
+                                                                    f.ext.as_str(),
+                                                                    ".zip"
+                                                                        | ".7z"
+                                                                        | ".rar"
+                                                                        | ".tar"
+                                                                        | ".iso"
+                                                                );
+                                                            if is_rf_archive
+                                                                && acts
+                                                                    .small_button("📦")
+                                                                    .on_hover_text(
+                                                                        "Browse archive as folder in RustyFiles",
+                                                                    )
+                                                                    .clicked()
+                                                            {
+                                                                if let Err(err) = platform
+                                                                    .0
+                                                                    .open_in_rustyfiles(&full_file)
+                                                                {
+                                                                    state.status_toast =
+                                                                        Some((err, now, true));
+                                                                }
+                                                            }
+                                                            if has_rf
+                                                                && acts
+                                                                    .small_button("🔄")
+                                                                    .on_hover_text("Convert via RustyFiles CLI")
+                                                                    .clicked()
+                                                            {
+                                                                ui.convert_target_file =
+                                                                    Some(full_file.clone());
+                                                            }
+                                                            if has_dl
+                                                                && acts
+                                                                    .small_button("👁")
+                                                                    .on_hover_text("Quick preview in DirectLook")
+                                                                    .clicked()
+                                                            {
+                                                                if let Err(err) = platform
+                                                                    .0
+                                                                    .preview_in_directlook(&[
+                                                                        full_file.clone(),
+                                                                    ])
+                                                                {
+                                                                    state.status_toast =
+                                                                        Some((err, now, true));
+                                                                }
+                                                            }
+                                                            if acts
+                                                                .small_button("✏")
+                                                                .on_hover_text("Edit inline (text/code) or external editor")
+                                                                .clicked()
+                                                            {
+                                                                if f.size <= 512 * 1024 {
+                                                                    if let Ok(text) =
+                                                                        fs::read_to_string(&full_file)
+                                                                    {
+                                                                        ui.editing_file_path =
+                                                                            Some(full_file.clone());
+                                                                        ui.editing_file_content = text;
+                                                                        ui.editing_file_dirty = false;
+                                                                    } else if let Err(err) = platform
+                                                                        .0
+                                                                        .open_file_in_editor(&full_file)
+                                                                    {
+                                                                        state.status_toast =
+                                                                            Some((err, now, true));
+                                                                    }
+                                                                } else if let Err(err) = platform
+                                                                    .0
+                                                                    .open_file_in_editor(&full_file)
+                                                                {
+                                                                    state.status_toast =
+                                                                        Some((err, now, true));
+                                                                }
+                                                            }
+                                                        },
+                                                    );
+                                                });
+
+                                                // Compact rename/duplicate micro-row when selected
+                                                if is_sel {
+                                                    row_ui.add_space(3.0);
+                                                    row_ui.horizontal(|sub| {
+                                                        if ui.renaming_file.as_deref()
+                                                            == Some(f.name.as_str())
+                                                        {
+                                                            sub.add(
+                                                                egui::TextEdit::singleline(
+                                                                    &mut ui.rename_input,
+                                                                )
+                                                                .desired_width(180.0),
+                                                            );
+                                                            if sub.small_button("Apply").clicked() {
+                                                                let nn = ui.rename_input.trim().to_string();
+                                                                if !nn.is_empty() && nn != f.name {
+                                                                    let dst = active_node.full_path.join(&nn);
+                                                                    match fs::rename(&full_file, &dst) {
+                                                                        Ok(_) => {
+                                                                            state.status_toast = Some((
+                                                                                format!("Renamed {} → {nn}", f.name),
+                                                                                now,
+                                                                                false,
+                                                                            ));
+                                                                            ui.renaming_file = None;
+                                                                            ui.selected_files.retain(|s| s != &f.name);
+                                                                            trigger_rescan = true;
+                                                                        }
+                                                                        Err(e) => {
+                                                                            state.status_toast = Some((
+                                                                                format!("Rename failed: {e}"),
+                                                                                now,
+                                                                                true,
+                                                                            ));
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                            if sub.small_button("✕").clicked() {
+                                                                ui.renaming_file = None;
+                                                            }
+                                                        } else {
+                                                            if sub.small_button("Rename").clicked() {
+                                                                ui.renaming_file = Some(f.name.clone());
+                                                                ui.rename_input = f.name.clone();
+                                                            }
+                                                            if sub.small_button("Duplicate").clicked() {
+                                                                let stem = full_file
+                                                                    .file_stem()
+                                                                    .map(|s| s.to_string_lossy().to_string())
+                                                                    .unwrap_or_else(|| f.name.clone());
+                                                                let ext = full_file
+                                                                    .extension()
+                                                                    .map(|e| format!(".{}", e.to_string_lossy()))
+                                                                    .unwrap_or_default();
+                                                                let copy_name = format!("{stem}_copy{ext}");
+                                                                let dst = active_node.full_path.join(&copy_name);
+                                                                match fs::copy(&full_file, &dst) {
+                                                                    Ok(_) => {
+                                                                        state.status_toast = Some((
+                                                                            format!("Duplicated → {copy_name}"),
+                                                                            now,
+                                                                            false,
+                                                                        ));
+                                                                        trigger_rescan = true;
+                                                                    }
+                                                                    Err(e) => {
+                                                                        state.status_toast = Some((
+                                                                            format!("Duplicate failed: {e}"),
+                                                                            now,
+                                                                            true,
+                                                                        ));
+                                                                    }
+                                                                }
+                                                            }
+                                                            if sub.small_button("Open App").clicked() {
+                                                                if let Err(err) =
+                                                                    platform.0.open_file_default(&full_file)
+                                                                {
+                                                                    state.status_toast =
+                                                                        Some((err, now, true));
+                                                                }
+                                                            }
+                                                        }
+                                                    });
+                                                }
+                                            });
+                                        sc.add_space(3.0);
+                                    }
+                                }
+                            });
+                    }
+                    DrawerTab::Create => {
+                        egui::ScrollArea::vertical()
+                            .id_salt("left_create_scroll")
+                            .auto_shrink([false, false])
+                            .show(panel, |sc| {
+                                let card_inner_w = (sc.available_width() - 24.0).max(180.0);
+                                let input_w = (card_inner_w - 118.0).max(120.0);
+                                sc.label(
+                                    egui::RichText::new("LEFT FACE (-X) · CREATE & PASTE FOLDERS / FILES")
+                                        .monospace()
+                                        .size(10.5)
+                                        .strong()
+                                        .color(c32(52, 211, 153, 255)),
+                                );
+                                sc.add_space(6.0);
+
+                                let parent_dir = active_node.full_path.parent().map(|p| p.to_path_buf());
+
+                                // 0. 📋 PASTE COPIED / CUT FOLDER CARD
+                                if let Some(clip) = ui.folder_clipboard.clone() {
+                                    let is_cut = clip.op == FolderClipboardOp::Cut;
+                                    let badge = if is_cut { "CUT / MOVE" } else { "COPY" };
+                                    egui::Frame::NONE
+                                        .fill(c32(14, 34, 48, 225))
+                                        .stroke(egui::Stroke::new(
+                                            1.3_f32,
+                                            if is_cut {
+                                                c32(251, 191, 36, 200)
+                                            } else {
+                                                c32(52, 211, 153, 200)
+                                            },
+                                        ))
+                                        .corner_radius(egui::CornerRadius::same(8))
+                                        .inner_margin(egui::Margin::same(10))
+                                        .show(sc, |card| {
+                                            card.set_width(card_inner_w);
+                                            card.horizontal(|h| {
+                                                h.label(
+                                                    egui::RichText::new(format!(
+                                                        "📋 Paste {} [{badge}]",
+                                                        if clip.is_archive { "Archive" } else { "Folder" }
+                                                    ))
+                                                    .strong()
+                                                    .size(12.5)
+                                                    .color(if is_cut {
+                                                        c32(251, 191, 36, 255)
+                                                    } else {
+                                                        c32(52, 211, 153, 255)
+                                                    }),
+                                                );
+                                                h.with_layout(
+                                                    egui::Layout::right_to_left(egui::Align::Center),
+                                                    |r| {
+                                                        if r.small_button("Clear").clicked() {
+                                                            ui.folder_clipboard = None;
+                                                        }
+                                                    },
+                                                );
+                                            });
+                                            card.label(
+                                                egui::RichText::new(format!(
+                                                    "Source: {} ({})",
+                                                    clip.name,
+                                                    truncate_str(&clip.path.to_string_lossy(), 36)
+                                                ))
+                                                .monospace()
+                                                .size(10.0)
+                                                .color(c32(203, 213, 225, 255)),
+                                            );
+                                            card.add_space(4.0);
+                                            card.horizontal(|h| {
+                                                if parent_dir.is_some() {
+                                                    h.selectable_value(
+                                                        &mut ui.paste_folder_in_parent,
+                                                        true,
+                                                        "Paste as Sibling",
+                                                    );
+                                                }
+                                                if !active_node.is_archive {
+                                                    h.selectable_value(
+                                                        &mut ui.paste_folder_in_parent,
+                                                        false,
+                                                        format!("Inside '{}'", truncate_str(&active_node.name, 14)),
+                                                    );
+                                                }
+                                            });
+                                            card.add_space(5.0);
+                                            let paste_label = if is_cut {
+                                                "✂ Paste & Move Here"
+                                            } else {
+                                                "📋 Paste Folder Here"
+                                            };
+                                            if card.button(paste_label).clicked() {
+                                                let target_parent = if ui.paste_folder_in_parent || active_node.is_archive {
+                                                    parent_dir
+                                                        .clone()
+                                                        .unwrap_or_else(|| active_node.full_path.clone())
+                                                } else {
+                                                    active_node.full_path.clone()
+                                                };
+                                                let mut dst = target_parent.join(&clip.name);
+                                                if !is_cut && dst.exists() {
+                                                    let stem = Path::new(&clip.name)
+                                                        .file_stem()
+                                                        .map(|s| s.to_string_lossy().to_string())
+                                                        .unwrap_or_else(|| clip.name.clone());
+                                                    let ext = if clip.is_archive {
+                                                        Path::new(&clip.name)
+                                                            .extension()
+                                                            .map(|e| format!(".{}", e.to_string_lossy()))
+                                                            .unwrap_or_default()
+                                                    } else {
+                                                        String::new()
+                                                    };
+                                                    let mut n = 1u32;
+                                                    loop {
+                                                        let cand = target_parent.join(if n == 1 {
+                                                            format!("{stem}_copy{ext}")
+                                                        } else {
+                                                            format!("{stem}_copy{n}{ext}")
+                                                        });
+                                                        if !cand.exists() {
+                                                            dst = cand;
+                                                            break;
+                                                        }
+                                                        n += 1;
+                                                    }
+                                                }
+                                                let res = if is_cut {
+                                                    fs::rename(&clip.path, &dst).or_else(|_| {
+                                                        copy_dir_recursive(&clip.path, &dst)?;
+                                                        if clip.path.is_file() {
+                                                            fs::remove_file(&clip.path)
+                                                                .map_err(|e| format!("Cleanup failed: {e}"))
+                                                        } else {
+                                                            fs::remove_dir_all(&clip.path)
+                                                                .map_err(|e| format!("Cleanup failed: {e}"))
+                                                        }
+                                                    })
+                                                    .map(|_| format!("Moved '{}' → {}", clip.name, dst.display()))
+                                                } else {
+                                                    copy_dir_recursive(&clip.path, &dst).map(|cnt| {
+                                                        format!(
+                                                            "Pasted '{}' ({} files) → {}",
+                                                            clip.name,
+                                                            cnt,
+                                                            dst.display()
+                                                        )
+                                                    })
+                                                };
+                                                match res {
+                                                    Ok(msg) => {
+                                                        if is_cut {
+                                                            ui.folder_clipboard = None;
+                                                        }
+                                                        state.status_toast = Some((msg, now, false));
+                                                        trigger_rescan = true;
+                                                    }
+                                                    Err(err) => {
+                                                        state.status_toast = Some((err, now, true));
+                                                    }
+                                                }
+                                            }
+                                        });
+                                    sc.add_space(8.0);
+                                }
+
+                                // 1. Create New Sibling Folder
+                                egui::Frame::NONE
+                                    .fill(c32(15, 23, 42, 195))
+                                    .stroke(egui::Stroke::new(1.0_f32, c32(56, 189, 248, 120)))
+                                    .corner_radius(egui::CornerRadius::same(8))
+                                    .inner_margin(egui::Margin::same(10))
+                                    .show(sc, |card| {
+                                        card.set_width(card_inner_w);
+                                        card.label(
+                                            egui::RichText::new("📁 New Sibling Folder (A–Z Pipe)")
+                                                .strong()
+                                                .size(12.5)
+                                                .color(c32(56, 189, 248, 255)),
+                                        );
+                                        if let Some(ref pdir) = parent_dir {
+                                            card.label(
+                                                egui::RichText::new(format!(
+                                                    "Creates alongside '{}' inside {}",
+                                                    active_node.name,
+                                                    truncate_str(&pdir.to_string_lossy(), 36)
+                                                ))
+                                                .monospace()
+                                                .size(10.0)
+                                                .color(c32(148, 163, 184, 255)),
+                                            );
+                                            card.add_space(4.0);
+                                            card.horizontal(|h| {
+                                                let r = h.add(
+                                                    egui::TextEdit::singleline(
+                                                        &mut ui.new_sibling_folder_name,
+                                                    )
+                                                    .desired_width(input_w)
+                                                    .hint_text("sibling-folder-name"),
+                                                );
+                                                let enter = r.lost_focus()
+                                                    && h.input(|i| i.key_pressed(egui::Key::Enter));
+                                                if h.button("+ Create Sibling").clicked() || enter {
+                                                    let nm = ui.new_sibling_folder_name.trim().to_string();
+                                                    if !nm.is_empty() {
+                                                        let dst = pdir.join(&nm);
+                                                        match fs::create_dir_all(&dst) {
+                                                            Ok(_) => {
+                                                                ui.new_sibling_folder_name.clear();
+                                                                state.status_toast = Some((
+                                                                    format!("Created sibling folder '{nm}'"),
+                                                                    now,
+                                                                    false,
+                                                                ));
+                                                                trigger_rescan = true;
+                                                            }
+                                                            Err(e) => {
+                                                                state.status_toast = Some((
+                                                                    format!("Create sibling failed: {e}"),
+                                                                    now,
+                                                                    true,
+                                                                ));
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            });
+                                        } else {
+                                            card.label(
+                                                egui::RichText::new(
+                                                    "Current voxel is at a filesystem drive root (no parent directory).",
+                                                )
+                                                .size(11.0)
+                                                .color(c32(148, 163, 184, 255)),
+                                            );
+                                        }
+                                    });
+
+                                sc.add_space(8.0);
+
+                                // 2. Create New Child Folder
+                                egui::Frame::NONE
+                                    .fill(c32(15, 23, 42, 195))
+                                    .stroke(egui::Stroke::new(1.0_f32, c32(52, 211, 153, 120)))
+                                    .corner_radius(egui::CornerRadius::same(8))
+                                    .inner_margin(egui::Margin::same(10))
+                                    .show(sc, |card| {
+                                        card.set_width(card_inner_w);
+                                        card.label(
+                                            egui::RichText::new("📂 New Child Folder (Top Pipe ↑)")
+                                                .strong()
+                                                .size(12.5)
+                                                .color(c32(52, 211, 153, 255)),
+                                        );
+                                        card.label(
+                                            egui::RichText::new(format!(
+                                                "Grows above '{}' along the green 90° pipe",
+                                                active_node.name
+                                            ))
+                                            .monospace()
+                                            .size(10.0)
+                                            .color(c32(148, 163, 184, 255)),
+                                        );
+                                        card.add_space(4.0);
+                                        card.horizontal(|h| {
+                                            let r = h.add(
+                                                egui::TextEdit::singleline(
+                                                    &mut ui.new_child_folder_name,
+                                                )
+                                                .desired_width(input_w)
+                                                .hint_text("new-subfolder"),
+                                            );
+                                            let enter = r.lost_focus()
+                                                && h.input(|i| i.key_pressed(egui::Key::Enter));
+                                            if h.button("+ Create Child").clicked() || enter {
+                                                let nm = ui.new_child_folder_name.trim().to_string();
+                                                if !nm.is_empty() {
+                                                    let dst = active_node.full_path.join(&nm);
+                                                    match fs::create_dir_all(&dst) {
+                                                        Ok(_) => {
+                                                            ui.new_child_folder_name.clear();
+                                                            state.status_toast = Some((
+                                                                format!("Created child folder '{nm}'"),
+                                                                now,
+                                                                false,
+                                                            ));
+                                                            trigger_rescan = true;
+                                                        }
+                                                        Err(e) => {
+                                                            state.status_toast = Some((
+                                                                format!("Create folder failed: {e}"),
+                                                                now,
+                                                                true,
+                                                            ));
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        });
+                                    });
+
+                                sc.add_space(8.0);
+
+                                // 3. Create New File + Templates
+                                const FILE_TEMPLATES: [(&str, &str, &str); 9] = [
+                                    ("Blank", ".txt", ""),
+                                    ("Markdown", ".md", "# Notes\n\n"),
+                                    ("JSON", ".json", "{\n  \"name\": \"\"\n}\n"),
+                                    ("TOML", ".toml", "[config]\nenabled = true\n"),
+                                    ("Rust", ".rs", "fn main() {\n    println!(\"Hello from VEXPL!\");\n}\n"),
+                                    ("Python", ".py", "def main():\n    print(\"Hello from VEXPL!\")\n\nif __name__ == \"__main__\":\n    main()\n"),
+                                    ("PowerShell", ".ps1", "# PowerShell script\nWrite-Host \"Hello from VEXPL\"\n"),
+                                    ("Bash", ".sh", "#!/usr/bin/env bash\nset -euo pipefail\necho \"Hello from VEXPL\"\n"),
+                                    ("HTML", ".html", "<!doctype html>\n<html>\n<head><meta charset=\"utf-8\"><title>VEXPL</title></head>\n<body></body>\n</html>\n"),
+                                ];
+
+                                egui::Frame::NONE
+                                    .fill(c32(15, 23, 42, 195))
+                                    .stroke(egui::Stroke::new(1.0_f32, c32(251, 191, 36, 120)))
+                                    .corner_radius(egui::CornerRadius::same(8))
+                                    .inner_margin(egui::Margin::same(10))
+                                    .show(sc, |card| {
+                                        card.set_width(card_inner_w);
+                                        card.label(
+                                            egui::RichText::new("📄 New File & Starter Templates")
+                                                .strong()
+                                                .size(12.5)
+                                                .color(c32(251, 191, 36, 255)),
+                                        );
+                                        card.add_space(4.0);
+                                        card.horizontal(|h| {
+                                            h.selectable_value(
+                                                &mut ui.new_file_in_parent,
+                                                false,
+                                                format!("Inside '{}'", truncate_str(&active_node.name, 14)),
+                                            );
+                                            if let Some(ref pdir) = parent_dir {
+                                                let pname = pdir
+                                                    .file_name()
+                                                    .map(|n| n.to_string_lossy().to_string())
+                                                    .unwrap_or_else(|| "Parent".to_string());
+                                                h.selectable_value(
+                                                    &mut ui.new_file_in_parent,
+                                                    true,
+                                                    format!("Sibling in '{}'", truncate_str(&pname, 14)),
+                                                );
+                                            }
+                                        });
+                                        card.add_space(4.0);
+                                        card.horizontal_wrapped(|tpl| {
+                                            for (idx, (lbl, ext, _)) in FILE_TEMPLATES.iter().enumerate() {
+                                                if tpl
+                                                    .selectable_label(
+                                                        ui.new_file_template_idx == idx,
+                                                        format!("{lbl} ({ext})"),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    ui.new_file_template_idx = idx;
+                                                }
+                                            }
+                                        });
+                                        card.add_space(6.0);
+                                        let (_, default_ext, default_body) =
+                                            FILE_TEMPLATES[ui.new_file_template_idx.min(FILE_TEMPLATES.len() - 1)];
+                                        card.horizontal(|h| {
+                                            let r = h.add(
+                                                egui::TextEdit::singleline(&mut ui.new_file_name)
+                                                    .desired_width(input_w)
+                                                    .hint_text(format!("filename{default_ext}")),
+                                            );
+                                            let enter = r.lost_focus()
+                                                && h.input(|i| i.key_pressed(egui::Key::Enter));
+                                            if h.button("+ Create File").clicked() || enter {
+                                                let raw = ui.new_file_name.trim().to_string();
+                                                if !raw.is_empty() {
+                                                    let final_name = if raw.contains('.') {
+                                                        raw
+                                                    } else {
+                                                        format!("{raw}{default_ext}")
+                                                    };
+                                                    let base_dir = if ui.new_file_in_parent {
+                                                        parent_dir
+                                                            .clone()
+                                                            .unwrap_or_else(|| active_node.full_path.clone())
+                                                    } else {
+                                                        active_node.full_path.clone()
+                                                    };
+                                                    let dst = base_dir.join(&final_name);
+                                                    match fs::write(&dst, default_body) {
+                                                        Ok(_) => {
+                                                            ui.new_file_name.clear();
+                                                            state.status_toast = Some((
+                                                                format!("Created file '{final_name}'"),
+                                                                now,
+                                                                false,
+                                                            ));
+                                                            if ui.new_file_open_after {
+                                                                ui.editing_file_path = Some(dst);
+                                                                ui.editing_file_content =
+                                                                    default_body.to_string();
+                                                                ui.editing_file_dirty = false;
+                                                                ui.drawer_tab = DrawerTab::Files;
+                                                            }
+                                                            trigger_rescan = true;
+                                                        }
+                                                        Err(e) => {
+                                                            state.status_toast = Some((
+                                                                format!("Create file failed: {e}"),
+                                                                now,
+                                                                true,
+                                                            ));
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        });
+                                        card.checkbox(
+                                            &mut ui.new_file_open_after,
+                                            "Open in inline editor immediately after creating",
+                                        );
+                                    });
+                            });
+                    }
+                    DrawerTab::Specs => {
+                        // Refresh cached folder rename buffer & OS attributes whenever active folder changes
+                        if ui.rename_folder_for_path != active_node.full_path {
+                            ui.rename_folder_for_path = active_node.full_path.clone();
+                            ui.rename_folder_input = active_node.name.clone();
+                        }
+                        if ui.folder_props_cache_path != active_node.full_path {
+                            ui.folder_props_cache_path = active_node.full_path.clone();
+                            ui.folder_props = platform.0.get_folder_properties(&active_node.full_path);
+                        }
+
+                        egui::ScrollArea::vertical()
+                            .id_salt("left_tree_anchor_scroll")
+                            .auto_shrink([false, false])
+                            .show(panel, |sc| {
+                                let card_inner_w = (sc.available_width() - 24.0).max(180.0);
+                                let rename_w = (card_inner_w - 96.0).max(120.0);
+
+                                // 6-Face Quick Snap Strip (always pinned at top of Folder & Tree tab)
+                                sc.label(
+                                    egui::RichText::new("SNAP ACTIVE VOXEL TO FACE (REORDERS PANELS BELOW)")
+                                        .monospace()
+                                        .size(9.5)
+                                        .strong()
+                                        .color(c32(56, 189, 248, 255)),
+                                );
+                                sc.horizontal_wrapped(|w| {
+                                    for (fk, lbl) in [
+                                        (FaceKind::Front, "Front"),
+                                        (FaceKind::Back, "Back"),
+                                        (FaceKind::Left, "Left (Create)"),
+                                        (FaceKind::Right, "Right (Edit)"),
+                                        (FaceKind::Top, "Top (Tree)"),
+                                        (FaceKind::Bottom, "Bottom (Anchor)"),
+                                    ] {
+                                        if w.selectable_label(state.active_face == fk, lbl).clicked() {
+                                            state.snap_to_face(fk, 0.28);
+                                        }
+                                    }
+                                });
+                                sc.add_space(8.0);
+
+                                // Dynamically reorder Back, Top, and Bottom panels based on the active face being viewed!
+                                let face_order: [FaceKind; 3] = match state.active_face {
+                                    FaceKind::Top => [FaceKind::Top, FaceKind::Back, FaceKind::Bottom],
+                                    FaceKind::Bottom => [FaceKind::Bottom, FaceKind::Back, FaceKind::Top],
+                                    _ => [FaceKind::Back, FaceKind::Top, FaceKind::Bottom],
+                                };
+
+                                for section in face_order {
+                                    let is_viewing = state.active_face == section;
+                                    match section {
+                                        FaceKind::Back => {
+                                            // BACK FACE (-Z): FOLDER / COMPRESSED FOLDER OPERATIONS, PROPERTIES & SPECS
+                                            let is_root_node = active_node.parent.is_none();
+                                            let kind_word = if active_node.is_archive {
+                                                "Compressed Folder"
+                                            } else {
+                                                "Folder"
+                                            };
+                                            egui::Frame::NONE
+                                                .fill(c32(15, 23, 42, if is_viewing { 232 } else { 200 }))
+                                                .stroke(egui::Stroke::new(
+                                                    if is_viewing { 1.6_f32 } else { 1.0_f32 },
+                                                    c32(251, 191, 36, if is_viewing { 225 } else { 125 }),
+                                                ))
+                                                .corner_radius(egui::CornerRadius::same(8))
+                                                .inner_margin(egui::Margin::same(10))
+                                                .show(sc, |card| {
+                                                    card.set_width(card_inner_w);
+                                                    let hdr = if is_viewing {
+                                                        format!(
+                                                            "● VIEWING · BACK FACE (-Z) · {} OPS",
+                                                            kind_word.to_ascii_uppercase()
+                                                        )
+                                                    } else {
+                                                        format!(
+                                                            "BACK FACE (-Z) · {} OPERATIONS",
+                                                            kind_word.to_ascii_uppercase()
+                                                        )
+                                                    };
+                                                    card.label(
+                                                        egui::RichText::new(hdr)
+                                                            .monospace()
+                                                            .size(10.0)
+                                                            .strong()
+                                                            .color(c32(251, 191, 36, 255)),
+                                                    );
+                                                    card.add_space(5.0);
+
+                                                    // Rename Folder / Archive
+                                                    card.horizontal(|h| {
+                                                        h.add_enabled(
+                                                            !is_root_node,
+                                                            egui::TextEdit::singleline(&mut ui.rename_folder_input)
+                                                                .desired_width(rename_w)
+                                                                .hint_text("Folder name…"),
+                                                        );
+                                                        if h.add_enabled(
+                                                            !is_root_node,
+                                                            egui::Button::new("✏ Rename"),
+                                                        )
+                                                        .on_hover_text(if is_root_node {
+                                                            "Cannot rename the workspace root while open"
+                                                        } else {
+                                                            "Rename this folder or archive on disk"
+                                                        })
+                                                        .clicked()
+                                                        {
+                                                            let nn = ui.rename_folder_input.trim().to_string();
+                                                            if !nn.is_empty() && nn != active_node.name {
+                                                                if let Some(pdir) = active_node.full_path.parent() {
+                                                                    let dst = pdir.join(&nn);
+                                                                    match fs::rename(&active_node.full_path, &dst) {
+                                                                        Ok(_) => {
+                                                                            state.status_toast = Some((
+                                                                                format!("Renamed '{}' → '{nn}'", active_node.name),
+                                                                                now,
+                                                                                false,
+                                                                            ));
+                                                                            if let Some(pid) = active_node.parent {
+                                                                                pending_jump_instant = Some(pid);
+                                                                            }
+                                                                            trigger_rescan = true;
+                                                                        }
+                                                                        Err(e) => {
+                                                                            state.status_toast = Some((
+                                                                                format!("Rename failed: {e}"),
+                                                                                now,
+                                                                                true,
+                                                                            ));
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    });
+
+                                                    card.add_space(6.0);
+                                                    card.horizontal_wrapped(|btns| {
+                                                        if btns
+                                                            .add_enabled(!is_root_node, egui::Button::new("📋 Copy"))
+                                                            .on_hover_text("Copy folder — switch to Left Face / Create tab to Paste")
+                                                            .clicked()
+                                                        {
+                                                            ui.folder_clipboard = Some(FolderClipboard {
+                                                                path: active_node.full_path.clone(),
+                                                                name: active_node.name.clone(),
+                                                                op: FolderClipboardOp::Copy,
+                                                                is_archive: active_node.is_archive,
+                                                            });
+                                                            state.status_toast = Some((
+                                                                format!(
+                                                                    "Copied '{}' — open Left Face / Create to Paste",
+                                                                    active_node.name
+                                                                ),
+                                                                now,
+                                                                false,
+                                                            ));
+                                                        }
+                                                        if btns
+                                                            .add_enabled(!is_root_node, egui::Button::new("✂ Cut"))
+                                                            .on_hover_text("Cut folder — switch to Left Face / Create tab to Move")
+                                                            .clicked()
+                                                        {
+                                                            ui.folder_clipboard = Some(FolderClipboard {
+                                                                path: active_node.full_path.clone(),
+                                                                name: active_node.name.clone(),
+                                                                op: FolderClipboardOp::Cut,
+                                                                is_archive: active_node.is_archive,
+                                                            });
+                                                            state.status_toast = Some((
+                                                                format!(
+                                                                    "Cut '{}' — open Left Face / Create to Paste/Move",
+                                                                    active_node.name
+                                                                ),
+                                                                now,
+                                                                false,
+                                                            ));
+                                                        }
+                                                        if active_node.is_archive {
+                                                            if ui.rustyfiles_exe.is_some()
+                                                                && btns.button("⚡ Open in RustyFiles").clicked()
+                                                            {
+                                                                let _ = platform.0.open_in_rustyfiles(&active_node.full_path);
+                                                            }
+                                                            if let Some(pdir) = active_node.full_path.parent() {
+                                                                let stem = active_node
+                                                                    .full_path
+                                                                    .file_stem()
+                                                                    .map(|s| s.to_string_lossy().to_string())
+                                                                    .unwrap_or_else(|| "extracted".to_string());
+                                                                if btns.button("📂 Extract Here").clicked() {
+                                                                    platform.0.extract_archive(
+                                                                        &active_node.full_path,
+                                                                        &pdir.join(&stem),
+                                                                        ui.async_msg_tx.clone(),
+                                                                    );
+                                                                    state.status_toast = Some((
+                                                                        format!("Extracting '{}' → {stem}/…", active_node.name),
+                                                                        now,
+                                                                        false,
+                                                                    ));
+                                                                }
+                                                            }
+                                                        } else if !is_root_node {
+                                                            if btns
+                                                                .button("📦 Compress .zip")
+                                                                .on_hover_text("Create a compressed .zip folder right beside this folder")
+                                                                .clicked()
+                                                            {
+                                                                if let Some(pdir) = active_node.full_path.parent() {
+                                                                    let zip_dst = pdir.join(format!("{}.zip", active_node.name));
+                                                                    platform.0.compress_folder_to_zip(
+                                                                        &active_node.full_path,
+                                                                        &zip_dst,
+                                                                        ui.async_msg_tx.clone(),
+                                                                    );
+                                                                    state.status_toast = Some((
+                                                                        format!("Compressing '{}' → {}.zip…", active_node.name, active_node.name),
+                                                                        now,
+                                                                        false,
+                                                                    ));
+                                                                }
+                                                            }
+                                                        }
+                                                        let del_btn = egui::Button::new(
+                                                            egui::RichText::new("🗑 Delete…")
+                                                                .color(c32(254, 202, 202, 255)),
+                                                        )
+                                                        .fill(c32(127, 29, 29, 145))
+                                                        .stroke(egui::Stroke::new(1.0_f32, c32(248, 113, 113, 180)));
+                                                        if btns
+                                                            .add_enabled(!is_root_node, del_btn)
+                                                            .on_hover_text("Delete folder/archive (requires confirmation)")
+                                                            .clicked()
+                                                        {
+                                                            ui.confirm_delete_folder =
+                                                                Some(active_node.full_path.clone());
+                                                        }
+                                                    });
+
+                                                    // ⚠ Red Permanent Delete Warning Confirmation
+                                                    if ui.confirm_delete_folder.as_ref()
+                                                        == Some(&active_node.full_path)
+                                                    {
+                                                        card.add_space(6.0);
+                                                        egui::Frame::NONE
+                                                            .fill(c32(69, 10, 10, 235))
+                                                            .stroke(egui::Stroke::new(1.4_f32, c32(248, 113, 113, 230)))
+                                                            .corner_radius(egui::CornerRadius::same(7))
+                                                            .inner_margin(egui::Margin::same(8))
+                                                            .show(card, |warn| {
+                                                                warn.set_width((card_inner_w - 18.0).max(160.0));
+                                                                warn.label(
+                                                                    egui::RichText::new(format!(
+                                                                        "⚠ PERMANENT DELETE WARNING: '{}'",
+                                                                        active_node.name
+                                                                    ))
+                                                                    .strong()
+                                                                    .size(11.5)
+                                                                    .color(c32(254, 202, 202, 255)),
+                                                                );
+                                                                warn.label(
+                                                                    egui::RichText::new(format!(
+                                                                        "{} files · {} subfolders · {}\nThis permanently removes it from disk (not Recycle Bin).",
+                                                                        format_number(active_node.total_file_count),
+                                                                        active_node.total_dir_count,
+                                                                        format_bytes(active_node.total_bytes)
+                                                                    ))
+                                                                    .monospace()
+                                                                    .size(10.0)
+                                                                    .color(c32(252, 165, 165, 255)),
+                                                                );
+                                                                warn.add_space(4.0);
+                                                                warn.horizontal(|h| {
+                                                                    let confirm_btn = egui::Button::new(
+                                                                        egui::RichText::new("🗑 Confirm Permanent Delete")
+                                                                            .strong()
+                                                                            .color(c32(255, 255, 255, 255)),
+                                                                    )
+                                                                    .fill(c32(185, 28, 28, 240));
+                                                                    if h.add(confirm_btn).clicked() {
+                                                                        let res = if active_node.is_archive {
+                                                                            fs::remove_file(&active_node.full_path)
+                                                                        } else {
+                                                                            fs::remove_dir_all(&active_node.full_path)
+                                                                        };
+                                                                        match res {
+                                                                            Ok(_) => {
+                                                                                state.status_toast = Some((
+                                                                                    format!("Deleted '{}'", active_node.name),
+                                                                                    now,
+                                                                                    false,
+                                                                                ));
+                                                                                if let Some(pid) = active_node.parent {
+                                                                                    pending_jump_instant = Some(pid);
+                                                                                }
+                                                                                trigger_rescan = true;
+                                                                            }
+                                                                            Err(e) => {
+                                                                                state.status_toast = Some((
+                                                                                    format!("Delete failed: {e}"),
+                                                                                    now,
+                                                                                    true,
+                                                                                ));
+                                                                            }
+                                                                        }
+                                                                        ui.confirm_delete_folder = None;
+                                                                    }
+                                                                    if h.button("Cancel").clicked() {
+                                                                        ui.confirm_delete_folder = None;
+                                                                    }
+                                                                });
+                                                            });
+                                                    }
+
+                                                    card.add_space(6.0);
+                                                    card.separator();
+                                                    card.add_space(4.0);
+                                                    card.label(
+                                                        egui::RichText::new("⚙ PROPERTIES & ATTRIBUTES")
+                                                            .monospace()
+                                                            .size(10.0)
+                                                            .strong()
+                                                            .color(c32(56, 189, 248, 255)),
+                                                    );
+                                                    card.horizontal_wrapped(|props| {
+                                                        props.checkbox(&mut ui.folder_props.read_only, "Read-Only");
+                                                        if platform.0.os_name() == "Windows" {
+                                                            props.checkbox(&mut ui.folder_props.hidden, "Hidden");
+                                                            props.checkbox(&mut ui.folder_props.system, "System");
+                                                            props.checkbox(&mut ui.folder_props.archive_attr, "Archive");
+                                                        }
+                                                    });
+                                                    if card.small_button("💾 Apply Properties").clicked() {
+                                                        match platform.0.set_folder_properties(
+                                                            &active_node.full_path,
+                                                            ui.folder_props,
+                                                        ) {
+                                                            Ok(msg) => {
+                                                                ui.folder_props = platform
+                                                                    .0
+                                                                    .get_folder_properties(&active_node.full_path);
+                                                                state.status_toast = Some((msg, now, false));
+                                                            }
+                                                            Err(err) => {
+                                                                state.status_toast = Some((err, now, true));
+                                                            }
+                                                        }
+                                                    }
+                                                });
+
+                                            sc.add_space(6.0);
+
+                                            // BACK FACE: Size & Specs Card (paired directly beneath Back Ops)
+                                            egui::Frame::NONE
+                                                .fill(c32(15, 23, 42, 188))
+                                                .stroke(egui::Stroke::new(
+                                                    1.0_f32,
+                                                    c32(251, 191, 36, if is_viewing { 145 } else { 70 }),
+                                                ))
+                                                .corner_radius(egui::CornerRadius::same(8))
+                                                .inner_margin(egui::Margin::same(10))
+                                                .show(sc, |card| {
+                                                    card.set_width(card_inner_w);
+                                                    card.label(
+                                                        egui::RichText::new("BACK FACE (-Z) · SIZE & SPECS")
+                                                            .monospace()
+                                                            .size(10.0)
+                                                            .strong()
+                                                            .color(c32(251, 191, 36, 255)),
+                                                    );
+                                                    card.add_space(4.0);
+                                                    let largest = active_node
+                                                        .largest_subtree_file
+                                                        .as_ref()
+                                                        .or(active_node.largest_direct_file.as_ref())
+                                                        .map(|l| {
+                                                            format!(
+                                                                "{} ({})",
+                                                                truncate_str(&l.name, 16),
+                                                                format_bytes(l.size)
+                                                            )
+                                                        })
+                                                        .unwrap_or_else(|| "—".to_string());
+                                                    let kvs = [
+                                                        ("Total Size", format_bytes(active_node.total_bytes)),
+                                                        ("Direct Size", format_bytes(active_node.direct_bytes)),
+                                                        ("Total Files", format_number(active_node.total_file_count)),
+                                                        ("Direct Files", format_number(active_node.direct_file_count)),
+                                                        (
+                                                            "Subfolders",
+                                                            format!(
+                                                                "{} direct / {} total",
+                                                                active_node.children.len(),
+                                                                active_node.total_dir_count
+                                                            ),
+                                                        ),
+                                                        (
+                                                            "Last Modified",
+                                                            format_datetime(
+                                                                active_node.latest_mtime_ms.max(active_node.mtime_ms),
+                                                            ),
+                                                        ),
+                                                        ("Created", format_datetime(active_node.birthtime_ms)),
+                                                        ("Largest File", largest),
+                                                    ];
+                                                    egui::Grid::new("specs_kv_grid")
+                                                        .num_columns(2)
+                                                        .spacing([12.0, 4.0])
+                                                        .show(card, |g| {
+                                                            for (k, v) in kvs {
+                                                                g.label(
+                                                                    egui::RichText::new(k)
+                                                                        .size(11.5)
+                                                                        .color(c32(148, 163, 184, 255)),
+                                                                );
+                                                                g.label(
+                                                                    egui::RichText::new(v)
+                                                                        .monospace()
+                                                                        .size(11.5)
+                                                                        .strong()
+                                                                        .color(c32(241, 245, 249, 255)),
+                                                                );
+                                                                g.end_row();
+                                                            }
+                                                        });
+                                                });
+                                        }
+                                        FaceKind::Top => {
+                                            // TOP FACE (+Y): Deep Interactive Subtree Hierarchy
+                                            egui::Frame::NONE
+                                                .fill(c32(15, 23, 42, if is_viewing { 232 } else { 195 }))
+                                                .stroke(egui::Stroke::new(
+                                                    if is_viewing { 1.6_f32 } else { 1.0_f32 },
+                                                    c32(52, 211, 153, if is_viewing { 225 } else { 110 }),
+                                                ))
+                                                .corner_radius(egui::CornerRadius::same(8))
+                                                .inner_margin(egui::Margin::same(10))
+                                                .show(sc, |card| {
+                                                    card.set_width(card_inner_w);
+                                                    let prefix = if is_viewing { "● VIEWING · " } else { "" };
+                                                    card.label(
+                                                        egui::RichText::new(format!(
+                                                            "{prefix}TOP (+Y) · SUBTREE TREE ({} direct · {} total · depth +{})",
+                                                            active_node.children.len(),
+                                                            format_number(active_node.total_dir_count),
+                                                            active_node.max_sub_depth
+                                                        ))
+                                                        .monospace()
+                                                        .size(10.0)
+                                                        .strong()
+                                                        .color(c32(52, 211, 153, 255)),
+                                                    );
+                                                    card.add_space(4.0);
+                                                    if active_node.children.is_empty() {
+                                                        card.label(
+                                                            egui::RichText::new("Leaf folder — no subfolders inside.")
+                                                                .size(11.0)
+                                                                .color(c32(100, 116, 139, 255)),
+                                                        );
+                                                    } else {
+                                                        for (ci, &cid) in active_node.children.iter().take(40).enumerate() {
+                                                            let ch = tree.node(cid);
+                                                            let branch = if ci + 1 == active_node.children.len() {
+                                                                "└─"
+                                                            } else {
+                                                                "├─"
+                                                            };
+                                                            let icon = if ch.is_archive { "📦" } else { "📁" };
+                                                            card.horizontal(|r| {
+                                                                if r.button(format!("{branch} {icon} {}", ch.name))
+                                                                    .clicked()
+                                                                {
+                                                                    pending_nav = Some(cid);
+                                                                }
+                                                                r.with_layout(
+                                                                    egui::Layout::right_to_left(egui::Align::Center),
+                                                                    |m| {
+                                                                        m.label(
+                                                                            egui::RichText::new(format!(
+                                                                                "{}d · {}f · {}",
+                                                                                ch.children.len(),
+                                                                                format_number(ch.total_file_count),
+                                                                                format_bytes(ch.total_bytes)
+                                                                            ))
+                                                                            .monospace()
+                                                                            .size(10.0)
+                                                                            .color(c32(148, 163, 184, 255)),
+                                                                        );
+                                                                    },
+                                                                );
+                                                            });
+                                                            for &gcid in ch.children.iter().take(2) {
+                                                                let gc = tree.node(gcid);
+                                                                card.horizontal(|gr| {
+                                                                    gr.add_space(18.0);
+                                                                    if gr
+                                                                        .small_button(format!("└─ {}", gc.name))
+                                                                        .clicked()
+                                                                    {
+                                                                        pending_jump_instant = Some(gcid);
+                                                                    }
+                                                                    gr.label(
+                                                                        egui::RichText::new(format_bytes(gc.total_bytes))
+                                                                            .monospace()
+                                                                            .size(9.5)
+                                                                            .color(c32(100, 116, 139, 255)),
+                                                                    );
+                                                                });
+                                                            }
+                                                        }
+                                                    }
+                                                });
+                                        }
+                                        FaceKind::Bottom => {
+                                            // BOTTOM FACE (-Y): Parent Lineage, Storage Weight & Anchor Utilities
+                                            egui::Frame::NONE
+                                                .fill(c32(15, 23, 42, if is_viewing { 232 } else { 195 }))
+                                                .stroke(egui::Stroke::new(
+                                                    if is_viewing { 1.6_f32 } else { 1.0_f32 },
+                                                    c32(192, 132, 252, if is_viewing { 225 } else { 115 }),
+                                                ))
+                                                .corner_radius(egui::CornerRadius::same(8))
+                                                .inner_margin(egui::Margin::same(10))
+                                                .show(sc, |card| {
+                                                    card.set_width(card_inner_w);
+                                                    let ancs = tree.ancestors(active_id);
+                                                    let prefix = if is_viewing { "● VIEWING · " } else { "" };
+                                                    card.label(
+                                                        egui::RichText::new(format!(
+                                                            "{prefix}BOTTOM (-Y) · ANCHOR, PARENT & STORAGE ({} levels above root)",
+                                                            ancs.len()
+                                                        ))
+                                                        .monospace()
+                                                        .size(10.0)
+                                                        .strong()
+                                                        .color(c32(192, 132, 252, 255)),
+                                                    );
+                                                    card.add_space(4.0);
+                                                    card.horizontal_wrapped(|w| {
+                                                        if ancs.is_empty() {
+                                                            w.label(
+                                                                egui::RichText::new("⚓ At workspace root")
+                                                                    .size(11.0)
+                                                                    .color(c32(192, 132, 252, 255)),
+                                                            );
+                                                        } else {
+                                                            for &aid in &ancs {
+                                                                if w.button(format!("↓ {}", tree.node(aid).name))
+                                                                    .clicked()
+                                                                {
+                                                                    pending_nav = Some(aid);
+                                                                }
+                                                            }
+                                                        }
+                                                    });
+                                                    card.add_space(6.0);
+                                                    card.horizontal_wrapped(|tools| {
+                                                        if tools
+                                                            .add_enabled(
+                                                                active_node.parent.is_some(),
+                                                                egui::Button::new("📌 Promote to Root"),
+                                                            )
+                                                            .clicked()
+                                                        {
+                                                            pending_actions.push(Action::PromoteCurrentToRoot);
+                                                        }
+                                                        if tools.button("💻 Open Terminal").clicked() {
+                                                            pending_actions.push(Action::OpenPowerShell);
+                                                        }
+                                                        if tools.button("↻ Rescan").clicked() {
+                                                            pending_actions.push(Action::RescanDisk);
+                                                        }
+                                                    });
+                                                });
+                                        }
+                                        _ => {}
+                                    }
+                                    sc.add_space(8.0);
+                                }
+                            });
+                    }
+                    DrawerTab::RustyFiles => {
+                        egui::ScrollArea::vertical()
+                            .id_salt("left_rustyfiles_hub_scroll")
+                            .auto_shrink([false, false])
+                            .show(panel, |sc| {
+                                let card_inner_w = (sc.available_width() - 24.0).max(180.0);
+                                sc.label(
+                                    egui::RichText::new("⚡ RUSTYFILES COMPANION HUB (OPTIONAL INTEGRATION)")
+                                        .monospace()
+                                        .size(10.0)
+                                        .strong()
+                                        .color(c32(52, 211, 153, 255)),
+                                );
+                                sc.add_space(6.0);
+
+                                // 1. Live Follow RustyFiles Sync + Quick Launch
+                                egui::Frame::NONE
+                                    .fill(c32(15, 23, 42, 200))
+                                    .stroke(egui::Stroke::new(1.0_f32, c32(52, 211, 153, 130)))
+                                    .corner_radius(egui::CornerRadius::same(8))
+                                    .inner_margin(egui::Margin::same(10))
+                                    .show(sc, |card| {
+                                        card.set_width(card_inner_w);
+                                        card.horizontal(|h| {
+                                            if h.checkbox(
+                                                &mut ui.follow_rustyfiles,
+                                                "Live 'Follow RustyFiles' Camera Sync",
+                                            )
+                                            .changed()
+                                            {
+                                                if ui.follow_rustyfiles {
+                                                    ui.last_rf_seen_path = None;
+                                                    ui.last_rf_poll_time = -10.0;
+                                                }
+                                                let msg = if ui.follow_rustyfiles {
+                                                    "⚡ Live Follow RustyFiles enabled"
+                                                } else {
+                                                    "Follow RustyFiles paused"
+                                                };
+                                                state.status_toast = Some((msg.to_string(), now, false));
+                                            }
+                                            if h.small_button("Sync Now")
+                                                .on_hover_text("Immediately sync VEXPL to RustyFiles's active folder")
+                                                .clicked()
+                                            {
+                                                ui.follow_rustyfiles = true;
+                                                ui.last_rf_seen_path = None;
+                                                ui.last_rf_poll_time = -10.0;
+                                            }
+                                        });
+                                        card.checkbox(
+                                            &mut ui.follow_rf_auto_root,
+                                            "Auto-switch root when RustyFiles leaves current workspace (skips C:\\)",
+                                        );
+                                        card.label(
+                                            egui::RichText::new(
+                                                "Automatically glides VEXPL's 3D voxel camera along pipes as you browse folders in RustyFiles.",
+                                            )
+                                            .size(10.5)
+                                            .color(c32(148, 163, 184, 255)),
+                                        );
+                                        if let Some(ref lp) = ui.last_rf_seen_path {
+                                            card.label(
+                                                egui::RichText::new(format!(
+                                                    "RustyFiles active tab: {}",
+                                                    truncate_str(&lp.to_string_lossy(), 42)
+                                                ))
+                                                .monospace()
+                                                .size(10.0)
+                                                .color(c32(56, 189, 248, 255)),
+                                            );
+                                        }
+                                        card.label(
+                                            egui::RichText::new(format!(
+                                                "VEXPL focused voxel:  {}",
+                                                truncate_str(
+                                                    &active_node.full_path.to_string_lossy(),
+                                                    42
+                                                )
+                                            ))
+                                            .monospace()
+                                            .size(10.0)
+                                            .color(c32(52, 211, 153, 255)),
+                                        );
+                                        card.add_space(6.0);
+                                        card.horizontal_wrapped(|btns| {
+                                            if btns.button("⚡ Open Current in RustyFiles").clicked() {
+                                                let _ = platform.0.open_in_rustyfiles(&active_node.full_path);
+                                            }
+                                            if ui.inalterm_exe.is_some() {
+                                                if btns.button("💻 Inalterm").clicked() {
+                                                    pending_actions.push(Action::OpenInalterm);
+                                                }
+                                                if btns.button("🛡 Inalterm Admin").clicked() {
+                                                    pending_actions.push(Action::OpenInaltermAdmin);
+                                                }
+                                            }
+                                        });
+                                    });
+
+                                sc.add_space(8.0);
+
+                                // 2. Two-Way Add-on Installation (VEXPL as an Add-on to RustyFiles!)
+                                egui::Frame::NONE
+                                    .fill(c32(15, 23, 42, 200))
+                                    .stroke(egui::Stroke::new(1.0_f32, c32(56, 189, 248, 120)))
+                                    .corner_radius(egui::CornerRadius::same(8))
+                                    .inner_margin(egui::Margin::same(10))
+                                    .show(sc, |card| {
+                                        card.set_width(card_inner_w);
+                                        card.label(
+                                            egui::RichText::new("🧩 RUSTYFILES DOCK, MENU & LAUNCHER")
+                                                .monospace()
+                                                .size(10.0)
+                                                .strong()
+                                                .color(c32(56, 189, 248, 255)),
+                                        );
+                                        card.label(
+                                            egui::RichText::new(
+                                                "Pins VEXPL to RustyFiles's Dock (dock-pins.json), registers right-click 'Open in VEXPL', and enables typing `vexpl .` in RustyFiles's address bar. (Note: RustyFiles's Settings › Add-ons list only shows add-ons published in gelenmedya/rustyfiles/addons.json.)",
+                                            )
+                                            .size(10.5)
+                                            .color(c32(148, 163, 184, 255)),
+                                        );
+                                        card.add_space(5.0);
+                                        card.horizontal_wrapped(|h| {
+                                            let lbl = if ui.rustyfiles_addon_installed {
+                                                "↻ Refresh RustyFiles Integration"
+                                            } else {
+                                                "🧩 Integrate into RustyFiles"
+                                            };
+                                            if h.button(lbl).clicked() {
+                                                match platform.0.install_as_rustyfiles_addon() {
+                                                    Ok(msg) => {
+                                                        ui.rustyfiles_addon_installed =
+                                                            platform.0.is_installed_as_rustyfiles_addon();
+                                                        ui.context_menu_registered =
+                                                            platform.0.is_context_menu_registered();
+                                                        state.status_toast = Some((msg, now, false));
+                                                    }
+                                                    Err(err) => {
+                                                        state.status_toast = Some((err, now, true));
+                                                    }
+                                                }
+                                            }
+                                            if ui.rustyfiles_addon_installed
+                                                && h.button("Uninstall Add-on").clicked()
+                                            {
+                                                match platform.0.uninstall_rustyfiles_addon() {
+                                                    Ok(msg) => {
+                                                        ui.rustyfiles_addon_installed =
+                                                            platform.0.is_installed_as_rustyfiles_addon();
+                                                        state.status_toast = Some((msg, now, false));
+                                                    }
+                                                    Err(err) => {
+                                                        state.status_toast = Some((err, now, true));
+                                                    }
+                                                }
+                                            }
+                                        });
+                                    });
+
+                                sc.add_space(8.0);
+
+                                // 3. Ferry LAN Paired Peers
+                                egui::Frame::NONE
+                                    .fill(c32(15, 23, 42, 200))
+                                    .stroke(egui::Stroke::new(1.0_f32, c32(192, 132, 252, 120)))
+                                    .corner_radius(egui::CornerRadius::same(8))
+                                    .inner_margin(egui::Margin::same(10))
+                                    .show(sc, |card| {
+                                        card.set_width(card_inner_w);
+                                        card.horizontal(|h| {
+                                            h.label(
+                                                egui::RichText::new(format!(
+                                                    "📡 FERRY LAN PEERS ({})",
+                                                    ui.rf_ferry_peers.len()
+                                                ))
+                                                .monospace()
+                                                .size(10.0)
+                                                .strong()
+                                                .color(c32(192, 132, 252, 255)),
+                                            );
+                                            h.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |r| {
+                                                    if r.small_button("↻").clicked() {
+                                                        ui.rf_ferry_peers =
+                                                            platform.0.rustyfiles_ferry_peers();
+                                                    }
+                                                },
+                                            );
+                                        });
+                                        if ui.rf_ferry_peers.is_empty() {
+                                            card.label(
+                                                egui::RichText::new(
+                                                    "No paired Ferry LAN machines found in AppData\\Roaming\\rustyfiles\\ferry.",
+                                                )
+                                                .size(10.5)
+                                                .color(c32(148, 163, 184, 255)),
+                                            );
+                                        } else {
+                                            let peers = ui.rf_ferry_peers.clone();
+                                            for peer in peers {
+                                                card.horizontal(|r| {
+                                                    r.label(
+                                                        egui::RichText::new(format!("🖥 {}", peer.name))
+                                                            .strong()
+                                                            .size(11.5),
+                                                    );
+                                                    r.label(
+                                                        egui::RichText::new(truncate_str(
+                                                            &peer.fingerprint,
+                                                            12,
+                                                        ))
+                                                        .monospace()
+                                                        .size(9.5)
+                                                        .color(c32(100, 116, 139, 255)),
+                                                    );
+                                                    r.with_layout(
+                                                        egui::Layout::right_to_left(
+                                                            egui::Align::Center,
+                                                        ),
+                                                        |b| {
+                                                            if b.small_button("Send Folder ↗")
+                                                                .on_hover_text(
+                                                                    "Open current folder in RustyFiles to send via Ferry",
+                                                                )
+                                                                .clicked()
+                                                            {
+                                                                let _ = platform.0.open_in_rustyfiles(
+                                                                    &active_node.full_path,
+                                                                );
+                                                                state.status_toast = Some((
+                                                                    format!(
+                                                                        "Opened '{}' in RustyFiles for Ferry → {}",
+                                                                        active_node.name, peer.name
+                                                                    ),
+                                                                    now,
+                                                                    false,
+                                                                ));
+                                                            }
+                                                        },
+                                                    );
+                                                });
+                                            }
+                                        }
+                                    });
+
+                                sc.add_space(8.0);
+
+                                // 4. Recent in RustyFiles Jump List
+                                egui::Frame::NONE
+                                    .fill(c32(15, 23, 42, 200))
+                                    .corner_radius(egui::CornerRadius::same(8))
+                                    .inner_margin(egui::Margin::same(10))
+                                    .show(sc, |card| {
+                                        card.set_width(card_inner_w);
+                                        card.horizontal(|h| {
+                                            h.label(
+                                                egui::RichText::new("🕒 RECENT IN RUSTYFILES")
+                                                    .monospace()
+                                                    .size(10.0)
+                                                    .strong()
+                                                    .color(c32(251, 191, 36, 255)),
+                                            );
+                                            h.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |r| {
+                                                    if r.small_button("↻").clicked() {
+                                                        ui.rf_recent_cache =
+                                                            platform.0.rustyfiles_recent_folders(16);
+                                                    }
+                                                },
+                                            );
+                                        });
+                                        card.add_space(4.0);
+                                        let recents = ui.rf_recent_cache.clone();
+                                        if recents.is_empty() {
+                                            card.label(
+                                                egui::RichText::new("No folder history found yet.")
+                                                    .size(10.5)
+                                                    .color(c32(148, 163, 184, 255)),
+                                            );
+                                        } else {
+                                            for item in recents {
+                                                let p_str = item.path.to_string_lossy().to_string();
+                                                let lower = p_str.to_ascii_lowercase();
+                                                let in_tree = tree
+                                                    .nodes
+                                                    .iter()
+                                                    .find(|n| {
+                                                        n.full_path
+                                                            .to_string_lossy()
+                                                            .to_ascii_lowercase()
+                                                            == lower
+                                                    })
+                                                    .map(|n| n.id);
+                                                card.horizontal(|r| {
+                                                    let tag = if in_tree.is_some() { "⚡" } else { "📂" };
+                                                    if r.button(format!(
+                                                        "{tag} {}",
+                                                        truncate_str(&p_str, 34)
+                                                    ))
+                                                    .on_hover_text(&p_str)
+                                                    .clicked()
+                                                    {
+                                                        if let Some(nid) = in_tree {
+                                                            pending_jump_instant = Some(nid);
+                                                        } else if item.path.is_dir() {
+                                                            pending_set_root = Some(item.path.clone());
+                                                        } else {
+                                                            let _ =
+                                                                platform.0.open_in_rustyfiles(&item.path);
+                                                        }
+                                                    }
+                                                });
+                                            }
+                                        }
+                                    });
+                            });
+                    }
+                }
+            });
+        if let Some(pos) = ctx.pointer_hover_pos() {
+            if side_resp.response.rect.contains(pos) {
+                pointer_in_left_drawer = true;
+            }
+        }
+    }
+    if trigger_rescan {
+        state.is_scanning = true;
+        let _ = fs_cmd.0.send(WatcherCommand::Rescan {
+            include_system: state.include_system,
+            include_symlinks: state.include_symlinks,
+        });
+    }
+
+    /* ---------------- 4. BOTTOM FLOATING PIPE-NAV & FLIP DOCK ---------------- */
+    let sibs = tree.siblings(active_id);
+    let my_idx = active_node.sibling_index;
+    let prev_sib = my_idx.checked_sub(1).and_then(|i| sibs.get(i)).copied();
+    let next_sib = sibs.get(my_idx + 1).copied();
+    let first_child = active_node.children.first().copied();
+    let parent_id = active_node.parent;
+
+    egui::Area::new(egui::Id::new("bottom_pipe_dock"))
+        .anchor(egui::Align2::CENTER_BOTTOM, [0.0, -14.0])
+        .show(ctx, |area| {
+            egui::Frame::window(area.style())
+                .fill(c32(11, 17, 32, 230))
+                .inner_margin(egui::Margin::symmetric(12, 8))
+                .show(area, |dock| {
+                    dock.horizontal(|h| {
+                        h.spacing_mut().item_spacing = egui::vec2(7.0, 4.0);
+
+                        let left_label = prev_sib
+                            .map(|id| format!("← {}", truncate_str(&tree.node(id).name, 14)))
+                            .unwrap_or_else(|| "← Start (A–Z)".to_string());
+                        if h.add_enabled(prev_sib.is_some(), egui::Button::new(left_label))
+                            .on_hover_text("Follow Left pipe (← / A)")
+                            .clicked()
+                        {
+                            pending_nav = prev_sib;
+                        }
+
+                        let up_label = first_child
+                            .map(|id| {
+                                if active_node.children.len() > 1 {
+                                    format!(
+                                        "↑ {} (+{})",
+                                        truncate_str(&tree.node(id).name, 11),
+                                        active_node.children.len() - 1
+                                    )
+                                } else {
+                                    format!("↑ {}", truncate_str(&tree.node(id).name, 14))
+                                }
+                            })
+                            .unwrap_or_else(|| "↑ No Subfolders".to_string());
+                        if h.add_enabled(first_child.is_some(), egui::Button::new(up_label))
+                            .on_hover_text("Follow Top 90° pipe into folder (↑ / W / Enter)")
+                            .clicked()
+                        {
+                            pending_nav = first_child;
+                        }
+
+                        let down_label = parent_id
+                            .map(|id| format!("↓ {}", truncate_str(&tree.node(id).name, 14)))
+                            .unwrap_or_else(|| "↓ At Root".to_string());
+                        if h.add_enabled(parent_id.is_some(), egui::Button::new(down_label))
+                            .on_hover_text("Follow Bottom pipe back to parent (↓ / S / Backspace)")
+                            .clicked()
+                        {
+                            pending_nav = parent_id;
+                        }
+
+                        let right_label = next_sib
+                            .map(|id| format!("{} →", truncate_str(&tree.node(id).name, 14)))
+                            .unwrap_or_else(|| "End (A–Z) →".to_string());
+                        if h.add_enabled(next_sib.is_some(), egui::Button::new(right_label))
+                            .on_hover_text("Follow Right pipe (→ / D)")
+                            .clicked()
+                        {
+                            pending_nav = next_sib;
+                        }
+
+                        h.separator();
+
+                        let flip_text = match state.active_face {
+                            FaceKind::Front => "↻ Flip to Back (Specs)".to_string(),
+                            FaceKind::Back => "↻ Back: Specs → Front".to_string(),
+                            other => format!("↻ {} → Front", face_label(other)),
+                        };
+                        let flip_btn = egui::Button::new(
+                            egui::RichText::new(flip_text)
+                                .strong()
+                                .color(c32(254, 243, 199, 255)),
+                        )
+                        .fill(if state.active_face != FaceKind::Front {
+                            c32(245, 158, 11, 80)
+                        } else {
+                            c32(245, 158, 11, 42)
+                        })
+                        .stroke(egui::Stroke::new(1.0_f32, c32(245, 158, 11, 165)));
+                        if h.add(flip_btn)
+                            .on_hover_text(
+                                "Click active voxel (or F) to flip Front ↔ Back · Hold & drag UP to view Bottom",
+                            )
+                            .clicked()
+                        {
+                            pending_flip = true;
+                        }
+
+                        h.separator();
+
+                        if h.button("−").on_hover_text("Zoom out (Scroll down)").clicked() {
+                            state.target_camera_z = (state.target_camera_z + 2.2).min(MAX_CAMERA_Z);
+                        }
+                        if h.button("Center")
+                            .on_hover_text(
+                                "Reset pan & zoom to active voxel (0) · Hold mouse wheel to pan",
+                            )
+                            .clicked()
+                        {
+                            state.target_camera_z = DEFAULT_CAMERA_Z;
+                            state.target_camera_pan = Vec2::ZERO;
+                        }
+                        if h.button("+").on_hover_text("Zoom in (Scroll up)").clicked() {
+                            state.target_camera_z = (state.target_camera_z - 2.2).max(MIN_CAMERA_Z);
+                        }
+                    });
+                });
+        });
+
+    /* ---------------- 5. STATUS TOAST BANNER ---------------- */
+    if let Some((msg, ts, is_err)) = state.status_toast.clone() {
+        if now - ts < 3.6 {
+            egui::Area::new(egui::Id::new("status_toast"))
+                .anchor(egui::Align2::CENTER_TOP, [0.0, 82.0])
+                .interactable(false)
+                .order(egui::Order::Foreground)
+                .show(ctx, |area| {
+                    egui::Frame::window(area.style())
+                        .fill(if is_err {
+                            c32(69, 10, 10, 235)
+                        } else {
+                            c32(12, 24, 44, 235)
+                        })
+                        .stroke(egui::Stroke::new(
+                            1.0_f32,
+                            if is_err {
+                                c32(248, 113, 113, 180)
+                            } else {
+                                c32(56, 189, 248, 150)
+                            },
+                        ))
+                        .inner_margin(egui::Margin::symmetric(14, 7))
+                        .show(area, |box_ui| {
+                            box_ui.label(
+                                egui::RichText::new(msg)
+                                    .size(12.0)
+                                    .color(c32(241, 245, 249, 255)),
+                            );
+                        });
+                });
+        } else {
+            state.status_toast = None;
+        }
+    }
+
+    /* ---------------- 5b. FLOATING / LEFT-DOCKED PAN MINIMAP (when undocked from Right Panel) ---------------- */
+    if show_minimap && !minimap_inline_right {
+        render_pan_minimap(ctx, &mut state, &mut ui, active_node.name.as_str(), tree.root_id);
+    }
+
+    /* ---------------- 6. FLOATING HOVER TOOLTIP ---------------- */
+    if let Some(ref hover) = state.hover {
+        let pos = egui::pos2(hover.screen_pos.x + 18.0, hover.screen_pos.y + 18.0);
+        egui::Area::new(egui::Id::new("scene_hover_tooltip"))
+            .fixed_pos(pos)
+            .interactable(false)
+            .order(egui::Order::Tooltip)
+            .show(ctx, |area| {
+                egui::Frame::window(area.style())
+                    .fill(c32(9, 14, 28, 242))
+                    .inner_margin(egui::Margin::symmetric(10, 7))
+                    .show(area, |tt| {
+                        tt.label(
+                            egui::RichText::new(&hover.title)
+                                .strong()
+                                .size(13.0)
+                                .color(c32(248, 250, 252, 255)),
+                        );
+                        tt.label(
+                            egui::RichText::new(&hover.meta)
+                                .monospace()
+                                .size(11.0)
+                                .color(c32(56, 189, 248, 255)),
+                        );
+                        tt.label(
+                            egui::RichText::new(&hover.hint)
+                                .size(11.0)
+                                .color(c32(148, 163, 184, 255)),
+                        );
+                    });
+            });
+    }
+
+    /* ---------------- 7. MODALS (Set Root by Path, Drive Warning, Hotkey Station, Virtual Folders, Help, About) ---------------- */
+    if let Some((new_root, confirmed)) = render_modals(
+        ctx,
+        &platform,
+        &mut ui,
+        &mut state,
+        &mut hotkeys,
+        &current_root_path,
+        &fs_cmd,
+        now,
+    ) {
+        if confirmed {
+            apply_new_root(new_root, &mut ui, &mut state, &fs_cmd, now);
+        } else {
+            pending_set_root = Some(new_root);
+        }
+    }
+
+    // Apply deferred actions cleanly
+    for act in pending_actions {
+        execute_action(
+            act,
+            &platform,
+            &mut state,
+            &mut ui,
+            &mut tex_cache,
+            &mut images,
+            &fs_cmd,
+            now,
+        );
+    }
+    if let Some(new_root) = pending_set_root {
+        request_set_root(new_root, &platform, &mut ui, &mut state, &fs_cmd, now);
+    }
+    if pending_flip {
+        state.trigger_flip();
+    }
+    if let Some(id) = pending_nav {
+        state.navigate_to(id);
+    }
+    if let Some(id) = pending_jump_instant {
+        state.set_active_immediate(id);
+    }
+
+    // Re-sample pointer ownership AFTER all panels, side drawers, widgets, and modals have laid out
+    // so wheel scrolling and clicks over any UI panel never bleed through into the 3D scene!
+    state.ui_wants_pointer = pointer_in_left_drawer
+        || pointer_in_right_drawer
+        || ctx.is_pointer_over_area()
+        || ctx.wants_pointer_input()
+        || ctx.is_using_pointer();
+    state.ui_blocks_pan = modal_open
+        || pointer_in_left_drawer
+        || pointer_in_right_drawer
+        || ctx.wants_pointer_input()
+        || ctx.is_using_pointer();
+    state.ui_wants_keyboard = ctx.wants_keyboard_input();
+}
+
+#[allow(clippy::too_many_arguments)]
+fn execute_action(
+    action: Action,
+    platform: &PlatformHandle,
+    state: &mut VoxelWorldState,
+    ui: &mut UiState,
+    tex_cache: &mut VoxelTextureCache,
+    images: &mut Assets<Image>,
+    fs_cmd: &FsCommandSender,
+    now: f64,
+) {
+    let current_root = state
+        .tree
+        .as_ref()
+        .map(|t| t.root_path.clone())
+        .unwrap_or_else(|| platform.0.default_root());
+
+    let active_info = state.tree.as_ref().map(|tree| {
+        let aid = state.active_id.min(tree.nodes.len() - 1);
+        (aid, tree.node(aid).clone(), tree.root_id, tree.siblings(aid))
+    });
+
+    match action {
+        // ---- GO ----
+        Action::GoRoot => {
+            if let Some((_, _, root_id, _)) = active_info {
+                state.set_active_immediate(root_id);
+            }
+        }
+        Action::GoParent => {
+            if state.pipe_travel.is_none() {
+                if let Some((_, node, _, _)) = active_info {
+                    if let Some(pid) = node.parent {
+                        state.navigate_to(pid);
+                    }
+                }
+            }
+        }
+        Action::GoFirstChild => {
+            if state.pipe_travel.is_none() {
+                if let Some((_, node, _, _)) = active_info {
+                    if let Some(&cid) = node.children.first() {
+                        state.navigate_to(cid);
+                    }
+                }
+            }
+        }
+        Action::GoPrevSibling => {
+            if state.pipe_travel.is_none() {
+                if let Some((_, node, _, sibs)) = active_info {
+                    if let Some(&prev) = node.sibling_index.checked_sub(1).and_then(|i| sibs.get(i))
+                    {
+                        state.navigate_to(prev);
+                    }
+                }
+            }
+        }
+        Action::GoNextSibling => {
+            if state.pipe_travel.is_none() {
+                if let Some((_, node, _, sibs)) = active_info {
+                    if let Some(&next) = sibs.get(node.sibling_index + 1) {
+                        state.navigate_to(next);
+                    }
+                }
+            }
+        }
+        Action::GoBack => state.go_history_back(),
+        Action::GoForward => state.go_history_forward(),
+
+        // ---- VOXEL & FACES ----
+        Action::FlipFrontBack => state.trigger_flip(),
+        Action::SnapFaceFront => state.snap_to_face(FaceKind::Front, 0.28),
+        Action::SnapFaceBack => state.snap_to_face(FaceKind::Back, 0.28),
+        Action::SnapFaceTop => state.snap_to_face(FaceKind::Top, 0.28),
+        Action::SnapFaceBottom => state.snap_to_face(FaceKind::Bottom, 0.28),
+        Action::SnapFaceLeft => state.snap_to_face(FaceKind::Left, 0.28),
+        Action::SnapFaceRight => state.snap_to_face(FaceKind::Right, 0.28),
+
+        // ---- FILE ----
+        Action::NewFile => {
+            ui.drawer_open = true;
+            ui.drawer_tab = DrawerTab::Create;
+            ui.new_file_in_parent = false;
+            state.snap_to_face(FaceKind::Left, 0.24);
+        }
+        Action::NewSiblingFolder => {
+            ui.drawer_open = true;
+            ui.drawer_tab = DrawerTab::Create;
+            state.snap_to_face(FaceKind::Left, 0.24);
+        }
+        Action::NewChildFolder => {
+            ui.drawer_open = true;
+            ui.drawer_tab = DrawerTab::Create;
+            state.snap_to_face(FaceKind::Left, 0.24);
+        }
+        Action::PreviewDirectLook => {
+            if let Some((_, node, _, _)) = active_info {
+                let paths: Vec<PathBuf> = if !ui.selected_files.is_empty() {
+                    ui.selected_files
+                        .iter()
+                        .take(2)
+                        .map(|n| node.full_path.join(n))
+                        .collect()
+                } else if let Some(first) = ui.direct_files.first() {
+                    vec![node.full_path.join(&first.name)]
+                } else {
+                    Vec::new()
+                };
+                if !paths.is_empty() {
+                    if let Err(err) = platform.0.preview_in_directlook(&paths) {
+                        state.status_toast = Some((err, now, true));
+                    }
+                } else {
+                    state.status_toast = Some((
+                        "Select a file in the Left Files panel to preview with DirectLook".into(),
+                        now,
+                        false,
+                    ));
+                }
+            }
+        }
+        Action::ToggleFollowRustyFiles => {
+            if ui.rustyfiles_exe.is_some() {
+                ui.follow_rustyfiles = !ui.follow_rustyfiles;
+                if ui.follow_rustyfiles {
+                    ui.last_rf_seen_path = None;
+                    ui.last_rf_poll_time = -10.0;
+                }
+                let msg = if ui.follow_rustyfiles {
+                    "⚡ Live Follow RustyFiles sync enabled"
+                } else {
+                    "Follow RustyFiles sync paused"
+                };
+                state.status_toast = Some((msg.into(), now, false));
+            } else {
+                state.status_toast = Some((
+                    "Install optional RustyFiles to enable Live Follow Sync".into(),
+                    now,
+                    false,
+                ));
+            }
+        }
+        Action::SetRootBrowse => {
+            ui.browse_in_progress = true;
+            platform.0.spawn_folder_picker(current_root, ui.browse_tx.clone());
+        }
+        Action::SetRootByPath => {
+            ui.set_root_input = current_root.to_string_lossy().to_string();
+            ui.show_set_root_modal = true;
+        }
+        Action::PromoteCurrentToRoot => {
+            if let Some((_, node, _, _)) = active_info {
+                if node.parent.is_some() {
+                    request_set_root(node.full_path, platform, ui, state, fs_cmd, now);
+                }
+            }
+        }
+        Action::OpenInExplorer => {
+            let path = active_info
+                .map(|(_, n, _, _)| n.full_path)
+                .unwrap_or(current_root);
+            if ui.rustyfiles_exe.is_some() {
+                match platform.0.open_in_rustyfiles(&path) {
+                    Ok(_) => {
+                        state.status_toast = Some((
+                            format!("Opened in RustyFiles: {}", path.display()),
+                            now,
+                            false,
+                        ));
+                    }
+                    Err(_) => {
+                        platform.0.open_in_file_manager(&path);
+                    }
+                }
+            } else {
+                platform.0.open_in_file_manager(&path);
+            }
+        }
+        Action::OpenInSystemManager => {
+            let path = active_info
+                .map(|(_, n, _, _)| n.full_path)
+                .unwrap_or(current_root);
+            platform.0.open_in_file_manager(&path);
+        }
+        Action::RescanDisk => {
+            state.is_scanning = true;
+            let _ = fs_cmd.0.send(WatcherCommand::Rescan {
+                include_system: state.include_system,
+                include_symlinks: state.include_symlinks,
+            });
+        }
+        Action::OpenVirtualFolders => {
+            if platform.0.supports_virtual_folders() {
+                ui.vfs_mounts_cache = platform.0.list_virtual_mounts();
+                ui.show_virtual_folders_modal = !ui.show_virtual_folders_modal;
+            } else {
+                state.status_toast = Some((
+                    "FUSE / virtio-fs Virtual Folders are available in VEXPL for Linux".into(),
+                    now,
+                    false,
+                ));
+            }
+        }
+
+        // ---- EDIT ----
+        Action::FocusSearch => {
+            ui.request_focus_search = true;
+        }
+        Action::CopyFolderPath => {
+            if let Some((_, node, _, _)) = active_info {
+                let p = node.full_path.to_string_lossy().to_string();
+                platform.0.copy_to_clipboard(&p);
+                state.status_toast = Some((format!("Copied path: {p}"), now, false));
+            }
+        }
+        Action::CopyFolderName => {
+            if let Some((_, node, _, _)) = active_info {
+                platform.0.copy_to_clipboard(&node.name);
+                state.status_toast = Some((format!("Copied name: {}", node.name), now, false));
+            }
+        }
+        Action::CopyFolderSummary => {
+            if let Some((_, node, _, _)) = active_info {
+                let summary = format!(
+                    "{} | Path: {} | Total Size: {} (Direct: {}) | Files: {} ({} direct) | Subfolders: {} ({} total)",
+                    node.name,
+                    node.full_path.display(),
+                    format_bytes(node.total_bytes),
+                    format_bytes(node.direct_bytes),
+                    format_number(node.total_file_count),
+                    format_number(node.direct_file_count),
+                    node.children.len(),
+                    node.total_dir_count
+                );
+                platform.0.copy_to_clipboard(&summary);
+                state.status_toast = Some(("Copied folder specs summary".into(), now, false));
+            }
+        }
+        Action::ClearFilters => {
+            ui.search_query.clear();
+            ui.file_filter.clear();
+            ui.selected_category = None;
+            ui.highlight_file = None;
+            state.status_toast = Some(("Cleared search & file filters".into(), now, false));
+        }
+
+        // ---- VIEW ----
+        Action::ToggleFilesDrawer => {
+            ui.drawer_open = !ui.drawer_open;
+        }
+        Action::InspectSpecsTab => {
+            ui.drawer_open = true;
+            ui.drawer_tab = DrawerTab::Specs;
+        }
+        Action::ToggleSubtreeDirect => {
+            state.direct_only = !state.direct_only;
+            tex_cache.clear(images);
+            state.needs_rebuild = true;
+        }
+        Action::ToggleSystemDirs => {
+            state.include_system = !state.include_system;
+            state.is_scanning = true;
+            let _ = fs_cmd.0.send(WatcherCommand::Rescan {
+                include_system: state.include_system,
+                include_symlinks: state.include_symlinks,
+            });
+        }
+        Action::ToggleSymlinks => {
+            state.include_symlinks = !state.include_symlinks;
+            state.is_scanning = true;
+            let _ = fs_cmd.0.send(WatcherCommand::Rescan {
+                include_system: state.include_system,
+                include_symlinks: state.include_symlinks,
+            });
+        }
+        Action::ToggleMinimapPin => {
+            ui.minimap_pinned = !ui.minimap_pinned;
+        }
+        Action::ToggleLegend => {
+            ui.show_legend = !ui.show_legend;
+        }
+        Action::ZoomIn => {
+            state.target_camera_z = (state.target_camera_z - 2.2).max(MIN_CAMERA_Z);
+        }
+        Action::ZoomOut => {
+            state.target_camera_z = (state.target_camera_z + 2.2).min(MAX_CAMERA_Z);
+        }
+        Action::CenterResetView => {
+            state.target_camera_z = DEFAULT_CAMERA_Z;
+            state.target_camera_pan = Vec2::ZERO;
+        }
+
+        // ---- TERMINAL ----
+        Action::OpenPowerShell => {
+            let dir = active_info.map(|(_, n, _, _)| n.full_path).unwrap_or(current_root);
+            platform.0.open_terminal(&dir, TerminalKind::Primary, false);
+            state.status_toast = Some((format!("Opened terminal in {}", dir.display()), now, false));
+        }
+        Action::OpenPowerShellAdmin => {
+            let dir = active_info.map(|(_, n, _, _)| n.full_path).unwrap_or(current_root);
+            platform.0.open_terminal(&dir, TerminalKind::Primary, true);
+            state.status_toast = Some((format!("Launching Admin terminal in {}", dir.display()), now, false));
+        }
+        Action::OpenCmd => {
+            let dir = active_info.map(|(_, n, _, _)| n.full_path).unwrap_or(current_root);
+            platform.0.open_terminal(&dir, TerminalKind::Secondary, false);
+            state.status_toast = Some((format!("Opened shell in {}", dir.display()), now, false));
+        }
+        Action::OpenCmdAdmin => {
+            let dir = active_info.map(|(_, n, _, _)| n.full_path).unwrap_or(current_root);
+            platform.0.open_terminal(&dir, TerminalKind::Secondary, true);
+            state.status_toast = Some((format!("Launching Admin shell in {}", dir.display()), now, false));
+        }
+        Action::OpenWindowsTerminal => {
+            let dir = active_info.map(|(_, n, _, _)| n.full_path).unwrap_or(current_root);
+            platform.0.open_terminal(&dir, TerminalKind::Modern, false);
+            state.status_toast = Some((format!("Opened terminal in {}", dir.display()), now, false));
+        }
+        Action::OpenWindowsTerminalAdmin => {
+            let dir = active_info.map(|(_, n, _, _)| n.full_path).unwrap_or(current_root);
+            platform.0.open_terminal(&dir, TerminalKind::Modern, true);
+            state.status_toast = Some((format!("Launching Admin terminal in {}", dir.display()), now, false));
+        }
+        Action::OpenInalterm => {
+            let dir = active_info.map(|(_, n, _, _)| n.full_path).unwrap_or(current_root);
+            match platform.0.open_inalterm(&dir, false) {
+                Ok(_) => {
+                    state.status_toast =
+                        Some((format!("Opened Inalterm in {}", dir.display()), now, false));
+                }
+                Err(err) => state.status_toast = Some((err, now, true)),
+            }
+        }
+        Action::OpenInaltermAdmin => {
+            let dir = active_info.map(|(_, n, _, _)| n.full_path).unwrap_or(current_root);
+            match platform.0.open_inalterm(&dir, true) {
+                Ok(_) => {
+                    state.status_toast = Some((
+                        format!("Launching Admin Inalterm in {}", dir.display()),
+                        now,
+                        false,
+                    ));
+                }
+                Err(err) => state.status_toast = Some((err, now, true)),
+            }
+        }
+        Action::OpenPowerShellRoot => {
+            platform.0.open_terminal(&current_root, TerminalKind::Primary, false);
+            state.status_toast = Some((format!("Opened terminal in {}", current_root.display()), now, false));
+        }
+        Action::OpenPowerShellRootAdmin => {
+            platform.0.open_terminal(&current_root, TerminalKind::Primary, true);
+            state.status_toast = Some((format!("Launching Admin terminal in {}", current_root.display()), now, false));
+        }
+
+        // ---- HELP ----
+        Action::OpenHotkeyStation => {
+            ui.show_hotkey_station = !ui.show_hotkey_station;
+        }
+        Action::OpenHelpControls => {
+            ui.show_help_controls = !ui.show_help_controls;
+        }
+    }
+}
+
+fn request_set_root(
+    new_root: PathBuf,
+    platform: &PlatformHandle,
+    ui: &mut UiState,
+    state: &mut VoxelWorldState,
+    fs_cmd: &FsCommandSender,
+    now: f64,
+) {
+    if platform.0.is_root_drive(&new_root) {
+        ui.pending_warn_root = Some(new_root);
+        return;
+    }
+    apply_new_root(new_root, ui, state, fs_cmd, now);
+}
+
+fn apply_new_root(
+    new_root: PathBuf,
+    ui: &mut UiState,
+    state: &mut VoxelWorldState,
+    fs_cmd: &FsCommandSender,
+    now: f64,
+) {
+    ui.record_recent_root(&new_root);
+    state.is_scanning = true;
+    state.status_toast = Some((
+        format!("Loading root folder {}…", new_root.display()),
+        now,
+        false,
+    ));
+    let _ = fs_cmd.0.send(WatcherCommand::SetRoot {
+        root_path: new_root,
+        include_system: state.include_system,
+        include_symlinks: state.include_symlinks,
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_modals(
+    ctx: &egui::Context,
+    platform: &PlatformHandle,
+    ui: &mut UiState,
+    state: &mut VoxelWorldState,
+    hotkeys: &mut HotkeyStore,
+    current_root_path: &Path,
+    fs_cmd: &FsCommandSender,
+    now: f64,
+) -> Option<(PathBuf, bool)> {
+    let mut chosen_root: Option<(PathBuf, bool)> = None;
+    let cfg_dir = platform.0.config_dir();
+
+    // 🌐 Linux Virtual Folders Manager (FUSE & virtio-fs)
+    if ui.show_virtual_folders_modal && platform.0.supports_virtual_folders() {
+        let mut open = ui.show_virtual_folders_modal;
+        egui::Window::new("🌐 Virtual Folders (FUSE / virtio-fs)")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_width(560.0)
+            .default_height(500.0)
+            .anchor(egui::Align2::LEFT_TOP, [16.0, 82.0])
+            .show(ctx, |w| {
+                w.horizontal(|h| {
+                    h.label(
+                        egui::RichText::new("ACTIVE FUSE & VIRTIO-FS MOUNTS")
+                            .monospace()
+                            .size(10.5)
+                            .strong()
+                            .color(c32(52, 211, 153, 255)),
+                    );
+                    h.with_layout(egui::Layout::right_to_left(egui::Align::Center), |r| {
+                        if r.small_button("↻ Refresh Mounts").clicked() {
+                            ui.vfs_mounts_cache = platform.0.list_virtual_mounts();
+                        }
+                    });
+                });
+                w.add_space(4.0);
+
+                egui::ScrollArea::vertical()
+                    .id_salt("vfs_mounts_scroll")
+                    .max_height(155.0)
+                    .show(w, |sc| {
+                        if ui.vfs_mounts_cache.is_empty() {
+                            sc.label(
+                                egui::RichText::new("No active FUSE or virtio-fs mounts detected in /proc/mounts.")
+                                    .size(11.5)
+                                    .color(c32(148, 163, 184, 255)),
+                            );
+                        } else {
+                            let mounts = ui.vfs_mounts_cache.clone();
+                            for m in mounts {
+                                egui::Frame::NONE
+                                    .fill(c32(15, 23, 42, 175))
+                                    .corner_radius(egui::CornerRadius::same(7))
+                                    .inner_margin(egui::Margin::symmetric(9, 6))
+                                    .show(sc, |row| {
+                                        row.horizontal(|h| {
+                                            h.label(
+                                                egui::RichText::new(format!("[{}]", m.badge))
+                                                    .monospace()
+                                                    .strong()
+                                                    .size(10.5)
+                                                    .color(if m.badge == "virtio-fs" {
+                                                        c32(192, 132, 252, 255)
+                                                    } else {
+                                                        c32(52, 211, 153, 255)
+                                                    }),
+                                            );
+                                            h.vertical(|v| {
+                                                v.label(
+                                                    egui::RichText::new(
+                                                        m.mount_point.to_string_lossy().as_ref(),
+                                                    )
+                                                    .monospace()
+                                                    .size(11.5),
+                                                );
+                                                v.label(
+                                                    egui::RichText::new(format!(
+                                                        "{} · source: {}",
+                                                        m.fs_type, m.source
+                                                    ))
+                                                    .monospace()
+                                                    .size(10.0)
+                                                    .color(c32(100, 116, 139, 255)),
+                                                );
+                                            });
+                                            h.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |r| {
+                                                    if r.small_button("Unmount").clicked() {
+                                                        match platform.0.unmount_virtual_folder(&m.mount_point) {
+                                                            Ok(msg) => {
+                                                                state.status_toast = Some((msg, now, false));
+                                                                ui.vfs_mounts_cache = platform.0.list_virtual_mounts();
+                                                                let _ = fs_cmd.0.send(WatcherCommand::Rescan {
+                                                                    include_system: state.include_system,
+                                                                    include_symlinks: state.include_symlinks,
+                                                                });
+                                                            }
+                                                            Err(err) => {
+                                                                state.status_toast = Some((err, now, true));
+                                                            }
+                                                        }
+                                                    }
+                                                    if r.small_button("Open Root").clicked() {
+                                                        chosen_root = Some((m.mount_point.clone(), false));
+                                                        ui.show_virtual_folders_modal = false;
+                                                    }
+                                                },
+                                            );
+                                        });
+                                    });
+                                sc.add_space(3.0);
+                            }
+                        }
+                    });
+
+                w.add_space(8.0);
+                w.separator();
+                w.add_space(4.0);
+
+                w.label(
+                    egui::RichText::new("CREATE / MOUNT A VIRTUAL FOLDER")
+                        .monospace()
+                        .size(10.5)
+                        .strong()
+                        .color(c32(56, 189, 248, 255)),
+                );
+                w.add_space(4.0);
+                w.horizontal_wrapped(|modes| {
+                    modes.selectable_value(&mut ui.vfs_mode, VirtualFolderMode::FuseOverlay, "FUSE Merged Overlay");
+                    modes.selectable_value(&mut ui.vfs_mode, VirtualFolderMode::FuseBind, "FUSE Bind Mirror");
+                    modes.selectable_value(&mut ui.vfs_mode, VirtualFolderMode::VirtioFs, "virtio-fs Host Share");
+                    modes.selectable_value(&mut ui.vfs_mode, VirtualFolderMode::SymlinkCollection, "Symlink Virtual Folder");
+                });
+                w.add_space(6.0);
+
+                w.horizontal(|r| {
+                    r.label("Virtual Folder / Mountpoint:");
+                    r.add(
+                        egui::TextEdit::singleline(&mut ui.vfs_mount_input)
+                            .desired_width(340.0)
+                            .hint_text("/home/user/virtual/merged-work"),
+                    );
+                });
+
+                match ui.vfs_mode {
+                    VirtualFolderMode::FuseOverlay | VirtualFolderMode::SymlinkCollection => {
+                        w.label(
+                            egui::RichText::new("Source folders (comma-separated):")
+                                .size(11.5)
+                                .color(c32(148, 163, 184, 255)),
+                        );
+                        w.add(
+                            egui::TextEdit::singleline(&mut ui.vfs_sources_input)
+                                .desired_width(560.0)
+                                .hint_text("/path/folderA, /path/folderB"),
+                        );
+                    }
+                    VirtualFolderMode::FuseBind => {
+                        w.horizontal(|r| {
+                            r.label("Source Folder:");
+                            r.add(
+                                egui::TextEdit::singleline(&mut ui.vfs_sources_input)
+                                    .desired_width(420.0)
+                                    .hint_text("/path/to/source"),
+                            );
+                        });
+                    }
+                    VirtualFolderMode::VirtioFs => {
+                        w.horizontal(|r| {
+                            r.label("virtio-fs Tag:");
+                            r.add(
+                                egui::TextEdit::singleline(&mut ui.vfs_tag_input)
+                                    .desired_width(240.0)
+                                    .hint_text("e.g. work_share"),
+                            );
+                        });
+                    }
+                }
+
+                w.add_space(8.0);
+                if w.button("🚀 Create & Mount Virtual Folder").clicked() {
+                    let mount_pt = PathBuf::from(ui.vfs_mount_input.trim());
+                    let sources: Vec<PathBuf> = ui
+                        .vfs_sources_input
+                        .split(',')
+                        .map(|s| s.trim())
+                        .filter(|s| !s.is_empty())
+                        .map(PathBuf::from)
+                        .collect();
+                    let spec = match ui.vfs_mode {
+                        VirtualFolderMode::FuseOverlay => VirtualFolderSpec::FuseOverlay {
+                            mount_point: mount_pt.clone(),
+                            sources,
+                        },
+                        VirtualFolderMode::FuseBind => VirtualFolderSpec::FuseBind {
+                            mount_point: mount_pt.clone(),
+                            source: sources.into_iter().next().unwrap_or_default(),
+                        },
+                        VirtualFolderMode::VirtioFs => VirtualFolderSpec::VirtioFs {
+                            mount_point: mount_pt.clone(),
+                            tag: ui.vfs_tag_input.trim().to_string(),
+                        },
+                        VirtualFolderMode::SymlinkCollection => VirtualFolderSpec::SymlinkCollection {
+                            folder_path: mount_pt.clone(),
+                            targets: sources,
+                        },
+                    };
+                    match platform.0.create_virtual_folder(spec) {
+                        Ok(msg) => {
+                            state.status_toast = Some((msg, now, false));
+                            ui.vfs_mounts_cache = platform.0.list_virtual_mounts();
+                            let _ = fs_cmd.0.send(WatcherCommand::Rescan {
+                                include_system: state.include_system,
+                                include_symlinks: state.include_symlinks,
+                            });
+                        }
+                        Err(err) => {
+                            state.status_toast = Some((err, now, true));
+                        }
+                    }
+                }
+            });
+        if !open {
+            ui.show_virtual_folders_modal = false;
+        }
+    }
+
+    // 🏷 File Type Rules & Multi-Tier Classification Inspector Modal
+    if ui.show_file_rules_modal {
+        let mut open = ui.show_file_rules_modal;
+        let mut rules_changed = false;
+
+        egui::Window::new("🏷 File Type Rules & Auto-Classifier")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_width(560.0)
+            .default_height(490.0)
+            .anchor(egui::Align2::LEFT_TOP, [16.0, 82.0])
+            .show(ctx, |w| {
+                // Live 5-tier classification summary
+                if let Some(ref tree) = state.tree {
+                    let st = &tree.classification_stats;
+                    egui::Frame::NONE
+                        .fill(c32(15, 23, 42, 185))
+                        .corner_radius(egui::CornerRadius::same(8))
+                        .inner_margin(egui::Margin::same(10))
+                        .show(w, |box_ui| {
+                            box_ui.label(
+                                egui::RichText::new("5-TIER AUTOMATIC CLASSIFICATION BREAKDOWN")
+                                    .monospace()
+                                    .size(10.5)
+                                    .strong()
+                                    .color(c32(56, 189, 248, 255)),
+                            );
+                            box_ui.add_space(5.0);
+                            box_ui.horizontal_wrapped(|r| {
+                                r.spacing_mut().item_spacing = egui::vec2(12.0, 4.0);
+                                for (lbl, val, col) in [
+                                    ("Custom", st.by_custom, c32(251, 191, 36, 255)),
+                                    ("Curated", st.by_curated, c32(56, 189, 248, 255)),
+                                    ("MIME (1,000+)", st.by_mime, c32(52, 211, 153, 255)),
+                                    ("OS Lookup", st.by_os_lookup, c32(192, 132, 252, 255)),
+                                    ("Magic Bytes", st.by_magic_bytes, c32(45, 212, 191, 255)),
+                                    ("Still Other", st.remaining_other, c32(148, 163, 184, 255)),
+                                ] {
+                                    r.label(
+                                        egui::RichText::new(format!(
+                                            "{lbl}: {}",
+                                            format_number(val)
+                                        ))
+                                        .monospace()
+                                        .size(11.0)
+                                        .color(col),
+                                    );
+                                }
+                            });
+                        });
+                }
+
+                w.add_space(8.0);
+
+                // Add a custom extension rule
+                w.horizontal(|add| {
+                    add.label(egui::RichText::new("Assign extension:").size(12.0));
+                    add.add(
+                        egui::TextEdit::singleline(&mut ui.new_rule_ext)
+                            .desired_width(110.0)
+                            .hint_text(".ext (e.g. .xyz)"),
+                    );
+                    egui::ComboBox::from_id_salt("new_rule_cat_combo")
+                        .selected_text(ui.new_rule_cat.label())
+                        .width(130.0)
+                        .show_ui(add, |cb| {
+                            for cat in ALL_CATEGORIES {
+                                cb.selectable_value(&mut ui.new_rule_cat, cat, cat.label());
+                            }
+                        });
+                    if add.button("+ Add Rule").clicked() {
+                        let clean = ui
+                            .new_rule_ext
+                            .trim()
+                            .trim_start_matches('.')
+                            .to_ascii_lowercase();
+                        if !clean.is_empty() {
+                            ui.custom_ext_rules.insert(clean, ui.new_rule_cat);
+                            ui.new_rule_ext.clear();
+                            rules_changed = true;
+                        }
+                    }
+                });
+
+                w.add_space(6.0);
+                w.separator();
+
+                egui::ScrollArea::vertical()
+                    .max_height(300.0)
+                    .show(w, |sc| {
+                        // Section A: User Custom Rules
+                        sc.label(
+                            egui::RichText::new(format!(
+                                "YOUR CUSTOM RULES ({})",
+                                ui.custom_ext_rules.len()
+                            ))
+                            .monospace()
+                            .size(10.5)
+                            .color(c32(251, 191, 36, 255)),
+                        );
+                        if ui.custom_ext_rules.is_empty() {
+                            sc.label(
+                                egui::RichText::new(
+                                    "No custom overrides yet. Assign any extension above or from 'Still in Other' below.",
+                                )
+                                .size(11.0)
+                                .color(c32(100, 116, 139, 255)),
+                            );
+                        } else {
+                            let mut sorted: Vec<(String, Category)> = ui
+                                .custom_ext_rules
+                                .iter()
+                                .map(|(k, v)| (k.clone(), *v))
+                                .collect();
+                            sorted.sort_by(|a, b| a.0.cmp(&b.0));
+                            let mut to_remove: Option<String> = None;
+                            for (ext, cat) in sorted {
+                                sc.horizontal(|row| {
+                                    row.label(
+                                        egui::RichText::new(format!(".{ext}"))
+                                            .monospace()
+                                            .strong()
+                                            .size(12.0),
+                                    );
+                                    row.label("→");
+                                    row.label(
+                                        egui::RichText::new(cat.label())
+                                            .color(rgb32(cat.rgb()))
+                                            .strong()
+                                            .size(12.0),
+                                    );
+                                    row.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |r| {
+                                            if r.small_button("Remove").clicked() {
+                                                to_remove = Some(ext.clone());
+                                            }
+                                        },
+                                    );
+                                });
+                            }
+                            if let Some(rem) = to_remove {
+                                ui.custom_ext_rules.remove(&rem);
+                                rules_changed = true;
+                            }
+                        }
+
+                        sc.add_space(10.0);
+                        sc.separator();
+
+                        // Section B: Unknown extensions still in `Other`
+                        if let Some(ref tree) = state.tree {
+                            let mut others: Vec<(&String, &u64)> = tree
+                                .classification_stats
+                                .other_extensions
+                                .iter()
+                                .collect();
+                            others.sort_by(|a, b| b.1.cmp(a.1).then_with(|| a.0.cmp(b.0)));
+
+                            sc.label(
+                                egui::RichText::new(format!(
+                                    "EXTENSIONS STILL IN 'OTHER' ({} unique)",
+                                    others.len()
+                                ))
+                                .monospace()
+                                .size(10.5)
+                                .color(c32(148, 163, 184, 255)),
+                            );
+
+                            if others.is_empty() {
+                                sc.label(
+                                    egui::RichText::new(
+                                        "Every file in the current root was recognized automatically!",
+                                    )
+                                    .size(11.5)
+                                    .color(c32(52, 211, 153, 255)),
+                                );
+                            } else {
+                                for (ext_disp, cnt) in others.into_iter().take(60) {
+                                    sc.horizontal(|row| {
+                                        row.label(
+                                            egui::RichText::new(format!("{ext_disp}"))
+                                                .monospace()
+                                                .size(11.5)
+                                                .color(c32(226, 232, 240, 255)),
+                                        );
+                                        row.label(
+                                            egui::RichText::new(format!(
+                                                "({} files)",
+                                                format_number(*cnt)
+                                            ))
+                                            .monospace()
+                                            .size(10.5)
+                                            .color(c32(100, 116, 139, 255)),
+                                        );
+                                        if ext_disp != "(none)" {
+                                            row.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |r| {
+                                                    let clean = ext_disp.trim_start_matches('.').to_string();
+                                                    egui::ComboBox::from_id_salt(format!("assign_{clean}"))
+                                                        .selected_text("Assign to…")
+                                                        .width(118.0)
+                                                        .show_ui(r, |cb| {
+                                                            for cat in ALL_CATEGORIES {
+                                                                if cat == Category::Other {
+                                                                    continue;
+                                                                }
+                                                                if cb.selectable_label(false, cat.label()).clicked() {
+                                                                    ui.custom_ext_rules.insert(clean.clone(), cat);
+                                                                    rules_changed = true;
+                                                                }
+                                                            }
+                                                        });
+                                                },
+                                            );
+                                        }
+                                    });
+                                }
+                            }
+                        }
+                    });
+
+                w.separator();
+                w.label(
+                    egui::RichText::new(format!(
+                        "Rules file: {}",
+                        custom_rules_path(&cfg_dir).display()
+                    ))
+                    .monospace()
+                    .size(10.0)
+                    .color(c32(100, 116, 139, 255)),
+                );
+            });
+
+        if rules_changed {
+            let _ = save_custom_rules(&cfg_dir, &ui.custom_ext_rules);
+            state.is_scanning = true;
+            state.status_toast = Some(("Updated file type rules — rescanning…".into(), now, false));
+            let _ = fs_cmd.0.send(WatcherCommand::UpdateCustomRules {
+                rules: ui.custom_ext_rules.clone(),
+                include_system: state.include_system,
+                include_symlinks: state.include_symlinks,
+            });
+        }
+
+        if !open {
+            ui.show_file_rules_modal = false;
+        }
+    }
+
+    // ⌨ Hotkey Assigning Station Modal
+    if ui.show_hotkey_station {
+        let mut open = ui.show_hotkey_station;
+        egui::Window::new("⌨ Hotkey Assigning Station")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_width(640.0)
+            .default_height(520.0)
+            .anchor(egui::Align2::LEFT_TOP, [16.0, 82.0])
+            .show(ctx, |w| {
+                w.horizontal(|top| {
+                    top.add(
+                        egui::TextEdit::singleline(&mut ui.hotkey_filter)
+                            .desired_width(260.0)
+                            .hint_text("Filter actions or assigned keys…"),
+                    );
+                    top.with_layout(egui::Layout::right_to_left(egui::Align::Center), |r| {
+                        if r.button("↺ Reset All Defaults").clicked() {
+                            hotkeys.recording_action = None;
+                            hotkeys.reset_all_to_defaults(true);
+                        }
+                    });
+                });
+
+                w.add_space(6.0);
+                // Category filter bar
+                w.horizontal_wrapped(|cats| {
+                    if cats
+                        .selectable_label(ui.hotkey_category.is_none(), "All")
+                        .clicked()
+                    {
+                        ui.hotkey_category = None;
+                    }
+                    for cat in ALL_HOTKEY_CATEGORIES {
+                        if cats
+                            .selectable_label(ui.hotkey_category == Some(cat), cat.label())
+                            .clicked()
+                        {
+                            ui.hotkey_category = Some(cat);
+                        }
+                    }
+                });
+
+                if let Some(rec) = hotkeys.recording_action {
+                    w.add_space(5.0);
+                    egui::Frame::NONE
+                        .fill(c32(120, 53, 15, 160))
+                        .stroke(egui::Stroke::new(1.0_f32, c32(245, 158, 11, 220)))
+                        .corner_radius(egui::CornerRadius::same(7))
+                        .inner_margin(egui::Margin::symmetric(10, 6))
+                        .show(w, |banner| {
+                            banner.horizontal(|h| {
+                                h.label(
+                                    egui::RichText::new(format!(
+                                        "● Listening for hotkey for '{}' — press any key combo (Ctrl / Alt / Shift + Key), or Esc to cancel",
+                                        rec.label()
+                                    ))
+                                    .strong()
+                                    .size(11.5)
+                                    .color(c32(254, 243, 199, 255)),
+                                );
+                            });
+                        });
+                }
+
+                w.add_space(6.0);
+                w.separator();
+
+                let q = ui.hotkey_filter.trim().to_ascii_lowercase();
+                egui::ScrollArea::vertical()
+                    .max_height(355.0)
+                    .show(w, |sc| {
+                        for action in ALL_ACTIONS {
+                            if let Some(cat) = ui.hotkey_category {
+                                if action.category() != cat {
+                                    continue;
+                                }
+                            }
+                            let cur_label = hotkeys.label_for(action);
+                            if !q.is_empty()
+                                && !action.label().to_ascii_lowercase().contains(&q)
+                                && !action.category().label().to_ascii_lowercase().contains(&q)
+                                && !cur_label.to_ascii_lowercase().contains(&q)
+                            {
+                                continue;
+                            }
+
+                            let is_recording = hotkeys.recording_action == Some(action);
+                            let conflicts = hotkeys.conflicts_for(action);
+
+                            egui::Frame::NONE
+                                .fill(if is_recording {
+                                    c32(69, 39, 12, 175)
+                                } else {
+                                    c32(15, 23, 42, 165)
+                                })
+                                .corner_radius(egui::CornerRadius::same(7))
+                                .inner_margin(egui::Margin::symmetric(10, 6))
+                                .show(sc, |row| {
+                                    row.horizontal(|h| {
+                                        // Category badge
+                                        h.label(
+                                            egui::RichText::new(format!(
+                                                "[{}]",
+                                                action.category().label()
+                                            ))
+                                            .monospace()
+                                            .size(10.0)
+                                            .color(c32(100, 116, 139, 255)),
+                                        );
+
+                                        // Action title + conflict warning if any
+                                        h.vertical(|v| {
+                                            v.label(
+                                                egui::RichText::new(action.label())
+                                                    .size(12.0)
+                                                    .color(c32(241, 245, 249, 255)),
+                                            );
+                                            if !conflicts.is_empty() {
+                                                let names = conflicts
+                                                    .iter()
+                                                    .map(|c| c.label())
+                                                    .collect::<Vec<_>>()
+                                                    .join(", ");
+                                                v.label(
+                                                    egui::RichText::new(format!(
+                                                        "⚠ Duplicate binding with: {names}"
+                                                    ))
+                                                    .size(10.0)
+                                                    .color(c32(251, 191, 36, 255)),
+                                                );
+                                            }
+                                        });
+
+                                        h.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |r| {
+                                                if r.small_button("↺")
+                                                    .on_hover_text("Reset this hotkey to default")
+                                                    .clicked()
+                                                {
+                                                    hotkeys.recording_action = None;
+                                                    hotkeys.reset_one(action);
+                                                }
+                                                if r.small_button("Clear")
+                                                    .on_hover_text("Unbind this action")
+                                                    .clicked()
+                                                {
+                                                    hotkeys.recording_action = None;
+                                                    hotkeys.set(action, None);
+                                                }
+
+                                                let key_text = if is_recording {
+                                                    "Press key…".to_string()
+                                                } else if cur_label.is_empty() {
+                                                    "Unbound".to_string()
+                                                } else {
+                                                    cur_label.clone()
+                                                };
+                                                let bind_btn = egui::Button::new(
+                                                    egui::RichText::new(key_text)
+                                                        .monospace()
+                                                        .strong()
+                                                        .size(11.5)
+                                                        .color(if is_recording {
+                                                            c32(254, 243, 199, 255)
+                                                        } else if cur_label.is_empty() {
+                                                            c32(100, 116, 139, 255)
+                                                        } else {
+                                                            c32(56, 189, 248, 255)
+                                                        }),
+                                                )
+                                                .min_size(egui::vec2(118.0, 22.0))
+                                                .fill(if is_recording {
+                                                    c32(245, 158, 11, 90)
+                                                } else {
+                                                    c32(15, 23, 42, 235)
+                                                })
+                                                .stroke(egui::Stroke::new(
+                                                    1.0_f32,
+                                                    if is_recording {
+                                                        c32(245, 158, 11, 230)
+                                                    } else if !conflicts.is_empty() {
+                                                        c32(245, 158, 11, 180)
+                                                    } else {
+                                                        c32(56, 189, 248, 110)
+                                                    },
+                                                ));
+                                                if r.add(bind_btn)
+                                                    .on_hover_text("Click then press any key combo to assign")
+                                                    .clicked()
+                                                {
+                                                    hotkeys.recording_action = if is_recording {
+                                                        None
+                                                    } else {
+                                                        Some(action)
+                                                    };
+                                                }
+                                            },
+                                        );
+                                    });
+                                });
+                            sc.add_space(3.0);
+                        }
+                    });
+
+                w.separator();
+                w.horizontal(|foot| {
+                    let info = if hotkeys.last_status.is_empty() {
+                        format!("Config: {}", hotkeys.config_path.display())
+                    } else {
+                        hotkeys.last_status.clone()
+                    };
+                    foot.label(
+                        egui::RichText::new(info)
+                            .monospace()
+                            .size(10.0)
+                            .color(c32(100, 116, 139, 255)),
+                    );
+                });
+            });
+        if !open {
+            hotkeys.recording_action = None;
+            ui.show_hotkey_station = false;
+        }
+    }
+
+    // Warning confirmation before scanning a root drive (C:\, D:\, etc.)
+    if let Some(warn_path) = ui.pending_warn_root.clone() {
+        let mut keep_open = true;
+        egui::Window::new("⚠ Warning: Scanning a Root Drive")
+            .open(&mut keep_open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .frame(
+                egui::Frame::window(&ctx.style())
+                    .fill(c32(22, 16, 12, 246))
+                    .stroke(egui::Stroke::new(1.5_f32, c32(245, 158, 11, 210))),
+            )
+            .show(ctx, |w| {
+                w.set_width(450.0);
+                w.label(
+                    egui::RichText::new(format!(
+                        "You selected the root drive: {}",
+                        warn_path.display()
+                    ))
+                    .strong()
+                    .size(13.5)
+                    .color(c32(253, 224, 71, 255)),
+                );
+                w.add_space(6.0);
+                w.label(
+                    egui::RichText::new(
+                        "Recursively scanning and live-watching an entire drive can traverse hundreds of thousands of system folders and files. This may be very slow and use high CPU, disk, and memory.",
+                    )
+                    .size(12.0)
+                    .color(c32(226, 232, 240, 255)),
+                );
+                w.add_space(6.0);
+                w.label(
+                    egui::RichText::new(
+                        "Tip: For fast, responsive exploration, choose a specific folder (such as C:\\Work or a project directory) instead.",
+                    )
+                    .size(11.5)
+                    .color(c32(148, 163, 184, 255)),
+                );
+                w.add_space(12.0);
+                w.horizontal(|btns| {
+                    let cancel_btn = egui::Button::new(
+                        egui::RichText::new("Cancel (Recommended)").strong(),
+                    )
+                    .fill(c32(30, 58, 138, 140))
+                    .stroke(egui::Stroke::new(1.0_f32, c32(56, 189, 248, 180)));
+                    if btns.add(cancel_btn).clicked() {
+                        ui.pending_warn_root = None;
+                    }
+
+                    if btns.button("📂 Pick a Subfolder Instead…").clicked() {
+                        ui.pending_warn_root = None;
+                        ui.browse_in_progress = true;
+                        platform
+                            .0
+                            .spawn_folder_picker(warn_path.clone(), ui.browse_tx.clone());
+                    }
+
+                    let proceed_btn = egui::Button::new(
+                        egui::RichText::new("⚠ Scan Drive Anyway")
+                            .color(c32(254, 226, 226, 255)),
+                    )
+                    .fill(c32(127, 29, 29, 175))
+                    .stroke(egui::Stroke::new(1.0_f32, c32(248, 113, 113, 200)));
+                    if btns.add(proceed_btn).clicked() {
+                        chosen_root = Some((warn_path.clone(), true));
+                        ui.pending_warn_root = None;
+                    }
+                });
+            });
+        if !keep_open {
+            ui.pending_warn_root = None;
+        }
+    }
+
+    // Set Parent / Root Folder by Path Modal
+    if ui.show_set_root_modal {
+        let mut open = ui.show_set_root_modal;
+        egui::Window::new("Set Parent / Root Folder")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::LEFT_TOP, [16.0, 82.0])
+            .show(ctx, |w| {
+                w.set_width(440.0);
+                w.label(
+                    egui::RichText::new(
+                        "Enter any folder path on your PC to become the root voxel (watched live):",
+                    )
+                    .color(c32(148, 163, 184, 255)),
+                );
+                w.add_space(6.0);
+                let resp = w.add(
+                    egui::TextEdit::singleline(&mut ui.set_root_input)
+                        .desired_width(420.0)
+                        .hint_text(r"e.g. C:\Work or D:\Projects"),
+                );
+                let enter_pressed =
+                    resp.lost_focus() && ctx.input(|i| i.key_pressed(egui::Key::Enter));
+
+                w.add_space(6.0);
+                w.horizontal_wrapped(|q| {
+                    q.label(
+                        egui::RichText::new("Quick:")
+                            .size(11.0)
+                            .color(c32(100, 116, 139, 255)),
+                    );
+                    for (lbl, preset_path) in platform.0.quick_root_presets() {
+                        if q.small_button(lbl).clicked() {
+                            ui.set_root_input = preset_path.to_string_lossy().to_string();
+                        }
+                    }
+                    if let Some(ref tree) = state.tree {
+                        let active = tree.node(state.active_id.min(tree.nodes.len() - 1));
+                        if q.small_button("Current Voxel").clicked() {
+                            ui.set_root_input = active.full_path.to_string_lossy().to_string();
+                        }
+                    }
+                    if q.small_button("📂 Browse…").clicked() {
+                        ui.browse_in_progress = true;
+                        platform
+                            .0
+                            .spawn_folder_picker(current_root_path.to_path_buf(), ui.browse_tx.clone());
+                        ui.show_set_root_modal = false;
+                    }
+                });
+
+                w.add_space(10.0);
+                w.horizontal(|btns| {
+                    if btns.button("Set Root Folder").clicked() || enter_pressed {
+                        let trimmed = ui.set_root_input.trim().trim_matches('"');
+                        let pb = PathBuf::from(trimmed);
+                        if pb.exists() && pb.is_dir() {
+                            chosen_root = Some((pb, false));
+                            ui.show_set_root_modal = false;
+                        } else {
+                            state.status_toast = Some((
+                                format!("Folder does not exist: {trimmed}"),
+                                now,
+                                true,
+                            ));
+                        }
+                    }
+                    if btns.button("Cancel").clicked() {
+                        ui.show_set_root_modal = false;
+                    }
+                });
+            });
+        if !open {
+            ui.show_set_root_modal = false;
+        }
+    }
+
+    // Help -> Controls & Shortcuts Modal
+    if ui.show_help_controls {
+        let mut open = ui.show_help_controls;
+        egui::Window::new("Controls & Shortcuts")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::RIGHT_TOP, [-14.0, 82.0])
+            .show(ctx, |w| {
+                w.set_width(420.0);
+                let items = [
+                    ("Click any 90° Pipe / Neighbor", "Ride camera along pipe to that folder"),
+                    ("Click Active Voxel Face / F / Space", "Spin voxel 180° (Front ↔ Back Specs)"),
+                    ("Hold Active Voxel + Drag UP/DOWN/SIDE", "Turn cube in place to inspect Bottom / Top / Side faces"),
+                    ("Hold Mouse Wheel + Drag", "1:1 XY pan + opens interactive Pan Minimap"),
+                    ("Click / Drag inside Minimap", "Move camera directly to that map region"),
+                    ("M  or  Snap button", "Pin Minimap / snap back to focused voxel"),
+                    ("Mouse Wheel Scroll", "Zoom straight in / out"),
+                    ("0  or  Center button", "Reset pan and zoom to active voxel"),
+                    ("← / →  (or A / D)", "Ride Left / Right pipe (A–Z siblings)"),
+                    ("↑ / Enter  (or W)", "Ride Top 90° pipe into child folder"),
+                    ("↓ / Backspace  (or S)", "Ride Bottom pipe to parent folder"),
+                    ("Alt+← / Alt+→", "Navigate back / forward in history"),
+                    ("Ctrl+F", "Search folders and files"),
+                    ("I", "Toggle Files & 6-Faces Specs panel"),
+                    ("F5", "Force rescan root folder (live OS watch is always on)"),
+                ];
+                egui::Grid::new("help_shortcuts_grid")
+                    .num_columns(2)
+                    .spacing([14.0, 6.0])
+                    .show(w, |g| {
+                        for (k, v) in items {
+                            g.label(
+                                egui::RichText::new(k)
+                                    .monospace()
+                                    .strong()
+                                    .size(11.5)
+                                    .color(c32(56, 189, 248, 255)),
+                            );
+                            g.label(
+                                egui::RichText::new(v)
+                                    .size(11.5)
+                                    .color(c32(226, 232, 240, 255)),
+                            );
+                            g.end_row();
+                        }
+                    });
+            });
+        ui.show_help_controls = open;
+    }
+
+    // Help -> About Modal
+    if ui.show_about_modal {
+        let mut open = ui.show_about_modal;
+        egui::Window::new("About VEXPL")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |w| {
+                w.set_width(360.0);
+                w.label(
+                    egui::RichText::new("VEXPL · Voxel-Based File Explorer")
+                        .strong()
+                        .size(16.0),
+                );
+                w.add_space(4.0);
+                w.label("6-sided 3D voxel folder visualizer with strictly 90° clickable pipes, fixed straight-ahead camera, in-place 180° flip inspection, and real-time OS hot updates.");
+                w.add_space(8.0);
+                w.label(
+                    egui::RichText::new(format!(
+                        "Platform: {}\nRoot: {}\nLive Hot Updates Received: {}\nEngine: Rust + Bevy 0.15 + egui + notify",
+                        platform.0.os_name(),
+                        current_root_path.display(),
+                        state.hot_update_count
+                    ))
+                    .monospace()
+                    .size(11.0)
+                    .color(c32(148, 163, 184, 255)),
+                );
+                w.add_space(8.0);
+                w.separator();
+                w.add_space(4.0);
+                if let Some(ref rf) = ui.rustyfiles_exe {
+                    w.label(
+                        egui::RichText::new(format!(
+                            "⚡ RustyFiles Integration Active ({})",
+                            rf.display()
+                        ))
+                        .monospace()
+                        .size(10.5)
+                        .color(c32(52, 211, 153, 255)),
+                    );
+                } else {
+                    w.horizontal_wrapped(|r| {
+                        r.label(
+                            egui::RichText::new(
+                                "Optional companion (not required): pairs seamlessly with",
+                            )
+                            .size(11.0)
+                            .color(c32(148, 163, 184, 255)),
+                        );
+                        r.hyperlink_to(
+                            "RustyFiles",
+                            "https://github.com/gelenmedya/rustyfiles",
+                        );
+                        r.label(
+                            egui::RichText::new(
+                                "for zero-freeze tabs, dual panes, and browsing archives as folders.",
+                            )
+                            .size(11.0)
+                            .color(c32(148, 163, 184, 255)),
+                        );
+                    });
+                }
+            });
+        ui.show_about_modal = open;
+    }
+
+    chosen_root
+}
+
+fn render_pan_minimap(
+    ctx: &egui::Context,
+    state: &mut VoxelWorldState,
+    ui: &mut UiState,
+    active_name: &str,
+    root_id: NodeId,
+) {
+    let screen = ctx.screen_rect();
+    let map_w = 276.0_f32;
+    let map_h = 192.0_f32;
+    let win_w = map_w + 22.0; // includes frame margin
+    let win_h = map_h + 102.0;
+    let edge_pad = 14.0_f32;
+    let snap_threshold = 42.0_f32;
+
+    let min_x_screen = screen.left() + if ui.drawer_open { 408.0 } else { edge_pad };
+    let max_x_screen = (screen.right() - edge_pad - win_w).max(min_x_screen);
+    let min_y_screen = screen.top() + 82.0;
+    let max_y_screen = (screen.bottom() - win_h - 14.0).max(min_y_screen);
+
+    // Default spot: inline with the Right-side widgets column in the bottom-right corner
+    let mut pos = ui
+        .minimap_pos
+        .unwrap_or_else(|| egui::pos2(max_x_screen, max_y_screen));
+
+    if !ui.minimap_dragging {
+        match ui.minimap_dock {
+            MinimapDock::Left => pos.x = min_x_screen,
+            MinimapDock::Right => pos.x = max_x_screen,
+            MinimapDock::Floating => {}
+        }
+    }
+    pos.x = pos.x.clamp(min_x_screen, max_x_screen);
+    pos.y = pos.y.clamp(min_y_screen, max_y_screen);
+
+    // Show magnetic snap edge guide rail while dragging near Left or Right edge
+    if ui.minimap_dragging {
+        let fg = ctx.layer_painter(egui::LayerId::new(
+            egui::Order::Tooltip,
+            egui::Id::new("minimap_snap_guide"),
+        ));
+        let near_left = (pos.x - min_x_screen).abs() <= snap_threshold;
+        let near_right = (max_x_screen - pos.x).abs() <= snap_threshold;
+        if near_left {
+            let guide = egui::Rect::from_min_max(
+                egui::pos2(min_x_screen - 8.0, min_y_screen),
+                egui::pos2(min_x_screen - 3.0, screen.bottom() - 18.0),
+            );
+            fg.rect_filled(guide, egui::CornerRadius::same(3), c32(56, 189, 248, 220));
+        } else if near_right {
+            let rx = max_x_screen + win_w + 4.0;
+            let guide = egui::Rect::from_min_max(
+                egui::pos2(rx, min_y_screen),
+                egui::pos2(rx + 5.0, screen.bottom() - 18.0),
+            );
+            fg.rect_filled(guide, egui::CornerRadius::same(3), c32(56, 189, 248, 220));
+        }
+    }
+
+    let area_resp = egui::Area::new(egui::Id::new("pan_minimap_window"))
+        .fixed_pos(pos)
+        .order(egui::Order::Foreground)
+        .show(ctx, |area| {
+            egui::Frame::window(area.style())
+                .fill(c32(9, 14, 28, 238))
+                .stroke(egui::Stroke::new(
+                    1.2_f32,
+                    if ui.minimap_dragging || state.is_panning {
+                        c32(56, 189, 248, 230)
+                    } else {
+                        c32(148, 163, 184, 90)
+                    },
+                ))
+                .inner_margin(egui::Margin::same(10))
+                .show(area, |box_ui| {
+                    box_ui.set_width(map_w);
+
+                    // Draggable header bar (drag to move minimap anywhere; snaps to left/right edges!)
+                    let (hdr_rect, hdr_resp) = box_ui.allocate_exact_size(
+                        egui::vec2(map_w, 22.0),
+                        egui::Sense::drag(),
+                    );
+                    if hdr_resp.hovered() || hdr_resp.dragged() {
+                        ctx.set_cursor_icon(egui::CursorIcon::Grab);
+                    }
+                    if hdr_resp.dragged() {
+                        ui.minimap_dragging = true;
+                        let d = hdr_resp.drag_delta();
+                        pos.x = (pos.x + d.x).clamp(min_x_screen, max_x_screen);
+                        pos.y = (pos.y + d.y).clamp(min_y_screen, max_y_screen);
+                        ui.minimap_dock = MinimapDock::Floating;
+                    } else if hdr_resp.drag_stopped() {
+                        ui.minimap_dragging = false;
+                        // Magnetic edge snapping when released near Left or Right edge
+                        if (pos.x - min_x_screen).abs() <= snap_threshold {
+                            pos.x = min_x_screen;
+                            ui.minimap_dock = MinimapDock::Left;
+                        } else if (max_x_screen - pos.x).abs() <= snap_threshold {
+                            pos.x = max_x_screen;
+                            ui.minimap_dock = MinimapDock::Right;
+                        } else {
+                            ui.minimap_dock = MinimapDock::Floating;
+                        }
+                    }
+
+                    // Render header controls cleanly inside hdr_rect
+                    let mut hdr_ui = box_ui.new_child(
+                        egui::UiBuilder::new()
+                            .max_rect(hdr_rect)
+                            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                    );
+                    hdr_ui.spacing_mut().item_spacing = egui::vec2(6.0, 2.0);
+
+                    let dock_tag = match ui.minimap_dock {
+                        MinimapDock::Left => "L",
+                        MinimapDock::Right => "R",
+                        MinimapDock::Floating => "•",
+                    };
+                    let status_dot = if state.is_panning {
+                        egui::RichText::new("⋮⋮ ● PANNING").color(c32(56, 189, 248, 255))
+                    } else {
+                        egui::RichText::new(format!("⋮⋮ MAP [{dock_tag}]"))
+                            .color(c32(203, 213, 225, 255))
+                    };
+                    hdr_ui
+                        .label(status_dot.monospace().strong().size(10.5))
+                        .on_hover_text("Drag header to move minimap (snaps to left/right edges)");
+
+                    hdr_ui.label(
+                        egui::RichText::new(format!(
+                            "X {:+.1} Y {:+.1}",
+                            state.camera_pan.x, state.camera_pan.y
+                        ))
+                        .monospace()
+                        .size(10.0)
+                        .color(c32(148, 163, 184, 255)),
+                    );
+
+                    hdr_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |r| {
+                        let pin_btn = egui::Button::new(
+                            egui::RichText::new(if ui.minimap_pinned { "📌" } else { "📍" })
+                                .size(11.0),
+                        )
+                        .fill(if ui.minimap_pinned {
+                            c32(56, 189, 248, 65)
+                        } else {
+                            c32(30, 41, 59, 160)
+                        });
+                        if r.add(pin_btn)
+                            .on_hover_text("Pin/unpin Pan Minimap (M)")
+                            .clicked()
+                        {
+                            ui.minimap_pinned = !ui.minimap_pinned;
+                        }
+                        let away_from_default = ui.minimap_dock != MinimapDock::Right
+                            || (pos.y - max_y_screen).abs() > 8.0;
+                        if away_from_default
+                            && r.small_button("↩")
+                                .on_hover_text("Return minimap to default bottom-right inline corner")
+                                .clicked()
+                        {
+                            ui.minimap_dock = MinimapDock::Right;
+                            pos = egui::pos2(max_x_screen, max_y_screen);
+                        }
+                    });
+
+                    box_ui.add_space(4.0);
+                    render_minimap_canvas_and_footer(
+                        box_ui,
+                        state,
+                        active_name,
+                        root_id,
+                        map_w,
+                        map_h,
+                    );
+                });
+        });
+
+    let _ = area_resp;
+    ui.minimap_pos = Some(pos);
+}
+
+fn render_minimap_canvas_and_footer(
+    box_ui: &mut egui::Ui,
+    state: &mut VoxelWorldState,
+    active_name: &str,
+    root_id: NodeId,
+    map_w: f32,
+    map_h: f32,
+) {
+                    // Compute world bounding box covering all visible voxels + current camera frustum
+                    let fov_rad = 42.0_f32.to_radians();
+                    let view_h = 2.0 * state.camera_z * (fov_rad * 0.5).tan();
+                    let view_w = view_h * state.viewport_aspect;
+
+                    let mut min_x = -8.0_f32;
+                    let mut max_x = 8.0_f32;
+                    let mut min_y = -6.0_f32;
+                    let mut max_y = 6.0_f32;
+
+                    for n in &state.minimap_nodes {
+                        let hs = n.size * 0.5 + 1.5;
+                        min_x = min_x.min(n.pos.x - hs);
+                        max_x = max_x.max(n.pos.x + hs);
+                        min_y = min_y.min(n.pos.y - hs);
+                        max_y = max_y.max(n.pos.y + hs);
+                    }
+                    min_x = min_x.min(state.camera_pan.x - view_w * 0.55);
+                    max_x = max_x.max(state.camera_pan.x + view_w * 0.55);
+                    min_y = min_y.min(state.camera_pan.y - view_h * 0.55);
+                    max_y = max_y.max(state.camera_pan.y + view_h * 0.55);
+
+                    let span_x = (max_x - min_x).max(6.0);
+                    let span_y = (max_y - min_y).max(6.0);
+                    let center_x = (min_x + max_x) * 0.5;
+                    let center_y = (min_y + max_y) * 0.5;
+
+                    let (rect, resp) = box_ui.allocate_exact_size(
+                        egui::vec2(map_w, map_h),
+                        egui::Sense::click_and_drag(),
+                    );
+                    let painter = box_ui.painter_at(rect);
+
+                    // Dark tactical map canvas background
+                    painter.rect_filled(
+                        rect,
+                        egui::CornerRadius::same(7),
+                        c32(6, 10, 20, 255),
+                    );
+                    painter.rect_stroke(
+                        rect,
+                        egui::CornerRadius::same(7),
+                        egui::Stroke::new(1.0_f32, c32(51, 65, 85, 160)),
+                        egui::StrokeKind::Inside,
+                    );
+
+                    // Uniform scale so aspect ratio is preserved cleanly
+                    let pad = 12.0_f32;
+                    let scale = ((rect.width() - pad * 2.0) / span_x)
+                        .min((rect.height() - pad * 2.0) / span_y);
+
+                    let world_to_map = |wx: f32, wy: f32| -> egui::Pos2 {
+                        egui::pos2(
+                            rect.center().x + (wx - center_x) * scale,
+                            rect.center().y - (wy - center_y) * scale,
+                        )
+                    };
+                    let map_to_world = |p: egui::Pos2| -> Vec2 {
+                        Vec2::new(
+                            center_x + (p.x - rect.center().x) / scale,
+                            center_y - (p.y - rect.center().y) / scale,
+                        )
+                    };
+
+                    // Subtle grid crosshairs through origin (focused voxel)
+                    let origin_pt = world_to_map(0.0, 0.0);
+                    painter.line_segment(
+                        [
+                            egui::pos2(rect.left() + 4.0, origin_pt.y),
+                            egui::pos2(rect.right() - 4.0, origin_pt.y),
+                        ],
+                        egui::Stroke::new(1.0_f32, c32(30, 41, 59, 150)),
+                    );
+                    painter.line_segment(
+                        [
+                            egui::pos2(origin_pt.x, rect.top() + 4.0),
+                            egui::pos2(origin_pt.x, rect.bottom() - 4.0),
+                        ],
+                        egui::Stroke::new(1.0_f32, c32(30, 41, 59, 150)),
+                    );
+
+                    // 1. Draw all 90° orthogonal pipes
+                    for pipe in &state.minimap_pipes {
+                        let p0 = world_to_map(pipe.start.x, pipe.start.y);
+                        let p1 = world_to_map(pipe.end.x, pipe.end.y);
+                        painter.line_segment(
+                            [p0, p1],
+                            egui::Stroke::new(
+                                2.0_f32,
+                                c32(pipe.rgb[0], pipe.rgb[1], pipe.rgb[2], 195),
+                            ),
+                        );
+                    }
+
+                    // 2. Draw all voxel nodes as info-rich mini voxel cubes (Name + Size + File Count)
+                    let hover_pos = resp.hover_pos();
+                    let mut hovered_node_label: Option<String> = None;
+                    let mut double_clicked_node: Option<NodeId> = None;
+
+                    // Compute nearest horizontal/vertical center spacing so cubes expand to a readable
+                    // mini-card size without overlapping neighboring cubes!
+                    let mut min_dx_px = 76.0_f32;
+                    let mut min_dy_px = 52.0_f32;
+                    for (i, a) in state.minimap_nodes.iter().enumerate() {
+                        let pa = world_to_map(a.pos.x, a.pos.y);
+                        for b in state.minimap_nodes.iter().skip(i + 1) {
+                            let pb = world_to_map(b.pos.x, b.pos.y);
+                            let dx = (pa.x - pb.x).abs();
+                            let dy = (pa.y - pb.y).abs();
+                            if dy < 16.0 && dx > 1.0 {
+                                min_dx_px = min_dx_px.min(dx);
+                            }
+                            if dx < 28.0 && dy > 1.0 {
+                                min_dy_px = min_dy_px.min(dy);
+                            }
+                        }
+                    }
+                    let max_tile_w = (min_dx_px - 4.0).clamp(14.0, 68.0);
+                    let max_tile_h = (min_dy_px - 4.0).clamp(14.0, 44.0);
+
+                    for n in &state.minimap_nodes {
+                        let c = world_to_map(n.pos.x, n.pos.y);
+                        let raw_side = (n.size * scale).max(12.0);
+                        let target_w = if n.is_active { 62.0 } else { 54.0 };
+                        let target_h = if n.is_active { 38.0 } else { 34.0 };
+                        let tile_w = raw_side.max(target_w).min(max_tile_w);
+                        let tile_h = raw_side.max(target_h).min(max_tile_h);
+                        let nrect = egui::Rect::from_center_size(c, egui::vec2(tile_w, tile_h));
+
+                        let is_hovered = hover_pos
+                            .map(|hp| nrect.expand(3.0).contains(hp))
+                            .unwrap_or(false);
+                        if is_hovered {
+                            hovered_node_label = Some(format!(
+                                "{} · {}f · {} (2× click focus)",
+                                truncate_str(&n.name, 14),
+                                format_number(n.total_file_count),
+                                format_bytes(n.total_bytes),
+                            ));
+                            if resp.double_clicked() && !n.is_active {
+                                double_clicked_node = Some(n.node_id);
+                            }
+                        }
+
+                        // Dark voxel cube interior + colored top accent strip + glowing border
+                        let bg = if n.is_active {
+                            c32(12, 42, 68, 245)
+                        } else if is_hovered {
+                            c32(22, 34, 58, 245)
+                        } else {
+                            c32(11, 18, 34, 240)
+                        };
+                        let accent_col = if n.is_active {
+                            c32(56, 189, 248, 255)
+                        } else {
+                            c32(n.rgb[0], n.rgb[1], n.rgb[2], 235)
+                        };
+                        painter.rect_filled(nrect, egui::CornerRadius::same(3), bg);
+                        if tile_h >= 18.0 {
+                            let cap = egui::Rect::from_min_max(
+                                nrect.left_top(),
+                                egui::pos2(nrect.right(), nrect.top() + 2.5),
+                            );
+                            painter.rect_filled(cap, egui::CornerRadius::same(2), accent_col);
+                        }
+                        painter.rect_stroke(
+                            nrect,
+                            egui::CornerRadius::same(3),
+                            egui::Stroke::new(
+                                if n.is_active || is_hovered { 1.5_f32 } else { 1.0_f32 },
+                                if is_hovered {
+                                    c32(248, 250, 252, 250)
+                                } else {
+                                    accent_col
+                                },
+                            ),
+                            egui::StrokeKind::Inside,
+                        );
+                        if n.is_active {
+                            painter.rect_stroke(
+                                nrect.expand(2.0),
+                                egui::CornerRadius::same(4),
+                                egui::Stroke::new(1.2_f32, c32(248, 250, 252, 225)),
+                                egui::StrokeKind::Outside,
+                            );
+                        }
+
+                        // Render Name (with 📦 for compressed folders), Size, and File Count directly inside the voxel cube!
+                        let clip_painter = painter.with_clip_rect(nrect.shrink(1.5));
+                        let max_chars = ((tile_w - 4.0) / 4.8).floor().max(3.0) as usize;
+                        let disp_cube_name = if n.is_archive {
+                            format!("📦{}", n.name)
+                        } else {
+                            n.name.clone()
+                        };
+                        if tile_h >= 30.0 && tile_w >= 34.0 {
+                            let name_txt = truncate_str(&disp_cube_name, max_chars);
+                            let size_txt = format_bytes(n.total_bytes);
+                            let files_txt = format!("{} files", format_number(n.total_file_count));
+                            clip_painter.text(
+                                egui::pos2(nrect.center().x, nrect.top() + 4.0),
+                                egui::Align2::CENTER_TOP,
+                                name_txt,
+                                egui::FontId::proportional(8.5),
+                                c32(248, 250, 252, 255),
+                            );
+                            clip_painter.text(
+                                egui::pos2(nrect.center().x, nrect.center().y + 1.0),
+                                egui::Align2::CENTER_CENTER,
+                                size_txt,
+                                egui::FontId::monospace(7.5),
+                                accent_col,
+                            );
+                            clip_painter.text(
+                                egui::pos2(nrect.center().x, nrect.bottom() - 2.0),
+                                egui::Align2::CENTER_BOTTOM,
+                                truncate_str(&files_txt, max_chars + 2),
+                                egui::FontId::monospace(7.0),
+                                c32(148, 163, 184, 255),
+                            );
+                        } else if tile_h >= 20.0 && tile_w >= 26.0 {
+                            let name_txt = truncate_str(&disp_cube_name, max_chars);
+                            let meta_txt = format!(
+                                "{}·{}f",
+                                format_bytes(n.total_bytes).replace(' ', ""),
+                                format_number(n.total_file_count)
+                            );
+                            clip_painter.text(
+                                egui::pos2(nrect.center().x, nrect.top() + 3.0),
+                                egui::Align2::CENTER_TOP,
+                                name_txt,
+                                egui::FontId::proportional(7.5),
+                                c32(248, 250, 252, 255),
+                            );
+                            clip_painter.text(
+                                egui::pos2(nrect.center().x, nrect.bottom() - 2.0),
+                                egui::Align2::CENTER_BOTTOM,
+                                truncate_str(&meta_txt, max_chars + 2),
+                                egui::FontId::monospace(6.8),
+                                accent_col,
+                            );
+                        }
+                    }
+
+                    // 3. Draw live Camera Viewport Rectangle + center reticle
+                    let cam_center = world_to_map(state.camera_pan.x, state.camera_pan.y);
+                    let cam_rect = egui::Rect::from_center_size(
+                        cam_center,
+                        egui::vec2((view_w * scale).max(10.0), (view_h * scale).max(8.0)),
+                    );
+                    painter.rect_filled(
+                        cam_rect,
+                        egui::CornerRadius::same(3),
+                        c32(56, 189, 248, 28),
+                    );
+                    painter.rect_stroke(
+                        cam_rect,
+                        egui::CornerRadius::same(3),
+                        egui::Stroke::new(1.6_f32, c32(56, 189, 248, 235)),
+                        egui::StrokeKind::Inside,
+                    );
+                    painter.circle_filled(cam_center, 2.6, c32(248, 250, 252, 240));
+
+                    // Click or drag anywhere inside the minimap to bring camera to that map region!
+                    if let Some(nid) = double_clicked_node {
+                        state.navigate_to(nid);
+                    } else if resp.clicked() || resp.dragged() {
+                        if let Some(p) = resp.interact_pointer_pos() {
+                            let target_xy = map_to_world(p);
+                            state.target_camera_pan.x = target_xy.x.clamp(-80.0, 80.0);
+                            state.target_camera_pan.y = target_xy.y.clamp(-50.0, 50.0);
+                            if resp.dragged() {
+                                state.camera_pan = state.target_camera_pan;
+                            }
+                        }
+                    }
+
+                    box_ui.add_space(5.0);
+
+                    // Hover readout / hint line
+                    let hint_line = if let Some(detail) = hovered_node_label {
+                        detail
+                    } else {
+                        "Click/drag map to move · Drag header to dock L/R".to_string()
+                    };
+                    box_ui.label(
+                        egui::RichText::new(truncate_str(&hint_line, 44))
+                            .monospace()
+                            .size(9.5)
+                            .color(c32(148, 163, 184, 255)),
+                    );
+
+                    box_ui.add_space(5.0);
+
+                    // Footer Controls: Snap to Focused Voxel + Snap to Root + Reset Zoom
+                    box_ui.horizontal_wrapped(|foot| {
+                        foot.spacing_mut().item_spacing = egui::vec2(5.0, 2.0);
+
+                        let snap_btn = egui::Button::new(
+                            egui::RichText::new(format!(
+                                "⌖ {}",
+                                truncate_str(active_name, 11)
+                            ))
+                            .strong()
+                            .size(11.0)
+                            .color(c32(248, 250, 252, 255)),
+                        )
+                        .fill(c32(14, 116, 144, 165))
+                        .stroke(egui::Stroke::new(1.0_f32, c32(56, 189, 248, 210)));
+
+                        if foot
+                            .add(snap_btn)
+                            .on_hover_text("Snap camera back onto the focused voxel node (0)")
+                            .clicked()
+                        {
+                            state.target_camera_pan = Vec2::ZERO;
+                        }
+
+                        let at_root = state.active_id == root_id;
+                        let root_btn = egui::Button::new(
+                            egui::RichText::new("🏠 Root")
+                                .strong()
+                                .size(11.0)
+                                .color(c32(243, 232, 255, 255)),
+                        )
+                        .fill(c32(88, 28, 135, 145))
+                        .stroke(egui::Stroke::new(1.0_f32, c32(192, 132, 252, 195)));
+
+                        if foot
+                            .add(root_btn)
+                            .on_hover_text("Jump to the Root voxel node and snap camera to center (Home)")
+                            .clicked()
+                        {
+                            if at_root {
+                                state.target_camera_pan = Vec2::ZERO;
+                            } else {
+                                state.set_active_immediate(root_id);
+                            }
+                        }
+
+                        foot.with_layout(egui::Layout::right_to_left(egui::Align::Center), |r| {
+                            if r.button("1:1")
+                                .on_hover_text("Reset both pan and zoom to default (0)")
+                                .clicked()
+                            {
+                                state.target_camera_pan = Vec2::ZERO;
+                                state.target_camera_z = DEFAULT_CAMERA_Z;
+                            }
+                        });
+                    });
+}

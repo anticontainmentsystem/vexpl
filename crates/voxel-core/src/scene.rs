@@ -1,0 +1,1871 @@
+use crate::scanner::{format_bytes, format_number, NodeId, ScannedTree};
+use crate::textures::{FaceKind, VoxelTextureCache};
+use bevy::prelude::*;
+use std::collections::HashMap;
+use std::f32::consts::{FRAC_PI_2, PI};
+
+pub const ACTIVE_VOXEL_SIZE: f32 = 2.30;
+pub const SIBLING_VOXEL_SIZE: f32 = 1.90;
+pub const CHILD_VOXEL_SIZE: f32 = 1.84;
+pub const PARENT_VOXEL_SIZE: f32 = 1.90;
+
+pub const CHILD_ROW_Y: f32 = 3.55;
+pub const CHILD_BUS_Y: f32 = 2.02;
+pub const PARENT_FIRST_Y: f32 = -3.55;
+
+pub const DEFAULT_CAMERA_Z: f32 = 10.6;
+pub const MIN_CAMERA_Z: f32 = 5.2;
+pub const MAX_CAMERA_Z: f32 = 26.0;
+
+#[derive(Component)]
+pub struct MainCamera;
+
+#[derive(Component)]
+pub struct SceneRootEntity;
+
+#[derive(Component)]
+pub struct ActiveVoxelSpinner;
+
+#[derive(Component)]
+pub struct PipeVisual {
+    pub route_targets: Vec<NodeId>,
+    pub base_color: Color,
+    pub glass_material: Handle<StandardMaterial>,
+    pub core_material: Handle<StandardMaterial>,
+}
+
+#[derive(Component)]
+pub struct VoxelEdgeVisual {
+    pub node_id: NodeId,
+    pub base_color: Color,
+    pub material: Handle<StandardMaterial>,
+}
+
+#[derive(Debug, Clone)]
+pub struct HitTarget {
+    pub kind: HitKind,
+    pub aabb_min: Vec3,
+    pub aabb_max: Vec3,
+}
+
+#[derive(Debug, Clone)]
+pub enum HitKind {
+    ActiveVoxel,
+    Pipe {
+        target_id: NodeId,
+        waypoints: Vec<Vec2>,
+        direction_label: String,
+    },
+    NeighborVoxel {
+        target_id: NodeId,
+        waypoints: Vec<Vec2>,
+        direction_label: String,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct HoverInfo {
+    pub title: String,
+    pub meta: String,
+    pub hint: String,
+    pub screen_pos: Vec2,
+}
+
+#[derive(Debug, Clone)]
+pub struct PipeTravelAnim {
+    pub target_id: NodeId,
+    pub waypoints: Vec<Vec2>,
+    pub seg_lengths: Vec<f32>,
+    pub total_length: f32,
+    pub start_pan: Vec2,
+    pub elapsed: f32,
+    pub duration: f32,
+}
+
+impl PipeTravelAnim {
+    pub fn new(target_id: NodeId, raw_waypoints: Vec<Vec2>, start_pan: Vec2) -> Self {
+        // Collapse zero-length duplicate points
+        let mut waypoints: Vec<Vec2> = Vec::with_capacity(raw_waypoints.len());
+        for pt in raw_waypoints {
+            if waypoints.last().map_or(true, |last| last.distance(pt) > 0.01) {
+                waypoints.push(pt);
+            }
+        }
+        let mut seg_lengths = Vec::new();
+        let mut total_length = 0.0f32;
+        for w in waypoints.windows(2) {
+            let len = w[0].distance(w[1]);
+            seg_lengths.push(len);
+            total_length += len;
+        }
+        // Smooth, brisk constant-feeling travel time scaled gently by pipe length
+        let duration = (0.34 + total_length * 0.048).clamp(0.38, 1.05);
+        Self {
+            target_id,
+            waypoints,
+            seg_lengths,
+            total_length: total_length.max(0.001),
+            start_pan,
+            elapsed: 0.0,
+            duration,
+        }
+    }
+
+    pub fn sample_xy(&self, t01: f32) -> Vec2 {
+        if self.waypoints.is_empty() {
+            return Vec2::ZERO;
+        }
+        if self.waypoints.len() == 1 {
+            return self.waypoints[0];
+        }
+        // Smooth cubic ease-in-out along total orthogonal pipe distance
+        let eased = if t01 < 0.5 {
+            4.0 * t01 * t01 * t01
+        } else {
+            1.0 - (-2.0 * t01 + 2.0).powi(3) * 0.5
+        };
+        let target_dist = eased * self.total_length;
+        let mut accum = 0.0f32;
+        for (i, &seg_len) in self.seg_lengths.iter().enumerate() {
+            if accum + seg_len >= target_dist || i + 1 == self.seg_lengths.len() {
+                let local_t = if seg_len > 0.0001 {
+                    ((target_dist - accum) / seg_len).clamp(0.0, 1.0)
+                } else {
+                    1.0
+                };
+                return self.waypoints[i].lerp(self.waypoints[i + 1], local_t);
+            }
+            accum += seg_len;
+        }
+        *self.waypoints.last().unwrap()
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum VoxelRotAnim {
+    /// Clean 180° spin around Y between Front and Back
+    SpinY {
+        start_angle: f32,
+        end_angle: f32,
+        target_face: FaceKind,
+        elapsed: f32,
+        duration: f32,
+    },
+    /// Smooth quaternion slerp snap onto any of the 6 upright faces
+    Snap {
+        start: Quat,
+        end: Quat,
+        target_face: FaceKind,
+        elapsed: f32,
+        duration: f32,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct VoxelDragState {
+    pub start_cursor: Vec2,
+    pub start_face: FaceKind,
+    pub snapped: bool,
+}
+
+pub fn face_upright_rotation(face: FaceKind) -> Quat {
+    match face {
+        FaceKind::Front => Quat::IDENTITY,
+        FaceKind::Back => Quat::from_rotation_y(PI),
+        FaceKind::Bottom => Quat::from_rotation_x(-FRAC_PI_2),
+        FaceKind::Top => Quat::from_rotation_x(FRAC_PI_2),
+        FaceKind::Left => Quat::from_rotation_y(FRAC_PI_2),
+        FaceKind::Right => Quat::from_rotation_y(-FRAC_PI_2),
+    }
+}
+
+pub fn face_label(face: FaceKind) -> &'static str {
+    match face {
+        FaceKind::Front => "Front (Contents)",
+        FaceKind::Back => "Back (Size & Specs)",
+        FaceKind::Bottom => "Bottom (Anchor & Parent)",
+        FaceKind::Top => "Top (Subtree Map)",
+        FaceKind::Left => "Left (Create)",
+        FaceKind::Right => "Right (Open & Edit)",
+    }
+}
+
+#[derive(Clone, Copy)]
+enum CardinalDir {
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
+fn next_face_for_swipe(current: FaceKind, dir: CardinalDir) -> FaceKind {
+    match (current, dir) {
+        (FaceKind::Front, CardinalDir::Up) => FaceKind::Bottom,
+        (FaceKind::Front, CardinalDir::Down) => FaceKind::Top,
+        (FaceKind::Front, CardinalDir::Left) => FaceKind::Right,
+        (FaceKind::Front, CardinalDir::Right) => FaceKind::Left,
+
+        (FaceKind::Bottom, CardinalDir::Down) => FaceKind::Front,
+        (FaceKind::Bottom, CardinalDir::Up) => FaceKind::Back,
+        (FaceKind::Bottom, CardinalDir::Left) => FaceKind::Right,
+        (FaceKind::Bottom, CardinalDir::Right) => FaceKind::Left,
+
+        (FaceKind::Top, CardinalDir::Up) => FaceKind::Front,
+        (FaceKind::Top, CardinalDir::Down) => FaceKind::Back,
+        (FaceKind::Top, CardinalDir::Left) => FaceKind::Right,
+        (FaceKind::Top, CardinalDir::Right) => FaceKind::Left,
+
+        (FaceKind::Left, CardinalDir::Left) => FaceKind::Front,
+        (FaceKind::Left, CardinalDir::Right) => FaceKind::Back,
+        (FaceKind::Left, CardinalDir::Up) => FaceKind::Bottom,
+        (FaceKind::Left, CardinalDir::Down) => FaceKind::Top,
+
+        (FaceKind::Right, CardinalDir::Right) => FaceKind::Front,
+        (FaceKind::Right, CardinalDir::Left) => FaceKind::Back,
+        (FaceKind::Right, CardinalDir::Up) => FaceKind::Bottom,
+        (FaceKind::Right, CardinalDir::Down) => FaceKind::Top,
+
+        (FaceKind::Back, CardinalDir::Up) => FaceKind::Bottom,
+        (FaceKind::Back, CardinalDir::Down) => FaceKind::Top,
+        (FaceKind::Back, CardinalDir::Left) => FaceKind::Left,
+        (FaceKind::Back, CardinalDir::Right) => FaceKind::Right,
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct MinimapNode {
+    pub node_id: NodeId,
+    pub name: String,
+    pub pos: Vec2,
+    pub size: f32,
+    pub rgb: [u8; 3],
+    pub total_bytes: u64,
+    pub total_file_count: u64,
+    pub is_archive: bool,
+    pub is_active: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct MinimapPipe {
+    pub start: Vec2,
+    pub end: Vec2,
+    pub rgb: [u8; 3],
+}
+
+#[derive(Resource)]
+pub struct VoxelWorldState {
+    pub tree: Option<ScannedTree>,
+    pub active_id: NodeId,
+    pub active_rel_path: String,
+    pub direct_only: bool,
+    pub include_system: bool,
+    pub include_symlinks: bool,
+    pub active_face: FaceKind,
+    pub face_just_snapped: Option<FaceKind>,
+    pub active_flipped: bool,
+    pub voxel_rotation: Quat,
+    pub rot_anim: Option<VoxelRotAnim>,
+    pub voxel_drag: Option<VoxelDragState>,
+    pub pipe_travel: Option<PipeTravelAnim>,
+    pub camera_z: f32,
+    pub target_camera_z: f32,
+    pub camera_pan: Vec2,
+    pub target_camera_pan: Vec2,
+    pub is_panning: bool,
+    pub last_pan_cursor: Option<Vec2>,
+    pub viewport_aspect: f32,
+    pub needs_rebuild: bool,
+    pub hit_targets: Vec<HitTarget>,
+    pub route_map: HashMap<NodeId, Vec<Vec2>>,
+    pub minimap_nodes: Vec<MinimapNode>,
+    pub minimap_pipes: Vec<MinimapPipe>,
+    pub hover: Option<HoverInfo>,
+    pub last_hot_update_time: Option<f64>,
+    pub hot_update_count: u64,
+    pub ui_wants_pointer: bool,
+    pub ui_blocks_pan: bool,
+    pub ui_wants_keyboard: bool,
+    pub history_back: Vec<String>,
+    pub history_forward: Vec<String>,
+    pub status_toast: Option<(String, f64, bool)>,
+    pub is_scanning: bool,
+}
+
+impl Default for VoxelWorldState {
+    fn default() -> Self {
+        Self {
+            tree: None,
+            active_id: 0,
+            active_rel_path: String::new(),
+            direct_only: false,
+            include_system: false,
+            include_symlinks: true,
+            active_face: FaceKind::Front,
+            face_just_snapped: None,
+            active_flipped: false,
+            voxel_rotation: Quat::IDENTITY,
+            rot_anim: None,
+            voxel_drag: None,
+            pipe_travel: None,
+            camera_z: DEFAULT_CAMERA_Z,
+            target_camera_z: DEFAULT_CAMERA_Z,
+            camera_pan: Vec2::ZERO,
+            target_camera_pan: Vec2::ZERO,
+            is_panning: false,
+            last_pan_cursor: None,
+            viewport_aspect: 16.0 / 9.0,
+            needs_rebuild: false,
+            hit_targets: Vec::new(),
+            route_map: HashMap::new(),
+            minimap_nodes: Vec::new(),
+            minimap_pipes: Vec::new(),
+            hover: None,
+            last_hot_update_time: None,
+            hot_update_count: 0,
+            ui_wants_pointer: false,
+            ui_blocks_pan: false,
+            ui_wants_keyboard: false,
+            history_back: Vec::new(),
+            history_forward: Vec::new(),
+            status_toast: None,
+            is_scanning: true,
+        }
+    }
+}
+
+impl VoxelWorldState {
+    pub fn trigger_flip(&mut self) {
+        if self.pipe_travel.is_some() {
+            return;
+        }
+        self.voxel_drag = None;
+        if self.active_face == FaceKind::Front {
+            self.active_face = FaceKind::Back;
+            self.face_just_snapped = Some(FaceKind::Back);
+            self.active_flipped = true;
+            self.rot_anim = Some(VoxelRotAnim::SpinY {
+                start_angle: 0.0,
+                end_angle: PI,
+                target_face: FaceKind::Back,
+                elapsed: 0.0,
+                duration: 0.44,
+            });
+        } else if self.active_face == FaceKind::Back {
+            self.active_face = FaceKind::Front;
+            self.active_flipped = false;
+            self.rot_anim = Some(VoxelRotAnim::SpinY {
+                start_angle: PI,
+                end_angle: 2.0 * PI,
+                target_face: FaceKind::Front,
+                elapsed: 0.0,
+                duration: 0.44,
+            });
+        } else {
+            // Currently showing Bottom, Top, Left, or Right -> smoothly snap back to Front
+            self.snap_to_face(FaceKind::Front, 0.30);
+        }
+    }
+
+    pub fn snap_to_face(&mut self, face: FaceKind, duration: f32) {
+        self.active_face = face;
+        self.face_just_snapped = Some(face);
+        self.active_flipped = face == FaceKind::Back;
+        self.rot_anim = Some(VoxelRotAnim::Snap {
+            start: self.voxel_rotation,
+            end: face_upright_rotation(face),
+            target_face: face,
+            elapsed: 0.0,
+            duration,
+        });
+    }
+
+    pub fn navigate_to(&mut self, target_id: NodeId) {
+        if self.active_id == target_id && self.pipe_travel.is_none() {
+            return;
+        }
+        if let Some(waypoints) = self.route_map.get(&target_id).cloned() {
+            let start_pan = self.camera_pan;
+            self.pipe_travel = Some(PipeTravelAnim::new(target_id, waypoints, start_pan));
+            self.target_camera_pan = Vec2::ZERO;
+            self.is_panning = false;
+            self.last_pan_cursor = None;
+            self.voxel_drag = None;
+            self.rot_anim = None;
+        } else {
+            // Instant jump (e.g. from search or distant breadcrumb)
+            self.pipe_travel = None;
+            self.set_active_immediate(target_id);
+        }
+    }
+
+    pub fn set_active_immediate(&mut self, id: NodeId) {
+        self.set_active_with_history(id, true);
+    }
+
+    pub fn set_active_with_history(&mut self, id: NodeId, record_history: bool) {
+        if let Some(ref tree) = self.tree {
+            if id < tree.nodes.len() {
+                let next_rel = tree.node(id).rel_path.clone();
+                if record_history && next_rel != self.active_rel_path {
+                    self.history_back.push(self.active_rel_path.clone());
+                    if self.history_back.len() > 64 {
+                        self.history_back.remove(0);
+                    }
+                    self.history_forward.clear();
+                }
+                self.active_id = id;
+                self.active_rel_path = next_rel;
+                self.active_face = FaceKind::Front;
+                self.active_flipped = false;
+                self.voxel_rotation = Quat::IDENTITY;
+                self.rot_anim = None;
+                self.voxel_drag = None;
+                self.camera_pan = Vec2::ZERO;
+                self.target_camera_pan = Vec2::ZERO;
+                self.is_panning = false;
+                self.last_pan_cursor = None;
+                self.needs_rebuild = true;
+            }
+        }
+    }
+
+    pub fn go_history_back(&mut self) {
+        while let Some(prev_rel) = self.history_back.pop() {
+            if let Some(id) = self
+                .tree
+                .as_ref()
+                .and_then(|t| t.by_rel_path.get(&prev_rel).copied())
+            {
+                let cur = self.active_rel_path.clone();
+                self.history_forward.push(cur);
+                self.set_active_with_history(id, false);
+                break;
+            }
+        }
+    }
+
+    pub fn go_history_forward(&mut self) {
+        while let Some(next_rel) = self.history_forward.pop() {
+            if let Some(id) = self
+                .tree
+                .as_ref()
+                .and_then(|t| t.by_rel_path.get(&next_rel).copied())
+            {
+                let cur = self.active_rel_path.clone();
+                self.history_back.push(cur);
+                self.set_active_with_history(id, false);
+                break;
+            }
+        }
+    }
+}
+
+/* ---------------- Scene Builder ---------------- */
+
+#[allow(clippy::too_many_arguments)]
+pub fn rebuild_voxel_scene_system(
+    mut commands: Commands,
+    mut state: ResMut<VoxelWorldState>,
+    mut tex_cache: ResMut<VoxelTextureCache>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut images: ResMut<Assets<Image>>,
+    old_roots: Query<Entity, With<SceneRootEntity>>,
+    mut cam_q: Query<&mut Transform, With<MainCamera>>,
+) {
+    if !state.needs_rebuild {
+        return;
+    }
+    let Some(tree) = state.tree.clone() else {
+        return;
+    };
+    state.needs_rebuild = false;
+    state.hit_targets.clear();
+    state.route_map.clear();
+    state.minimap_nodes.clear();
+    state.minimap_pipes.clear();
+
+    // Despawn previous scene entities
+    for e in old_roots.iter() {
+        commands.entity(e).despawn_recursive();
+    }
+
+    // Snap fixed straight-ahead camera centered on active origin + current pan
+    if let Ok(mut cam_tf) = cam_q.get_single_mut() {
+        cam_tf.translation = Vec3::new(state.camera_pan.x, state.camera_pan.y, state.camera_z);
+        cam_tf.rotation = Quat::IDENTITY;
+    }
+
+    let active_id = state.active_id.min(tree.nodes.len().saturating_sub(1));
+    let active_node = tree.node(active_id);
+    let direct_only = state.direct_only;
+
+    // 1. ACTIVE VOXEL AT (0, 0, 0)
+    let active_pos = Vec3::ZERO;
+    spawn_voxel(
+        &mut commands,
+        &tree,
+        active_id,
+        active_pos,
+        ACTIVE_VOXEL_SIZE,
+        true,
+        direct_only,
+        state.voxel_rotation,
+        &mut tex_cache,
+        &mut meshes,
+        &mut materials,
+        &mut images,
+    );
+
+    let ah = ACTIVE_VOXEL_SIZE * 0.5;
+    state.minimap_nodes.push(MinimapNode {
+        node_id: active_id,
+        name: active_node.name.clone(),
+        pos: Vec2::ZERO,
+        size: ACTIVE_VOXEL_SIZE,
+        rgb: active_node.accent_rgb(direct_only),
+        total_bytes: active_node.total_bytes,
+        total_file_count: active_node.total_file_count,
+        is_archive: active_node.is_archive,
+        is_active: true,
+    });
+    state.hit_targets.push(HitTarget {
+        kind: HitKind::ActiveVoxel,
+        aabb_min: Vec3::new(-ah, -ah, -ah),
+        aabb_max: Vec3::new(ah, ah, ah),
+    });
+
+    // 2. SIBLINGS LEFT (-X) & RIGHT (+X) IN ALPHABETICAL ORDER + HORIZONTAL PIPES
+    let siblings = tree.siblings(active_id);
+    let my_idx = active_node.sibling_index;
+    let max_sib_dist = 8usize;
+
+    // Compute exact X positions for visible left & right siblings
+    let mut left_chain: Vec<(NodeId, f32)> = Vec::new();
+    let mut right_chain: Vec<(NodeId, f32)> = Vec::new();
+
+    for (i, &sid) in siblings.iter().enumerate() {
+        if i == my_idx {
+            continue;
+        }
+        let dist = i.abs_diff(my_idx);
+        if dist > max_sib_dist {
+            continue;
+        }
+        let x_mag = 3.55 + (dist - 1) as f32 * 3.05;
+        if i < my_idx {
+            left_chain.push((sid, -x_mag));
+        } else {
+            right_chain.push((sid, x_mag));
+        }
+    }
+    // Order outward from active voxel
+    left_chain.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap()); // -3.55, -6.60, ...
+    right_chain.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap()); // +3.55, +6.60, ...
+
+    let pipe_cyan = Color::srgb(0.22, 0.74, 0.97);
+    let pipe_indigo = Color::srgb(0.51, 0.55, 0.97);
+    let pipe_emerald = Color::srgb(0.20, 0.83, 0.60);
+    let pipe_violet = Color::srgb(0.75, 0.52, 0.99);
+
+    // Spawn Left Siblings & Left Horizontal 90° Pipes
+    {
+        let mut prev_edge_x = -ah;
+        let sh = SIBLING_VOXEL_SIZE * 0.5;
+        for (chain_idx, &(sid, sx)) in left_chain.iter().enumerate() {
+            let pos = Vec3::new(sx, 0.0, 0.0);
+            spawn_voxel(
+                &mut commands,
+                &tree,
+                sid,
+                pos,
+                SIBLING_VOXEL_SIZE,
+                false,
+                direct_only,
+                Quat::IDENTITY,
+                &mut tex_cache,
+                &mut meshes,
+                &mut materials,
+                &mut images,
+            );
+            if !tree.node(sid).children.is_empty() {
+                spawn_subfolder_pips(
+                    &mut commands,
+                    pos,
+                    SIBLING_VOXEL_SIZE,
+                    tree.node(sid).children.len(),
+                    pipe_emerald,
+                    &mut meshes,
+                    &mut materials,
+                );
+            }
+
+            let waypoints = vec![Vec2::ZERO, Vec2::new(sx, 0.0)];
+            state.route_map.insert(sid, waypoints.clone());
+            let snode = tree.node(sid);
+            state.minimap_nodes.push(MinimapNode {
+                node_id: sid,
+                name: snode.name.clone(),
+                pos: Vec2::new(sx, 0.0),
+                size: SIBLING_VOXEL_SIZE,
+                rgb: snode.accent_rgb(direct_only),
+                total_bytes: snode.total_bytes,
+                total_file_count: snode.total_file_count,
+                is_archive: snode.is_archive,
+                is_active: false,
+            });
+            state.hit_targets.push(HitTarget {
+                kind: HitKind::NeighborVoxel {
+                    target_id: sid,
+                    waypoints: waypoints.clone(),
+                    direction_label: "← Left Sibling (A–Z)".to_string(),
+                },
+                aabb_min: pos - Vec3::splat(sh),
+                aabb_max: pos + Vec3::splat(sh),
+            });
+
+            // Pipe segment between prev voxel's left face and this voxel's right face
+            let seg_start = Vec3::new(prev_edge_x, 0.0, 0.0);
+            let seg_end = Vec3::new(sx + sh, 0.0, 0.0);
+            state.minimap_pipes.push(MinimapPipe {
+                start: seg_start.truncate(),
+                end: seg_end.truncate(),
+                rgb: [0x38, 0xbd, 0xf8],
+            });
+            let affected: Vec<NodeId> = left_chain[chain_idx..].iter().map(|x| x.0).collect();
+            spawn_pipe_segment(
+                &mut commands,
+                seg_start,
+                seg_end,
+                0.085,
+                pipe_cyan,
+                affected,
+                true,
+                true,
+                &mut meshes,
+                &mut materials,
+            );
+            state.hit_targets.push(pipe_hitbox(
+                seg_start,
+                seg_end,
+                0.24,
+                HitKind::Pipe {
+                    target_id: sid,
+                    waypoints,
+                    direction_label: format!("← Pipe to {}", tree.node(sid).name),
+                },
+            ));
+
+            prev_edge_x = sx - sh;
+        }
+    }
+
+    // Spawn Right Siblings & Right Horizontal 90° Pipes
+    {
+        let mut prev_edge_x = ah;
+        let sh = SIBLING_VOXEL_SIZE * 0.5;
+        for (chain_idx, &(sid, sx)) in right_chain.iter().enumerate() {
+            let pos = Vec3::new(sx, 0.0, 0.0);
+            spawn_voxel(
+                &mut commands,
+                &tree,
+                sid,
+                pos,
+                SIBLING_VOXEL_SIZE,
+                false,
+                direct_only,
+                Quat::IDENTITY,
+                &mut tex_cache,
+                &mut meshes,
+                &mut materials,
+                &mut images,
+            );
+            if !tree.node(sid).children.is_empty() {
+                spawn_subfolder_pips(
+                    &mut commands,
+                    pos,
+                    SIBLING_VOXEL_SIZE,
+                    tree.node(sid).children.len(),
+                    pipe_emerald,
+                    &mut meshes,
+                    &mut materials,
+                );
+            }
+
+            let waypoints = vec![Vec2::ZERO, Vec2::new(sx, 0.0)];
+            state.route_map.insert(sid, waypoints.clone());
+            let snode = tree.node(sid);
+            state.minimap_nodes.push(MinimapNode {
+                node_id: sid,
+                name: snode.name.clone(),
+                pos: Vec2::new(sx, 0.0),
+                size: SIBLING_VOXEL_SIZE,
+                rgb: snode.accent_rgb(direct_only),
+                total_bytes: snode.total_bytes,
+                total_file_count: snode.total_file_count,
+                is_archive: snode.is_archive,
+                is_active: false,
+            });
+            state.hit_targets.push(HitTarget {
+                kind: HitKind::NeighborVoxel {
+                    target_id: sid,
+                    waypoints: waypoints.clone(),
+                    direction_label: "Right Sibling (A–Z) →".to_string(),
+                },
+                aabb_min: pos - Vec3::splat(sh),
+                aabb_max: pos + Vec3::splat(sh),
+            });
+
+            let seg_start = Vec3::new(prev_edge_x, 0.0, 0.0);
+            let seg_end = Vec3::new(sx - sh, 0.0, 0.0);
+            state.minimap_pipes.push(MinimapPipe {
+                start: seg_start.truncate(),
+                end: seg_end.truncate(),
+                rgb: [0x81, 0x8c, 0xf8],
+            });
+            let affected: Vec<NodeId> = right_chain[chain_idx..].iter().map(|x| x.0).collect();
+            spawn_pipe_segment(
+                &mut commands,
+                seg_start,
+                seg_end,
+                0.085,
+                pipe_indigo,
+                affected,
+                true,
+                true,
+                &mut meshes,
+                &mut materials,
+            );
+            state.hit_targets.push(pipe_hitbox(
+                seg_start,
+                seg_end,
+                0.24,
+                HitKind::Pipe {
+                    target_id: sid,
+                    waypoints,
+                    direction_label: format!("Pipe to {} →", tree.node(sid).name),
+                },
+            ));
+
+            prev_edge_x = sx + sh;
+        }
+    }
+
+    // 3. CHILD FOLDERS ABOVE (+Y) + STRICTLY 90° RIGHT-ANGLE MANIFOLD PIPES
+    let children = &active_node.children;
+    if !children.is_empty() {
+        let max_vis_children = 24usize;
+        let vis_children = &children[..children.len().min(max_vis_children)];
+        let ch = CHILD_VOXEL_SIZE * 0.5;
+        let spacing_x = 2.65f32;
+        let count = vis_children.len();
+
+        let child_xs: Vec<(NodeId, f32)> = vis_children
+            .iter()
+            .enumerate()
+            .map(|(i, &cid)| {
+                let x = (i as f32 - (count as f32 - 1.0) * 0.5) * spacing_x;
+                (cid, x)
+            })
+            .collect();
+
+        // Central vertical riser trunk from Top face (0, ah, 0) up to manifold (0, CHILD_BUS_Y, 0)
+        let trunk_start = Vec3::new(0.0, ah, 0.0);
+        let trunk_top = Vec3::new(0.0, CHILD_BUS_Y, 0.0);
+        state.minimap_pipes.push(MinimapPipe {
+            start: trunk_start.truncate(),
+            end: trunk_top.truncate(),
+            rgb: [0x34, 0xd3, 0x99],
+        });
+        let all_child_ids: Vec<NodeId> = child_xs.iter().map(|x| x.0).collect();
+        spawn_pipe_segment(
+            &mut commands,
+            trunk_start,
+            trunk_top,
+            0.095,
+            pipe_emerald,
+            all_child_ids.clone(),
+            true,
+            false,
+            &mut meshes,
+            &mut materials,
+        );
+        spawn_pipe_joint(
+            &mut commands,
+            trunk_top,
+            0.135,
+            pipe_emerald,
+            all_child_ids,
+            &mut meshes,
+            &mut materials,
+        );
+        // Clicking the central trunk enters the center/first child cleanly
+        let trunk_default_child = child_xs[count / 2];
+        let trunk_waypoints = vec![
+            Vec2::ZERO,
+            Vec2::new(0.0, CHILD_BUS_Y),
+            Vec2::new(trunk_default_child.1, CHILD_BUS_Y),
+            Vec2::new(trunk_default_child.1, CHILD_ROW_Y),
+        ];
+        state.hit_targets.push(pipe_hitbox(
+            trunk_start,
+            trunk_top,
+            0.26,
+            HitKind::Pipe {
+                target_id: trunk_default_child.0,
+                waypoints: trunk_waypoints,
+                direction_label: format!("↑ Main Pipe → {}", tree.node(trunk_default_child.0).name),
+            },
+        ));
+
+        // Build left-half horizontal bus segments & right-half horizontal bus segments cleanly
+        let mut left_kids: Vec<(NodeId, f32)> = child_xs
+            .iter()
+            .copied()
+            .filter(|&(_, x)| x < -0.01)
+            .collect();
+        left_kids.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap()); // closest to 0 first
+
+        let mut right_kids: Vec<(NodeId, f32)> = child_xs
+            .iter()
+            .copied()
+            .filter(|&(_, x)| x > 0.01)
+            .collect();
+        right_kids.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap()); // closest to 0 first
+
+        // Horizontal bus left side
+        let mut prev_x = 0.0f32;
+        for (idx, &(cid, cx)) in left_kids.iter().enumerate() {
+            let p0 = Vec3::new(prev_x, CHILD_BUS_Y, 0.0);
+            let p1 = Vec3::new(cx, CHILD_BUS_Y, 0.0);
+            state.minimap_pipes.push(MinimapPipe {
+                start: p0.truncate(),
+                end: p1.truncate(),
+                rgb: [0x34, 0xd3, 0x99],
+            });
+            let downstream: Vec<NodeId> = left_kids[idx..].iter().map(|k| k.0).collect();
+            spawn_pipe_segment(
+                &mut commands,
+                p0,
+                p1,
+                0.085,
+                pipe_emerald,
+                downstream.clone(),
+                false,
+                false,
+                &mut meshes,
+                &mut materials,
+            );
+            spawn_pipe_joint(
+                &mut commands,
+                p1,
+                0.12,
+                pipe_emerald,
+                downstream,
+                &mut meshes,
+                &mut materials,
+            );
+            let wp = vec![
+                Vec2::ZERO,
+                Vec2::new(0.0, CHILD_BUS_Y),
+                Vec2::new(cx, CHILD_BUS_Y),
+                Vec2::new(cx, CHILD_ROW_Y),
+            ];
+            state.hit_targets.push(pipe_hitbox(
+                p0,
+                p1,
+                0.22,
+                HitKind::Pipe {
+                    target_id: cid,
+                    waypoints: wp,
+                    direction_label: format!("↑ Pipe to {}", tree.node(cid).name),
+                },
+            ));
+            prev_x = cx;
+        }
+
+        // Horizontal bus right side
+        prev_x = 0.0f32;
+        for (idx, &(cid, cx)) in right_kids.iter().enumerate() {
+            let p0 = Vec3::new(prev_x, CHILD_BUS_Y, 0.0);
+            let p1 = Vec3::new(cx, CHILD_BUS_Y, 0.0);
+            state.minimap_pipes.push(MinimapPipe {
+                start: p0.truncate(),
+                end: p1.truncate(),
+                rgb: [0x34, 0xd3, 0x99],
+            });
+            let downstream: Vec<NodeId> = right_kids[idx..].iter().map(|k| k.0).collect();
+            spawn_pipe_segment(
+                &mut commands,
+                p0,
+                p1,
+                0.085,
+                pipe_emerald,
+                downstream.clone(),
+                false,
+                false,
+                &mut meshes,
+                &mut materials,
+            );
+            spawn_pipe_joint(
+                &mut commands,
+                p1,
+                0.12,
+                pipe_emerald,
+                downstream,
+                &mut meshes,
+                &mut materials,
+            );
+            let wp = vec![
+                Vec2::ZERO,
+                Vec2::new(0.0, CHILD_BUS_Y),
+                Vec2::new(cx, CHILD_BUS_Y),
+                Vec2::new(cx, CHILD_ROW_Y),
+            ];
+            state.hit_targets.push(pipe_hitbox(
+                p0,
+                p1,
+                0.22,
+                HitKind::Pipe {
+                    target_id: cid,
+                    waypoints: wp,
+                    direction_label: format!("↑ Pipe to {}", tree.node(cid).name),
+                },
+            ));
+            prev_x = cx;
+        }
+
+        // Individual vertical riser up into each child voxel + spawn child voxel
+        for &(cid, cx) in &child_xs {
+            let pos = Vec3::new(cx, CHILD_ROW_Y, 0.0);
+            spawn_voxel(
+                &mut commands,
+                &tree,
+                cid,
+                pos,
+                CHILD_VOXEL_SIZE,
+                false,
+                direct_only,
+                Quat::IDENTITY,
+                &mut tex_cache,
+                &mut meshes,
+                &mut materials,
+                &mut images,
+            );
+            if !tree.node(cid).children.is_empty() {
+                spawn_subfolder_pips(
+                    &mut commands,
+                    pos,
+                    CHILD_VOXEL_SIZE,
+                    tree.node(cid).children.len(),
+                    pipe_emerald,
+                    &mut meshes,
+                    &mut materials,
+                );
+            }
+
+            let waypoints = vec![
+                Vec2::ZERO,
+                Vec2::new(0.0, CHILD_BUS_Y),
+                Vec2::new(cx, CHILD_BUS_Y),
+                Vec2::new(cx, CHILD_ROW_Y),
+            ];
+            state.route_map.insert(cid, waypoints.clone());
+
+            let r0 = Vec3::new(cx, CHILD_BUS_Y, 0.0);
+            let r1 = Vec3::new(cx, CHILD_ROW_Y - ch, 0.0);
+            state.minimap_pipes.push(MinimapPipe {
+                start: r0.truncate(),
+                end: r1.truncate(),
+                rgb: [0x34, 0xd3, 0x99],
+            });
+            let cnode = tree.node(cid);
+            state.minimap_nodes.push(MinimapNode {
+                node_id: cid,
+                name: cnode.name.clone(),
+                pos: Vec2::new(cx, CHILD_ROW_Y),
+                size: CHILD_VOXEL_SIZE,
+                rgb: cnode.accent_rgb(direct_only),
+                total_bytes: cnode.total_bytes,
+                total_file_count: cnode.total_file_count,
+                is_archive: cnode.is_archive,
+                is_active: false,
+            });
+            spawn_pipe_segment(
+                &mut commands,
+                r0,
+                r1,
+                0.085,
+                pipe_emerald,
+                vec![cid],
+                false,
+                true,
+                &mut meshes,
+                &mut materials,
+            );
+            state.hit_targets.push(pipe_hitbox(
+                r0,
+                r1,
+                0.24,
+                HitKind::Pipe {
+                    target_id: cid,
+                    waypoints: waypoints.clone(),
+                    direction_label: format!("↑ Enter {}", tree.node(cid).name),
+                },
+            ));
+            state.hit_targets.push(HitTarget {
+                kind: HitKind::NeighborVoxel {
+                    target_id: cid,
+                    waypoints,
+                    direction_label: "↑ Child Folder Inside".to_string(),
+                },
+                aabb_min: pos - Vec3::splat(ch),
+                aabb_max: pos + Vec3::splat(ch),
+            });
+        }
+    }
+
+    // 4. PARENT FOLDER(S) BELOW (-Y) + VERTICAL 90° ANCESTRY PIPE
+    let ancestors = tree.ancestors(active_id);
+    if !ancestors.is_empty() {
+        let mut prev_bottom_y = -ah;
+        let mut anc_positions: Vec<(NodeId, f32, f32)> = Vec::new();
+        for (d_idx, &aid) in ancestors.iter().take(5).enumerate() {
+            let sz = (PARENT_VOXEL_SIZE - d_idx as f32 * 0.18).max(1.25);
+            let y = if d_idx == 0 {
+                PARENT_FIRST_Y
+            } else {
+                PARENT_FIRST_Y - d_idx as f32 * 2.95
+            };
+            anc_positions.push((aid, y, sz));
+        }
+
+        for (d_idx, &(aid, ay, asz)) in anc_positions.iter().enumerate() {
+            let pos = Vec3::new(0.0, ay, 0.0);
+            let h = asz * 0.5;
+            spawn_voxel(
+                &mut commands,
+                &tree,
+                aid,
+                pos,
+                asz,
+                false,
+                direct_only,
+                Quat::IDENTITY,
+                &mut tex_cache,
+                &mut meshes,
+                &mut materials,
+                &mut images,
+            );
+
+            let waypoints = vec![Vec2::ZERO, Vec2::new(0.0, ay)];
+            state.route_map.insert(aid, waypoints.clone());
+
+            let p0 = Vec3::new(0.0, prev_bottom_y, 0.0);
+            let p1 = Vec3::new(0.0, ay + h, 0.0);
+            state.minimap_pipes.push(MinimapPipe {
+                start: p0.truncate(),
+                end: p1.truncate(),
+                rgb: [0xc0, 0x84, 0xfc],
+            });
+            let anode = tree.node(aid);
+            state.minimap_nodes.push(MinimapNode {
+                node_id: aid,
+                name: anode.name.clone(),
+                pos: Vec2::new(0.0, ay),
+                size: asz,
+                rgb: anode.accent_rgb(direct_only),
+                total_bytes: anode.total_bytes,
+                total_file_count: anode.total_file_count,
+                is_archive: anode.is_archive,
+                is_active: false,
+            });
+            let downstream: Vec<NodeId> = anc_positions[d_idx..].iter().map(|x| x.0).collect();
+            spawn_pipe_segment(
+                &mut commands,
+                p0,
+                p1,
+                0.09,
+                pipe_violet,
+                downstream,
+                true,
+                true,
+                &mut meshes,
+                &mut materials,
+            );
+
+            state.hit_targets.push(pipe_hitbox(
+                p0,
+                p1,
+                0.26,
+                HitKind::Pipe {
+                    target_id: aid,
+                    waypoints: waypoints.clone(),
+                    direction_label: format!("↓ Parent Pipe → {}", tree.node(aid).name),
+                },
+            ));
+            state.hit_targets.push(HitTarget {
+                kind: HitKind::NeighborVoxel {
+                    target_id: aid,
+                    waypoints,
+                    direction_label: if d_idx == 0 {
+                        "↓ Parent Folder Below".to_string()
+                    } else {
+                        "↓ Ancestor Folder Below".to_string()
+                    },
+                },
+                aabb_min: pos - Vec3::splat(h),
+                aabb_max: pos + Vec3::splat(h),
+            });
+
+            prev_bottom_y = ay - h;
+        }
+    }
+}
+
+/* ---------------- Geometry Spawners ---------------- */
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_voxel(
+    commands: &mut Commands,
+    tree: &ScannedTree,
+    node_id: NodeId,
+    position: Vec3,
+    size: f32,
+    is_active: bool,
+    direct_only: bool,
+    initial_rotation: Quat,
+    tex_cache: &mut VoxelTextureCache,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+    images: &mut Assets<Image>,
+) {
+    let half = size * 0.5;
+    let node = tree.node(node_id);
+    let accent_rgb = node.accent_rgb(direct_only);
+    let accent_color = Color::srgb_u8(accent_rgb[0], accent_rgb[1], accent_rgb[2]);
+
+    let face_mesh = meshes.add(Rectangle::new(size, size));
+    let faces = [
+        (FaceKind::Front, Vec3::new(0.0, 0.0, half), Quat::IDENTITY),
+        (
+            FaceKind::Back,
+            Vec3::new(0.0, 0.0, -half),
+            Quat::from_rotation_y(PI),
+        ),
+        (
+            FaceKind::Right,
+            Vec3::new(half, 0.0, 0.0),
+            Quat::from_rotation_y(FRAC_PI_2),
+        ),
+        (
+            FaceKind::Left,
+            Vec3::new(-half, 0.0, 0.0),
+            Quat::from_rotation_y(-FRAC_PI_2),
+        ),
+        (
+            FaceKind::Top,
+            Vec3::new(0.0, half, 0.0),
+            Quat::from_rotation_x(-FRAC_PI_2),
+        ),
+        (
+            FaceKind::Bottom,
+            Vec3::new(0.0, -half, 0.0),
+            Quat::from_rotation_x(FRAC_PI_2),
+        ),
+    ];
+
+    // Edge frame material (crisp glowing architectural trim around all 12 cube edges)
+    let edge_emissive = if is_active { 1.35 } else { 0.45 };
+    let edge_mat = materials.add(StandardMaterial {
+        base_color: accent_color,
+        emissive: LinearRgba::from(accent_color) * edge_emissive,
+        perceptual_roughness: 0.3,
+        metallic: 0.4,
+        ..default()
+    });
+    let edge_thick = if is_active { 0.036 } else { 0.022 };
+    let edge_x = meshes.add(Cuboid::new(size + edge_thick, edge_thick, edge_thick));
+    let edge_y = meshes.add(Cuboid::new(edge_thick, size + edge_thick, edge_thick));
+    let edge_z = meshes.add(Cuboid::new(edge_thick, edge_thick, size + edge_thick));
+
+    commands
+        .spawn((
+            SceneRootEntity,
+            Transform::from_translation(position),
+            Visibility::default(),
+        ))
+        .with_children(|root_parent| {
+            let mut spinner = root_parent.spawn((
+                Transform::from_rotation(initial_rotation),
+                Visibility::default(),
+            ));
+            if is_active {
+                spinner.insert(ActiveVoxelSpinner);
+            }
+
+            spinner.with_children(|body| {
+                // Dark opaque inner core so no seams ever appear during 180° spin
+                let core_mat = materials.add(StandardMaterial {
+                    base_color: Color::srgb(0.03, 0.05, 0.10),
+                    perceptual_roughness: 0.8,
+                    ..default()
+                });
+                body.spawn((
+                    Mesh3d(meshes.add(Cuboid::new(size * 0.992, size * 0.992, size * 0.992))),
+                    MeshMaterial3d(core_mat),
+                ));
+
+                // 6 crisp textured faces
+                for (face_kind, offset, rot) in faces {
+                    let tex = tex_cache.get_face_texture(
+                        tree,
+                        node_id,
+                        face_kind,
+                        is_active,
+                        direct_only,
+                        images,
+                    );
+                    let mat = materials.add(StandardMaterial {
+                        base_color_texture: Some(tex),
+                        unlit: true,
+                        ..default()
+                    });
+                    body.spawn((
+                        Mesh3d(face_mesh.clone()),
+                        MeshMaterial3d(mat),
+                        Transform::from_translation(offset).with_rotation(rot),
+                    ));
+                }
+
+                // 12 architectural edge beams
+                let signs = [-1.0f32, 1.0];
+                for &sy in &signs {
+                    for &sz in &signs {
+                        body.spawn((
+                            Mesh3d(edge_x.clone()),
+                            MeshMaterial3d(edge_mat.clone()),
+                            Transform::from_xyz(0.0, sy * half, sz * half),
+                            VoxelEdgeVisual {
+                                node_id,
+                                base_color: accent_color,
+                                material: edge_mat.clone(),
+                            },
+                        ));
+                    }
+                }
+                for &sx in &signs {
+                    for &sz in &signs {
+                        body.spawn((
+                            Mesh3d(edge_y.clone()),
+                            MeshMaterial3d(edge_mat.clone()),
+                            Transform::from_xyz(sx * half, 0.0, sz * half),
+                        ));
+                    }
+                }
+                for &sx in &signs {
+                    for &sy in &signs {
+                        body.spawn((
+                            Mesh3d(edge_z.clone()),
+                            MeshMaterial3d(edge_mat.clone()),
+                            Transform::from_xyz(sx * half, sy * half, 0.0),
+                        ));
+                    }
+                }
+            });
+        });
+}
+
+fn make_glass_pipe_material(
+    color: Color,
+    materials: &mut Assets<StandardMaterial>,
+) -> Handle<StandardMaterial> {
+    let lin = LinearRgba::from(color);
+    // Pale crystal tint so the center is ultra-clear while grazing glass edges show rich color
+    let glass_tint = Color::linear_rgb(
+        0.55 + lin.red * 0.45,
+        0.55 + lin.green * 0.45,
+        0.55 + lin.blue * 0.45,
+    );
+    materials.add(StandardMaterial {
+        base_color: glass_tint,
+        emissive: lin * 0.22,
+        specular_transmission: 0.88,
+        ior: 1.50,
+        thickness: 0.36,
+        attenuation_color: color,
+        attenuation_distance: 0.78,
+        perceptual_roughness: 0.04,
+        metallic: 0.0,
+        reflectance: 0.96,
+        clearcoat: 1.0,
+        clearcoat_perceptual_roughness: 0.03,
+        ..default()
+    })
+}
+
+fn make_inner_core_material(
+    color: Color,
+    materials: &mut Assets<StandardMaterial>,
+) -> Handle<StandardMaterial> {
+    let lin = LinearRgba::from(color);
+    materials.add(StandardMaterial {
+        base_color: Color::linear_rgb(
+            (lin.red * 0.7 + 0.3).min(1.0),
+            (lin.green * 0.7 + 0.3).min(1.0),
+            (lin.blue * 0.7 + 0.3).min(1.0),
+        ),
+        emissive: lin * 1.15,
+        perceptual_roughness: 0.2,
+        metallic: 0.0,
+        ..default()
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_pipe_segment(
+    commands: &mut Commands,
+    start: Vec3,
+    end: Vec3,
+    radius: f32,
+    color: Color,
+    route_targets: Vec<NodeId>,
+    flange_start: bool,
+    flange_end: bool,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+) {
+    let delta = end - start;
+    let len = delta.length();
+    if len < 0.005 {
+        return;
+    }
+    let mid = (start + end) * 0.5;
+    let dir = delta / len;
+    // Cylinder default axis is +Y
+    let rot = Quat::from_rotation_arc(Vec3::Y, dir);
+
+    let outer_r = radius * 1.48;
+    let inner_r = radius * 0.27;
+
+    let glass_mat = make_glass_pipe_material(color, materials);
+    let core_mat = make_inner_core_material(color, materials);
+
+    // 1. Slender luminous inner conduit filament (clearly refracted inside the hollow glass tube!)
+    let inner_mesh = meshes.add(Cylinder::new(inner_r, len).mesh().resolution(16));
+    commands.spawn((
+        SceneRootEntity,
+        Mesh3d(inner_mesh),
+        MeshMaterial3d(core_mat.clone()),
+        Transform::from_translation(mid).with_rotation(rot),
+    ));
+
+    // 2. Smooth translucent optical glass outer pipe shell (physical refraction + clearcoat gleam)
+    let outer_mesh = meshes.add(Cylinder::new(outer_r, len).mesh().resolution(28));
+    commands.spawn((
+        SceneRootEntity,
+        Mesh3d(outer_mesh),
+        MeshMaterial3d(glass_mat.clone()),
+        Transform::from_translation(mid).with_rotation(rot),
+        PipeVisual {
+            route_targets,
+            base_color: color,
+            glass_material: glass_mat,
+            core_material: core_mat.clone(),
+        },
+    ));
+
+    // 3. Machined dark-chrome docking flanges + glowing gasket rings at voxel faces
+    if flange_start || flange_end {
+        let flange_mat = materials.add(StandardMaterial {
+            base_color: Color::srgb(0.14, 0.19, 0.28),
+            metallic: 0.92,
+            perceptual_roughness: 0.16,
+            clearcoat: 0.65,
+            clearcoat_perceptual_roughness: 0.08,
+            ..default()
+        });
+        let flange_mesh = meshes.add(Cylinder::new(outer_r * 1.38, 0.11).mesh().resolution(24));
+        let gasket_mesh = meshes.add(Cylinder::new(outer_r * 1.18, 0.035).mesh().resolution(24));
+
+        if flange_start {
+            let f_pos = start + dir * 0.055;
+            commands.spawn((
+                SceneRootEntity,
+                Mesh3d(flange_mesh.clone()),
+                MeshMaterial3d(flange_mat.clone()),
+                Transform::from_translation(f_pos).with_rotation(rot),
+            ));
+            commands.spawn((
+                SceneRootEntity,
+                Mesh3d(gasket_mesh.clone()),
+                MeshMaterial3d(core_mat.clone()),
+                Transform::from_translation(start + dir * 0.125).with_rotation(rot),
+            ));
+        }
+        if flange_end {
+            let f_pos = end - dir * 0.055;
+            commands.spawn((
+                SceneRootEntity,
+                Mesh3d(flange_mesh),
+                MeshMaterial3d(flange_mat),
+                Transform::from_translation(f_pos).with_rotation(rot),
+            ));
+            commands.spawn((
+                SceneRootEntity,
+                Mesh3d(gasket_mesh),
+                MeshMaterial3d(core_mat),
+                Transform::from_translation(end - dir * 0.125).with_rotation(rot),
+            ));
+        }
+    }
+}
+
+fn spawn_pipe_joint(
+    commands: &mut Commands,
+    pos: Vec3,
+    radius: f32,
+    color: Color,
+    route_targets: Vec<NodeId>,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+) {
+    let outer_r = radius * 1.36;
+    let inner_r = radius * 0.34;
+
+    let glass_mat = make_glass_pipe_material(color, materials);
+    let core_mat = make_inner_core_material(color, materials);
+
+    // Inner luminous corner node
+    commands.spawn((
+        SceneRootEntity,
+        Mesh3d(meshes.add(Sphere::new(inner_r).mesh().uv(16, 12))),
+        MeshMaterial3d(core_mat.clone()),
+        Transform::from_translation(pos),
+    ));
+
+    // Outer optical glass 90° elbow bulb
+    commands.spawn((
+        SceneRootEntity,
+        Mesh3d(meshes.add(Sphere::new(outer_r).mesh().uv(28, 18))),
+        MeshMaterial3d(glass_mat.clone()),
+        Transform::from_translation(pos),
+        PipeVisual {
+            route_targets,
+            base_color: color,
+            glass_material: glass_mat,
+            core_material: core_mat,
+        },
+    ));
+}
+
+fn spawn_subfolder_pips(
+    commands: &mut Commands,
+    base_pos: Vec3,
+    base_size: f32,
+    child_count: usize,
+    accent: Color,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+) {
+    let pips = child_count.min(5);
+    let pip_sz = 0.17f32;
+    let gap = 0.25f32;
+    let y = base_pos.y + base_size * 0.5 + 0.22;
+    let mesh = meshes.add(Cuboid::new(pip_sz, pip_sz, pip_sz));
+    let mat = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.08, 0.14, 0.25),
+        emissive: LinearRgba::from(accent) * 0.95,
+        perceptual_roughness: 0.3,
+        ..default()
+    });
+    for i in 0..pips {
+        let x = base_pos.x + (i as f32 - (pips as f32 - 1.0) * 0.5) * gap;
+        commands.spawn((
+            SceneRootEntity,
+            Mesh3d(mesh.clone()),
+            MeshMaterial3d(mat.clone()),
+            Transform::from_xyz(x, y, base_pos.z),
+        ));
+    }
+}
+
+fn pipe_hitbox(start: Vec3, end: Vec3, pad: f32, kind: HitKind) -> HitTarget {
+    let min = start.min(end) - Vec3::splat(pad);
+    let max = start.max(end) + Vec3::splat(pad);
+    HitTarget {
+        kind,
+        aabb_min: min,
+        aabb_max: max,
+    }
+}
+
+/* ---------------- Picking, Hover Highlight, Flip & Pipe Travel Systems ---------------- */
+
+fn ray_aabb_hit(origin: Vec3, dir: Vec3, min: Vec3, max: Vec3) -> Option<f32> {
+    let mut tmin = 0.0f32;
+    let mut tmax = 1000.0f32;
+    for axis in 0..3 {
+        let d = dir[axis];
+        if d.abs() < 1e-6 {
+            if origin[axis] < min[axis] || origin[axis] > max[axis] {
+                return None;
+            }
+        } else {
+            let inv = 1.0 / d;
+            let mut t1 = (min[axis] - origin[axis]) * inv;
+            let mut t2 = (max[axis] - origin[axis]) * inv;
+            if t1 > t2 {
+                std::mem::swap(&mut t1, &mut t2);
+            }
+            tmin = tmin.max(t1);
+            tmax = tmax.min(t2);
+            if tmin > tmax {
+                return None;
+            }
+        }
+    }
+    Some(tmin)
+}
+
+pub fn pointer_pick_and_click_system(
+    windows: Query<&Window>,
+    cam_q: Query<(&Camera, &GlobalTransform), With<MainCamera>>,
+    mouse_buttons: Res<ButtonInput<MouseButton>>,
+    mut state: ResMut<VoxelWorldState>,
+    pipes: Query<&PipeVisual>,
+    edges: Query<&VoxelEdgeVisual>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    let Ok(window) = windows.get_single() else {
+        return;
+    };
+    let Ok((camera, cam_gtf)) = cam_q.get_single() else {
+        return;
+    };
+
+    // Handle active voxel click-hold directional snap (no free tumble — crisp 90° snap!)
+    if let Some(mut drag) = state.voxel_drag.clone() {
+        state.hover = None;
+        update_pipe_highlights(&pipes, &mut materials, None);
+        update_edge_highlights(&edges, &mut materials, state.active_id, None);
+
+        if mouse_buttons.pressed(MouseButton::Left) && state.pipe_travel.is_none() {
+            if !drag.snapped {
+                if let Some(cur) = window.cursor_position() {
+                    let delta = cur - drag.start_cursor;
+                    let threshold = 22.0_f32;
+                    if delta.x.abs() >= threshold || delta.y.abs() >= threshold {
+                        let dir = if delta.y.abs() >= delta.x.abs() {
+                            if delta.y < 0.0 {
+                                CardinalDir::Up
+                            } else {
+                                CardinalDir::Down
+                            }
+                        } else if delta.x < 0.0 {
+                            CardinalDir::Left
+                        } else {
+                            CardinalDir::Right
+                        };
+                        let next_face = next_face_for_swipe(drag.start_face, dir);
+                        state.snap_to_face(next_face, 0.28);
+                        drag.snapped = true;
+                    }
+                }
+            }
+            state.voxel_drag = Some(drag);
+        } else {
+            // Released: if user didn't drag past threshold, treat as a quick click (Front <-> Back)
+            state.voxel_drag = None;
+            if !drag.snapped {
+                state.trigger_flip();
+            }
+        }
+        return;
+    }
+
+    if state.ui_wants_pointer || state.pipe_travel.is_some() || state.is_panning {
+        state.hover = None;
+        update_pipe_highlights(&pipes, &mut materials, None);
+        update_edge_highlights(&edges, &mut materials, state.active_id, None);
+        return;
+    }
+
+    let Some(cursor_pos) = window.cursor_position() else {
+        state.hover = None;
+        update_pipe_highlights(&pipes, &mut materials, None);
+        update_edge_highlights(&edges, &mut materials, state.active_id, None);
+        return;
+    };
+
+    let Ok(ray) = camera.viewport_to_world(cam_gtf, cursor_pos) else {
+        return;
+    };
+    let origin = ray.origin;
+    let dir = *ray.direction;
+
+    // Pick closest hit target
+    let mut best_hit: Option<(f32, HitTarget)> = None;
+    for ht in &state.hit_targets {
+        if let Some(t) = ray_aabb_hit(origin, dir, ht.aabb_min, ht.aabb_max) {
+            if best_hit.as_ref().map_or(true, |(bt, _)| t < *bt) {
+                best_hit = Some((t, ht.clone()));
+            }
+        }
+    }
+
+    let Some((_, hit)) = best_hit else {
+        state.hover = None;
+        update_pipe_highlights(&pipes, &mut materials, None);
+        update_edge_highlights(&edges, &mut materials, state.active_id, None);
+        return;
+    };
+
+    let mut highlight_id = None;
+    if let Some(ref tree) = state.tree {
+        match &hit.kind {
+            HitKind::ActiveVoxel => {
+                let n = tree.node(state.active_id);
+                state.hover = Some(HoverInfo {
+                    title: format!("{} · {}", n.name, face_label(state.active_face)),
+                    meta: format!(
+                        "{} files · {} folders · {}",
+                        format_number(n.total_file_count),
+                        n.children.len(),
+                        format_bytes(n.total_bytes)
+                    ),
+                    hint: "Click: flip Front ↔ Back · Hold & drag UP (Bottom) / DOWN (Top) / SIDE"
+                        .to_string(),
+                    screen_pos: cursor_pos,
+                });
+            }
+            HitKind::Pipe {
+                target_id,
+                direction_label,
+                ..
+            }
+            | HitKind::NeighborVoxel {
+                target_id,
+                direction_label,
+                ..
+            } => {
+                let n = tree.node(*target_id);
+                highlight_id = Some(*target_id);
+                state.hover = Some(HoverInfo {
+                    title: n.name.clone(),
+                    meta: format!(
+                        "{} files · {} folders · {}",
+                        format_number(n.total_file_count),
+                        n.children.len(),
+                        format_bytes(n.total_bytes)
+                    ),
+                    hint: format!("{direction_label} · Click to follow 90° pipe"),
+                    screen_pos: cursor_pos,
+                });
+            }
+        }
+    }
+
+    update_pipe_highlights(&pipes, &mut materials, highlight_id);
+    update_edge_highlights(&edges, &mut materials, state.active_id, highlight_id);
+
+    if mouse_buttons.just_pressed(MouseButton::Left) {
+        match hit.kind {
+            HitKind::ActiveVoxel => {
+                state.rot_anim = None;
+                state.voxel_drag = Some(VoxelDragState {
+                    start_cursor: cursor_pos,
+                    start_face: state.active_face,
+                    snapped: false,
+                });
+            }
+            HitKind::Pipe {
+                target_id,
+                waypoints,
+                ..
+            }
+            | HitKind::NeighborVoxel {
+                target_id,
+                waypoints,
+                ..
+            } => {
+                let start_pan = state.camera_pan;
+                state.pipe_travel = Some(PipeTravelAnim::new(target_id, waypoints, start_pan));
+                state.target_camera_pan = Vec2::ZERO;
+                state.rot_anim = None;
+                state.voxel_drag = None;
+            }
+        }
+    }
+}
+
+fn update_edge_highlights(
+    edges: &Query<&VoxelEdgeVisual>,
+    materials: &mut Assets<StandardMaterial>,
+    active_id: NodeId,
+    hovered_target: Option<NodeId>,
+) {
+    for ev in edges.iter() {
+        if let Some(mat) = materials.get_mut(&ev.material) {
+            if hovered_target == Some(ev.node_id) {
+                mat.emissive = LinearRgba::from(ev.base_color) * 2.2;
+            } else if ev.node_id == active_id {
+                mat.emissive = LinearRgba::from(ev.base_color) * 1.35;
+            } else {
+                mat.emissive = LinearRgba::from(ev.base_color) * 0.45;
+            }
+        }
+    }
+}
+
+fn update_pipe_highlights(
+    pipes: &Query<&PipeVisual>,
+    materials: &mut Assets<StandardMaterial>,
+    active_target: Option<NodeId>,
+) {
+    for pv in pipes.iter() {
+        let is_lit = active_target.map_or(false, |tid| pv.route_targets.contains(&tid));
+        let lin = LinearRgba::from(pv.base_color);
+
+        if let Some(glass) = materials.get_mut(&pv.glass_material) {
+            if is_lit {
+                glass.emissive = lin * 0.95 + LinearRgba::rgb(0.25, 0.30, 0.35);
+                glass.specular_transmission = 0.78;
+            } else {
+                glass.emissive = lin * 0.22;
+                glass.specular_transmission = 0.88;
+            }
+        }
+        if let Some(core) = materials.get_mut(&pv.core_material) {
+            if is_lit {
+                core.emissive = lin * 3.4 + LinearRgba::rgb(0.8, 0.85, 0.95);
+            } else {
+                core.emissive = lin * 1.15;
+            }
+        }
+    }
+}
+
+pub fn animate_voxel_and_pipe_travel_system(
+    time: Res<Time>,
+    mut state: ResMut<VoxelWorldState>,
+    mut spinner_q: Query<&mut Transform, (With<ActiveVoxelSpinner>, Without<MainCamera>)>,
+    mut cam_q: Query<&mut Transform, With<MainCamera>>,
+    pipes: Query<&PipeVisual>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    let dt = time.delta_secs();
+
+    // Smooth Z-only zoom & XY straight-ahead pan
+    let lerp_t = (dt * 14.0).min(1.0);
+    state.camera_z += (state.target_camera_z - state.camera_z) * lerp_t;
+    if state.is_panning {
+        // Direct 1:1 locked feel while actively holding middle mouse button
+        state.camera_pan = state.target_camera_pan;
+    } else {
+        state.camera_pan = state.camera_pan.lerp(state.target_camera_pan, lerp_t);
+    }
+
+    // 1. In-place Active Voxel Rotation Animation (180° SpinY or 6-Face Snap)
+    if let Some(anim) = state.rot_anim.clone() {
+        match anim {
+            VoxelRotAnim::SpinY {
+                start_angle,
+                end_angle,
+                target_face,
+                mut elapsed,
+                duration,
+            } => {
+                elapsed += dt;
+                let t = (elapsed / duration).clamp(0.0, 1.0);
+                let ease = if t < 0.5 {
+                    4.0 * t * t * t
+                } else {
+                    1.0 - (-2.0 * t + 2.0).powi(3) * 0.5
+                };
+                let angle = start_angle + (end_angle - start_angle) * ease;
+                let rot = Quat::from_rotation_y(angle);
+                state.voxel_rotation = rot;
+                if let Ok(mut tf) = spinner_q.get_single_mut() {
+                    tf.rotation = rot;
+                }
+                if t >= 1.0 {
+                    state.voxel_rotation = face_upright_rotation(target_face);
+                    if let Ok(mut tf) = spinner_q.get_single_mut() {
+                        tf.rotation = state.voxel_rotation;
+                    }
+                    state.rot_anim = None;
+                } else {
+                    state.rot_anim = Some(VoxelRotAnim::SpinY {
+                        start_angle,
+                        end_angle,
+                        target_face,
+                        elapsed,
+                        duration,
+                    });
+                }
+            }
+            VoxelRotAnim::Snap {
+                start,
+                end,
+                target_face,
+                mut elapsed,
+                duration,
+            } => {
+                elapsed += dt;
+                let t = (elapsed / duration).clamp(0.0, 1.0);
+                let ease = 1.0 - (1.0 - t).powi(3);
+                let rot = start.slerp(end, ease);
+                state.voxel_rotation = rot;
+                if let Ok(mut tf) = spinner_q.get_single_mut() {
+                    tf.rotation = rot;
+                }
+                if t >= 1.0 {
+                    state.voxel_rotation = face_upright_rotation(target_face);
+                    if let Ok(mut tf) = spinner_q.get_single_mut() {
+                        tf.rotation = state.voxel_rotation;
+                    }
+                    state.rot_anim = None;
+                } else {
+                    state.rot_anim = Some(VoxelRotAnim::Snap {
+                        start,
+                        end,
+                        target_face,
+                        elapsed,
+                        duration,
+                    });
+                }
+            }
+        }
+    }
+
+    // 2. Camera Rides Strictly Along 90° Pipe Segments (always facing straight ahead!)
+    if let Some(mut travel) = state.pipe_travel.clone() {
+        travel.elapsed += dt;
+        let t = (travel.elapsed / travel.duration).clamp(0.0, 1.0);
+        let xy = travel.sample_xy(t);
+        // Smoothly pull out any manual pan offset as the camera enters the pipe
+        let pan_decay = (1.0 - t).powi(3);
+        let pos_xy = xy + travel.start_pan * pan_decay;
+
+        // Keep the active travel pipe lit during the ride
+        update_pipe_highlights(&pipes, &mut materials, Some(travel.target_id));
+
+        if let Ok(mut cam_tf) = cam_q.get_single_mut() {
+            cam_tf.translation = Vec3::new(pos_xy.x, pos_xy.y, state.camera_z);
+            cam_tf.rotation = Quat::IDENTITY;
+        }
+
+        if t >= 1.0 {
+            let dest = travel.target_id;
+            state.pipe_travel = None;
+            state.set_active_immediate(dest);
+        } else {
+            state.pipe_travel = Some(travel);
+        }
+    } else if let Ok(mut cam_tf) = cam_q.get_single_mut() {
+        // Keep fixed straight-ahead camera locked facing -Z at (pan.x, pan.y, camera_z)
+        cam_tf.translation = Vec3::new(state.camera_pan.x, state.camera_pan.y, state.camera_z);
+        cam_tf.rotation = Quat::IDENTITY;
+    }
+}
