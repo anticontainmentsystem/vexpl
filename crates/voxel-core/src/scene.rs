@@ -2011,7 +2011,7 @@ pub fn onboarding_hero_system(
         // All 3 cubes share identical size (1.56) and parallel alignment — matching the VEXPL icon
         let size = 1.56_f32;
         let half = size * 0.5; // 0.78
-        let t_edge = 0.050_f32;
+        let t_edge = 0.125_f32;
         let ex = meshes.add(Cuboid::new(size + t_edge, t_edge, t_edge));
         let ey = meshes.add(Cuboid::new(t_edge, size + t_edge, t_edge));
         let ez = meshes.add(Cuboid::new(t_edge, t_edge, size + t_edge));
