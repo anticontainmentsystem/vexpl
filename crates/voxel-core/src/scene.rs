@@ -1964,21 +1964,15 @@ pub fn onboarding_hero_system(
 
     if hero_entities.is_empty() {
         let cyan = Color::srgb_u8(125, 211, 252); // VEXPL Ice Sky Cyan #7DD3FC
-        let mint = Color::srgb_u8(127, 227, 181); // VEXPL Luminous Mint #7FE3B5
+        let voxel_blue = Color::srgb_u8(56, 152, 220); // Deeper rich VEXPL Blue #3898DC (pure blue, zero green)
+        let mint = Color::srgb_u8(127, 227, 181); // VEXPL Luminous Mint #7FE3B5 (pipe accent)
         let ice_white = Color::srgb_u8(239, 247, 255);
 
-        let cyan_edge_mat = materials.add(StandardMaterial {
-            base_color: cyan,
-            emissive: LinearRgba::from(cyan) * 1.45,
-            perceptual_roughness: 0.25,
-            metallic: 0.3,
-            ..default()
-        });
-        let mint_edge_mat = materials.add(StandardMaterial {
-            base_color: mint,
-            emissive: LinearRgba::from(mint) * 1.55,
-            perceptual_roughness: 0.25,
-            metallic: 0.3,
+        let voxel_blue_mat = materials.add(StandardMaterial {
+            base_color: voxel_blue,
+            emissive: LinearRgba::from(voxel_blue) * 0.85,
+            perceptual_roughness: 0.28,
+            metallic: 0.32,
             ..default()
         });
 
@@ -2067,50 +2061,33 @@ pub fn onboarding_hero_system(
                     .into_iter()
                     .enumerate()
                 {
-                    let is_parent = idx == 0;
                     let node_seed = (idx as f32) * 0.33;
                     rig.spawn((Transform::from_translation(pos), Visibility::default()))
                         .with_children(|cube| {
-                            // 12 crisp architectural edges: symmetrical sky-cyan frame + mint top-face accents
-                            // Pure open hollow interior — zero muddy translucent shell!
+                            // 12 crisp architectural edges in pure, slightly deeper VEXPL blue (pipe stays green!)
                             for &sy in &[-half, half] {
                                 for &sz in &[-half, half] {
-                                    let m = if sy > 0.0 && sz > 0.0 {
-                                        mint_edge_mat.clone()
-                                    } else {
-                                        cyan_edge_mat.clone()
-                                    };
                                     cube.spawn((
                                         Mesh3d(ex.clone()),
-                                        MeshMaterial3d(m),
+                                        MeshMaterial3d(voxel_blue_mat.clone()),
                                         Transform::from_xyz(0.0, sy, sz),
                                     ));
                                 }
                             }
                             for &sx in &[-half, half] {
                                 for &sz in &[-half, half] {
-                                    let m = if is_parent && sz > 0.0 {
-                                        mint_edge_mat.clone()
-                                    } else {
-                                        cyan_edge_mat.clone()
-                                    };
                                     cube.spawn((
                                         Mesh3d(ey.clone()),
-                                        MeshMaterial3d(m),
+                                        MeshMaterial3d(voxel_blue_mat.clone()),
                                         Transform::from_xyz(sx, 0.0, sz),
                                     ));
                                 }
                             }
                             for &sx in &[-half, half] {
                                 for &sy in &[-half, half] {
-                                    let m = if sy > 0.0 {
-                                        mint_edge_mat.clone()
-                                    } else {
-                                        cyan_edge_mat.clone()
-                                    };
                                     cube.spawn((
                                         Mesh3d(ez.clone()),
-                                        MeshMaterial3d(m),
+                                        MeshMaterial3d(voxel_blue_mat.clone()),
                                         Transform::from_xyz(sx, sy, 0.0),
                                     ));
                                 }
