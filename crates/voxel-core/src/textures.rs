@@ -1310,7 +1310,7 @@ fn draw_side_face(
     active: bool,
 ) {
     let side_accent = if is_left {
-        [0x34, 0xd3, 0x99] // Emerald-cyan for CREATE
+        [0xfb, 0x71, 0x85] // Coral-rose for CREATE & PASTE (distinct from Top's luminous mint!)
     } else {
         [0x81, 0x8c, 0xf8] // Indigo-blue for OPEN & EDIT
     };
