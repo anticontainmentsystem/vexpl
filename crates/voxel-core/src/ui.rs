@@ -5712,45 +5712,6 @@ fn render_modals(
                     }
                 }
             }
-
-            // Bottom-left architectural 3D Hero Stage HUD caption (stays clear of the 3D voxels!)
-            egui::Area::new(egui::Id::new("vexpl_hero_stage_hud"))
-                .anchor(egui::Align2::LEFT_BOTTOM, [30.0, -24.0])
-                .interactable(false)
-                .order(egui::Order::Middle)
-                .show(ctx, |area| {
-                    egui::Frame::NONE
-                        .fill(c32(8, 12, 20, 212))
-                        .stroke(egui::Stroke::new(1.0_f32, c32(125, 211, 252, 72)))
-                        .corner_radius(egui::CornerRadius::ZERO)
-                        .inner_margin(egui::Margin::symmetric(14, 10))
-                        .show(area, |hud| {
-                            hud.horizontal(|h| {
-                                let dot_a = (150.0 + pulse01 * 105.0) as u8;
-                                h.label(
-                                    egui::RichText::new("■")
-                                        .monospace()
-                                        .size(11.0)
-                                        .color(c32(127, 227, 181, dot_a)),
-                                );
-                                h.label(
-                                    egui::RichText::new("LIVE 3D VOXEL + REFRACTIVE PIPE ENGINE")
-                                        .monospace()
-                                        .strong()
-                                        .size(10.5)
-                                        .color(cyan),
-                                );
-                            });
-                            hud.label(
-                                egui::RichText::new(
-                                    "RUST + BEVY 0.15 · 6-SIDED FOLDERS · 90° OPTICAL PIPES · HOT-UPDATE",
-                                )
-                                .monospace()
-                                .size(9.5)
-                                .color(c32(148, 163, 184, 235)),
-                            );
-                        });
-                });
         }
 
         let mut keep_open = ui.show_onboarding;
@@ -5952,7 +5913,7 @@ fn render_modals(
             w.add_space(10.0);
             w.label(
                 egui::RichText::new(
-                    "Navigate directories as 6-sided 3D voxels connected by right-angle luminous pipes — with real-time OS hot-updates.",
+                    "Choose a folder below to explore in 3D — every folder is a 6-sided voxel showing its files, stats, and subfolders live.",
                 )
                 .size(12.0)
                 .color(c32(203, 218, 235, 255)),
