@@ -169,6 +169,130 @@ impl VoxelTextureCache {
         }
         handle
     }
+
+    /// Renders a razor-sharp transparent holographic code/file sheet for the hollow Welcome voxels.
+    pub fn render_holo_card(
+        &self,
+        variant: usize,
+        images: &mut Assets<Image>,
+    ) -> Handle<Image> {
+        let s = 256u32;
+        let sf = s as f32;
+        let mut pix = Pixmap::new(s, s).expect("pixmap");
+        let cyan = [125u8, 211, 252];
+        let mint = [127u8, 227, 181];
+        let ice = [239u8, 247, 255];
+
+        let pad = 16.0_f32;
+        let w = sf - pad * 2.0;
+        let h = sf - pad * 2.0;
+        let accent = if variant % 2 == 0 { cyan } else { mint };
+
+        // Subtle dark-glass holographic plate with sharp 90° wireframe border
+        fill_rrect(&mut pix, pad, pad, w, h, 0.0, rgba(8, 16, 28, 135));
+        stroke_rrect(&mut pix, pad, pad, w, h, 0.0, 2.0, rgb_a(accent, 210));
+        fill_rrect(&mut pix, pad, pad, w, 4.0, 0.0, rgb_a(accent, 255));
+
+        // Faint horizontal holographic scanlines
+        for i in 1..14 {
+            let ly = pad + 24.0 + i as f32 * 14.0;
+            if ly < pad + h - 6.0 {
+                draw_line(&mut pix, pad + 6.0, ly, pad + w - 6.0, ly, 1.0, rgb_a(cyan, 20));
+            }
+        }
+
+        // Crisp file-header strip
+        let (title, badge, lines): (&str, &str, [(&str, [u8; 3]); 6]) = match variant % 3 {
+            0 => (
+                "main.rs",
+                "CODE",
+                [
+                    ("pub fn voxel() {", mint),
+                    ("  let tree = scan();", ice),
+                    ("  pipe.route(90);", cyan),
+                    ("  emit(tree.nodes);", ice),
+                    ("  watch::live();", mint),
+                    ("}", cyan),
+                ],
+            ),
+            1 => (
+                "workspace/",
+                "FILES",
+                [
+                    ("+- src/        42 KB", cyan),
+                    ("+- assets/     18 MB", mint),
+                    ("+- scene.rs    64 KB", ice),
+                    ("+- pipes.rs    28 KB", ice),
+                    ("+- Cargo.toml   1 KB", cyan),
+                    ("`- README.md    4 KB", mint),
+                ],
+            ),
+            _ => (
+                "voxel.toml",
+                "CFG",
+                [
+                    ("[voxel]", mint),
+                    ("faces = 6", ice),
+                    ("pipes = \"90deg\"", cyan),
+                    ("watch = \"live\"", mint),
+                    ("glass = true", ice),
+                    ("theme = \"sharp\"", cyan),
+                ],
+            ),
+        };
+
+        // Tiny sharp file icon square + title + badge
+        fill_rrect(&mut pix, pad + 12.0, pad + 15.0, 10.0, 12.0, 0.0, rgb_a(accent, 235));
+        draw_text(
+            &mut pix,
+            &self.fonts.mono_bold,
+            16.0,
+            title,
+            pad + 28.0,
+            pad + 13.0,
+            Align::Left,
+            ice,
+            255,
+        );
+        draw_text(
+            &mut pix,
+            &self.fonts.mono_bold,
+            13.0,
+            badge,
+            pad + w - 12.0,
+            pad + 15.0,
+            Align::Right,
+            accent,
+            235,
+        );
+        draw_line(
+            &mut pix,
+            pad + 10.0,
+            pad + 38.0,
+            pad + w - 10.0,
+            pad + 38.0,
+            1.2,
+            rgb_a(accent, 110),
+        );
+
+        // 6 razor-sharp monospaced code / file listing lines
+        for (i, (line, col)) in lines.iter().enumerate() {
+            let y = pad + 52.0 + i as f32 * 27.0;
+            draw_text(
+                &mut pix,
+                &self.fonts.mono_bold,
+                14.5,
+                line,
+                pad + 14.0,
+                y,
+                Align::Left,
+                *col,
+                245,
+            );
+        }
+
+        images.add(pixmap_to_bevy_image(&pix))
+    }
 }
 
 fn pixmap_to_bevy_image(pix: &Pixmap) -> Image {
