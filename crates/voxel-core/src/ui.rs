@@ -376,7 +376,31 @@ fn decode_png_to_egui_texture(
     name: &str,
     png_bytes: &[u8],
 ) -> Option<egui::TextureHandle> {
-    let pixmap = tiny_skia::Pixmap::decode_png(png_bytes).ok()?;
+    let raw = tiny_skia::Pixmap::decode_png(png_bytes).ok()?;
+    let max_side = 1024u32;
+    let pixmap = if raw.width() > max_side || raw.height() > max_side {
+        let scale = (max_side as f32 / raw.width() as f32)
+            .min(max_side as f32 / raw.height() as f32);
+        let nw = ((raw.width() as f32 * scale).round() as u32).max(1);
+        let nh = ((raw.height() as f32 * scale).round() as u32).max(1);
+        let mut scaled = tiny_skia::Pixmap::new(nw, nh)?;
+        let paint = tiny_skia::PixmapPaint {
+            opacity: 1.0,
+            blend_mode: tiny_skia::BlendMode::SourceOver,
+            quality: tiny_skia::FilterQuality::Bilinear,
+        };
+        scaled.draw_pixmap(
+            0,
+            0,
+            raw.as_ref(),
+            &paint,
+            tiny_skia::Transform::from_scale(scale, scale),
+            None,
+        );
+        scaled
+    } else {
+        raw
+    };
     let w = pixmap.width() as usize;
     let h = pixmap.height() as usize;
     let src = pixmap.data();
