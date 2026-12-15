@@ -332,6 +332,7 @@ pub fn scan_directory_tree(
     generation: u64,
     custom_rules: &HashMap<String, Category>,
     platform: &Arc<dyn PlatformAdapter>,
+    progress_tx: Option<&Sender<FsUpdate>>,
 ) -> Result<ScannedTree, String> {
     let t0 = Instant::now();
     let skip_set: HashSet<&'static str> = SYSTEM_SKIP_DIRS.iter().copied().collect();
@@ -343,6 +344,34 @@ pub fn scan_directory_tree(
 
     let resolved = fs::canonicalize(root_path).unwrap_or_else(|_| root_path.to_path_buf());
     let clean_root = strip_verbatim_prefix(&resolved);
+
+    struct ProgressEmitter<'a> {
+        tx: Option<&'a Sender<FsUpdate>>,
+        last_emit: Instant,
+        emitted: u64,
+    }
+    impl<'a> ProgressEmitter<'a> {
+        fn emit(&mut self, item: String, is_dir: bool, folders_seen: u64, files_seen: u64) {
+            let Some(tx) = self.tx else { return };
+            let now = Instant::now();
+            // Emit first 36 items immediately (even for small/fast folders), then throttle to ~55Hz
+            if self.emitted < 36 || now.duration_since(self.last_emit) >= Duration::from_millis(18) {
+                self.last_emit = now;
+                self.emitted += 1;
+                let _ = tx.send(FsUpdate::Progress {
+                    item,
+                    is_dir,
+                    folders_seen,
+                    files_seen,
+                });
+            }
+        }
+    }
+    let mut emitter = ProgressEmitter {
+        tx: progress_tx,
+        last_emit: Instant::now() - Duration::from_secs(1),
+        emitted: 0,
+    };
 
     struct PendingChildDir {
         name: String,
@@ -367,6 +396,7 @@ pub fn scan_directory_tree(
         nodes: &mut Vec<FolderNode>,
         by_rel_path: &mut HashMap<String, NodeId>,
         file_index: &mut Vec<IndexedFile>,
+        emitter: &mut ProgressEmitter<'_>,
     ) -> Option<NodeId> {
         let meta = fs::symlink_metadata(abs_path)
             .or_else(|_| fs::metadata(abs_path))
@@ -449,6 +479,12 @@ pub fn scan_directory_tree(
             archive_uncompressed_bytes: 0,
         });
         by_rel_path.insert(rel_path.clone(), id);
+        let disp_dir = if rel_path.is_empty() {
+            format!("{}/", nodes[id].name)
+        } else {
+            format!("{rel_path}/")
+        };
+        emitter.emit(disp_dir, true, nodes.len() as u64, file_index.len() as u64);
 
         // Do NOT recurse inside symlinked directories / NTFS junctions (prevents infinite loops & double counting)
         if is_symlink_dir {
@@ -562,6 +598,17 @@ pub fn scan_directory_tree(
                     }
                     let cat = classifier.classify(&entry_path, &fname);
                     let ci = cat.index();
+                    let disp_file = if rel_path.is_empty() {
+                        fname.clone()
+                    } else {
+                        format!("{rel_path}/{fname}")
+                    };
+                    emitter.emit(
+                        disp_file,
+                        false,
+                        nodes.len() as u64,
+                        file_index.len() as u64 + 1,
+                    );
 
                     // Surface supported compressed folders (.zip, .7z, .rar, .tar, .tgz, .iso)
                     // as first-class compressed folder voxels alongside regular folders!
@@ -757,6 +804,7 @@ pub fn scan_directory_tree(
                 nodes,
                 by_rel_path,
                 file_index,
+                emitter,
             ) {
                 children_ids.push(cid);
                 let child = &nodes[cid];
@@ -835,6 +883,7 @@ pub fn scan_directory_tree(
         &mut nodes,
         &mut by_rel_path,
         &mut file_index,
+        &mut emitter,
     )
     .ok_or_else(|| format!("Could not read directory: {}", clean_root.display()))?;
 
@@ -1006,6 +1055,12 @@ pub enum WatcherCommand {
 }
 
 pub enum FsUpdate {
+    Progress {
+        item: String,
+        is_dir: bool,
+        folders_seen: u64,
+        files_seen: u64,
+    },
     Tree(ScannedTree),
     Error(String),
 }
@@ -1041,7 +1096,7 @@ impl LiveFsService {
                              rules: &HashMap<String, Category>,
                              plat: &Arc<dyn PlatformAdapter>|
              -> bool {
-                match scan_directory_tree(root, inc_sys, inc_sym, gen_id, rules, plat) {
+                match scan_directory_tree(root, inc_sys, inc_sym, gen_id, rules, plat, Some(tx)) {
                     Ok(tree) => tx.send(FsUpdate::Tree(tree)).is_ok(),
                     Err(err) => tx.send(FsUpdate::Error(err)).is_ok(),
                 }

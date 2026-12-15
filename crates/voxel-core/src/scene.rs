@@ -1,7 +1,7 @@
 use crate::scanner::{format_bytes, format_number, NodeId, ScannedTree};
 use crate::textures::{FaceKind, VoxelTextureCache};
 use bevy::prelude::*;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::f32::consts::{FRAC_PI_2, PI};
 
 pub const ACTIVE_VOXEL_SIZE: f32 = 2.30;
@@ -322,6 +322,13 @@ pub struct VoxelWorldState {
     pub history_forward: Vec<String>,
     pub status_toast: Option<(String, f64, bool)>,
     pub is_scanning: bool,
+    pub first_scan_started_at: Option<f64>,
+    pub deferred_first_tree: Option<ScannedTree>,
+    pub onboarding_swoosh: f32,
+    pub scan_recent_items: VecDeque<(String, bool)>,
+    pub scan_folders_seen: u64,
+    pub scan_files_seen: u64,
+    pub scan_replay_cursor: usize,
 }
 
 impl Default for VoxelWorldState {
@@ -362,6 +369,13 @@ impl Default for VoxelWorldState {
             history_forward: Vec::new(),
             status_toast: None,
             is_scanning: true,
+            first_scan_started_at: None,
+            deferred_first_tree: None,
+            onboarding_swoosh: 0.0,
+            scan_recent_items: VecDeque::new(),
+            scan_folders_seen: 0,
+            scan_files_seen: 0,
+            scan_replay_cursor: 0,
         }
     }
 }
@@ -1910,7 +1924,7 @@ pub fn animate_voxel_and_pipe_travel_system(
 pub fn onboarding_hero_system(
     mut commands: Commands,
     time: Res<Time>,
-    state: Res<VoxelWorldState>,
+    mut state: ResMut<VoxelWorldState>,
     tex_cache: Res<VoxelTextureCache>,
     hero_entities: Query<Entity, With<OnboardingHeroEntity>>,
     mut rig_q: Query<
@@ -2227,19 +2241,42 @@ pub fn onboarding_hero_system(
             });
     }
 
-    // Smooth, dignified whole-rig hover & subtle symmetrical showcase sway (zero cock-eyed tilt!)
+    // Smooth, dignified whole-rig hover & symmetrical showcase sway — PLUS a crisp cinematic SWOOSH
+    // from left (-2.85) straight into dead-center (0.0) when scanning the workspace for the first time!
     let t = time.elapsed_secs();
+    let dt = time.delta_secs();
+    let scanning_first = state.is_scanning && state.tree.is_none();
+    if scanning_first {
+        state.onboarding_swoosh = (state.onboarding_swoosh + dt / 0.62).clamp(0.0, 1.0);
+    } else {
+        state.onboarding_swoosh = (state.onboarding_swoosh - dt * 2.4).clamp(0.0, 1.0);
+    }
+    let s = state.onboarding_swoosh;
+    // Quintic ease-out swoosh curve + dynamic banking roll during the lateral glide!
+    let swoosh_ease = 1.0 - (1.0 - s).powi(4);
+    let bank_roll = -(s * std::f32::consts::PI).sin() * 0.14;
+    let center_pos = Vec3::new(0.0, 0.22, 1.15);
+
     for (rig, mut tf) in rig_q.iter_mut() {
         let bob = (t * 1.05).sin() * 0.08;
-        tf.translation = rig.base_pos + Vec3::new(0.0, bob, 0.0);
-        let yaw = rig.base_yaw + (t * 0.42).sin() * 0.22;
+        let anchor = rig.base_pos.lerp(center_pos, swoosh_ease);
+        // Subtle upward arc during the swoosh so the glide feels buoyant & cinematic
+        let arc_y = (s * std::f32::consts::PI).sin() * 0.28;
+        tf.translation = anchor + Vec3::new(0.0, bob + arc_y, 0.0);
+
+        let cur_base_yaw = rig.base_yaw * (1.0 - swoosh_ease);
+        let sway_amp = 0.22 * (1.0 - 0.35 * swoosh_ease);
+        let yaw = cur_base_yaw + (t * (0.42 + 0.35 * swoosh_ease)).sin() * sway_amp;
         let pitch = 0.15 + (t * 0.34).cos() * 0.04;
-        tf.rotation = Quat::from_euler(EulerRot::YXZ, yaw, pitch, 0.0);
+        tf.rotation = Quat::from_euler(EulerRot::YXZ, yaw, pitch, bank_roll);
     }
+
+    // Subtle energy boost during active first-time scanning
+    let scan_boost = 1.0 + 0.75 * swoosh_ease;
 
     // Animate crisp holographic code/file sheets gliding calmly upward with true smooth alpha phasing!
     for (item, mut tf) in holo_q.iter_mut() {
-        let u = (t * item.speed + item.phase).fract();
+        let u = (t * item.speed * scan_boost + item.phase).fract();
         let y = -0.34 + u * 0.72; // clean centered upward glide strictly inside the hollow voxel
         tf.translation.y = y;
 
@@ -2256,7 +2293,7 @@ pub fn onboarding_hero_system(
         };
         if let Some(mat) = materials.get_mut(&item.material) {
             mat.base_color = Color::srgba(1.0, 1.0, 1.0, alpha * 0.92);
-            mat.emissive = item.tint * (alpha * 0.48);
+            mat.emissive = item.tint * (alpha * (0.48 + 0.24 * swoosh_ease));
         }
         // Maintain clean undistorted aspect ratio (tiny dignified scale-in only)
         let sc = 0.88 + 0.12 * alpha;
@@ -2265,7 +2302,7 @@ pub fn onboarding_hero_system(
 
     // Animate 10 delicate pinpoint cyan/mint sparks lifting softly off the top and evaporating cleanly
     for (pt, mut tf) in particles_q.iter_mut() {
-        let u = (t * pt.speed + pt.phase).fract();
+        let u = (t * pt.speed * scan_boost + pt.phase).fract();
         let ease_out = 1.0 - (1.0 - u).powi(2);
         let drift_sway = (t * 1.6 + pt.phase * 9.0).sin() * 0.03 * u;
         tf.translation = Vec3::new(
@@ -2287,9 +2324,10 @@ pub fn onboarding_hero_system(
         tf.scale = Vec3::splat((pt.base_size * env).max(0.0001));
     }
 
-    // Animate in-pipe light pulses along exact local T-pipe coordinates
+    // Animate in-pipe light pulses along exact local T-pipe coordinates (accelerates smoothly when scanning!)
+    let pipe_speed = 0.42 + 0.46 * swoosh_ease;
     for (pkt, mut tf) in pulses_q.iter_mut() {
-        let u = (t * 0.42 + pkt.phase).fract();
+        let u = (t * pipe_speed + pkt.phase).fract();
         // Path in rig local space:
         // (0, -0.92) -> (0, 0.02) [0.94] -> (branch*1.82, 0.02) [1.82] -> (branch*1.82, 0.78) [0.76]
         // Total = 3.52

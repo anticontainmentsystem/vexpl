@@ -1575,19 +1575,141 @@ pub fn render_hud_system(
 
     let Some(tree) = tree_opt else {
         if state.is_scanning {
+            ctx.request_repaint();
+            let t = now as f32;
+            let cyan = c32(125, 211, 252, 255);
+            let mint = c32(127, 227, 181, 255);
+            let scan_label = ui
+                .recent_roots
+                .first()
+                .map(|p| p.to_string_lossy().to_string())
+                .unwrap_or_else(|| current_root_path.to_string_lossy().to_string());
+
+            // Sleek sharp-cornered live scanning telemetry feed at bottom-center so the swooshing 3D Hero Trio owns center stage!
             egui::Area::new(egui::Id::new("loading_banner"))
-                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .anchor(egui::Align2::CENTER_BOTTOM, [0.0, -28.0])
+                .interactable(false)
+                .order(egui::Order::Foreground)
                 .show(ctx, |ui_area| {
-                    egui::Frame::window(ui_area.style()).show(ui_area, |ui_card| {
-                        ui_card.horizontal(|h| {
-                            h.spinner();
-                            h.label(
-                                egui::RichText::new("Scanning folder structure…")
-                                    .size(15.0)
-                                    .strong(),
+                    egui::Frame::NONE
+                        .fill(c32(8, 12, 20, 240))
+                        .stroke(egui::Stroke::new(1.2_f32, c32(125, 211, 252, 145)))
+                        .corner_radius(egui::CornerRadius::ZERO)
+                        .inner_margin(egui::Margin::symmetric(18, 12))
+                        .show(ui_area, |ui_card| {
+                            ui_card.set_width(520.0);
+                            ui_card.horizontal(|h| {
+                                let led_a = (150.0 + (0.5 + 0.5 * (t * 5.0).sin()) * 105.0) as u8;
+                                h.label(
+                                    egui::RichText::new("■")
+                                        .monospace()
+                                        .size(11.0)
+                                        .color(c32(127, 227, 181, led_a)),
+                                );
+                                h.label(
+                                    egui::RichText::new("SCANNING WORKSPACE")
+                                        .monospace()
+                                        .strong()
+                                        .size(11.5)
+                                        .color(cyan),
+                                );
+                                h.label(
+                                    egui::RichText::new(format!(
+                                        "· {}",
+                                        truncate_str(&scan_label, 30)
+                                    ))
+                                    .monospace()
+                                    .size(10.0)
+                                    .color(c32(148, 163, 184, 235)),
+                                );
+                                h.with_layout(egui::Layout::right_to_left(egui::Align::Center), |r| {
+                                    r.label(
+                                        egui::RichText::new(format!(
+                                            "{} folders · {} files",
+                                            format_number(state.scan_folders_seen),
+                                            format_number(state.scan_files_seen)
+                                        ))
+                                        .monospace()
+                                        .strong()
+                                        .size(10.5)
+                                        .color(mint),
+                                    );
+                                });
+                            });
+                            ui_card.add_space(7.0);
+                            // Mini glowing optical glass ring-pipe progress bar
+                            let (bar_rect, _) = ui_card
+                                .allocate_exact_size(egui::vec2(520.0, 10.0), egui::Sense::hover());
+                            let p = ui_card.painter();
+                            p.rect_filled(bar_rect, egui::CornerRadius::ZERO, c32(14, 32, 38, 185));
+                            p.line_segment(
+                                [
+                                    egui::pos2(bar_rect.left(), bar_rect.center().y),
+                                    egui::pos2(bar_rect.right(), bar_rect.center().y),
+                                ],
+                                egui::Stroke::new(1.2_f32, c32(127, 227, 181, 105)),
                             );
+                            for i in 0..5 {
+                                let u = (t * 0.55 + i as f32 / 5.0).fract();
+                                let rx = bar_rect.left() + 6.0 + u * (bar_rect.width() - 12.0);
+                                let col = if i % 2 == 0 { mint } else { cyan };
+                                let ring = egui::Rect::from_center_size(
+                                    egui::pos2(rx, bar_rect.center().y),
+                                    egui::vec2(10.0, 6.0),
+                                );
+                                p.rect_filled(ring, egui::CornerRadius::ZERO, col);
+                            }
+                            p.rect_stroke(
+                                bar_rect,
+                                egui::CornerRadius::ZERO,
+                                egui::Stroke::new(1.0_f32, c32(127, 227, 181, 165)),
+                                egui::StrokeKind::Inside,
+                            );
+
+                            // Live item-by-item scan stream (shows each folder & file as it's scanned!)
+                            ui_card.add_space(7.0);
+                            egui::Frame::NONE
+                                .fill(c32(6, 10, 17, 235))
+                                .stroke(egui::Stroke::new(1.0_f32, c32(125, 211, 252, 48)))
+                                .corner_radius(egui::CornerRadius::ZERO)
+                                .inner_margin(egui::Margin::symmetric(10, 6))
+                                .show(ui_card, |feed| {
+                                    feed.set_width(500.0);
+                                    let count = state.scan_recent_items.len();
+                                    if count == 0 {
+                                        feed.label(
+                                            egui::RichText::new("▸ Indexing root directory…")
+                                                .monospace()
+                                                .size(10.5)
+                                                .color(c32(203, 218, 235, 240)),
+                                        );
+                                    } else {
+                                        let start = count.saturating_sub(4);
+                                        for (i, (item, is_dir)) in
+                                            state.scan_recent_items.iter().enumerate().skip(start)
+                                        {
+                                            let is_latest = i + 1 == count;
+                                            let prefix = if *is_dir { "📁" } else { "📄" };
+                                            let text = if is_latest {
+                                                format!("▸ {prefix} {}", truncate_str(item, 58))
+                                            } else {
+                                                format!("  {prefix} {}", truncate_str(item, 58))
+                                            };
+                                            let col = if is_latest {
+                                                if *is_dir { mint } else { c32(239, 247, 255, 255) }
+                                            } else {
+                                                c32(130, 148, 172, 185)
+                                            };
+                                            feed.label(
+                                                egui::RichText::new(text)
+                                                    .monospace()
+                                                    .size(if is_latest { 10.5 } else { 9.5 })
+                                                    .color(col),
+                                            );
+                                        }
+                                    }
+                                });
                         });
-                    });
                 });
         }
         // Still allow applying Set Root or menu actions while loading or during onboarding
@@ -1873,7 +1995,11 @@ pub fn render_hud_system(
                         .on_hover_text("Force rescan root folder from disk (F5)")
                         .clicked()
                     {
-                        state.is_scanning = true;
+                        if state.tree.is_none() {
+        state.first_scan_started_at = Some(now);
+        state.onboarding_swoosh = 0.0;
+    }
+    state.is_scanning = true;
                         let _ = fs_cmd.0.send(WatcherCommand::Rescan {
                             include_system: state.include_system,
                             include_symlinks: state.include_symlinks,
@@ -1963,7 +2089,11 @@ pub fn render_hud_system(
                         .clicked()
                     {
                         state.include_symlinks = !state.include_symlinks;
-                        state.is_scanning = true;
+                        if state.tree.is_none() {
+        state.first_scan_started_at = Some(now);
+        state.onboarding_swoosh = 0.0;
+    }
+    state.is_scanning = true;
                         let _ = fs_cmd.0.send(WatcherCommand::Rescan {
                             include_system: state.include_system,
                             include_symlinks: state.include_symlinks,
@@ -1986,7 +2116,11 @@ pub fn render_hud_system(
                         .clicked()
                     {
                         state.include_system = !state.include_system;
-                        state.is_scanning = true;
+                        if state.tree.is_none() {
+        state.first_scan_started_at = Some(now);
+        state.onboarding_swoosh = 0.0;
+    }
+    state.is_scanning = true;
                         let _ = fs_cmd.0.send(WatcherCommand::Rescan {
                             include_system: state.include_system,
                             include_symlinks: state.include_symlinks,
@@ -4894,7 +5028,11 @@ pub fn render_hud_system(
         }
     }
     if trigger_rescan {
-        state.is_scanning = true;
+        if state.tree.is_none() {
+        state.first_scan_started_at = Some(now);
+        state.onboarding_swoosh = 0.0;
+    }
+    state.is_scanning = true;
         let _ = fs_cmd.0.send(WatcherCommand::Rescan {
             include_system: state.include_system,
             include_symlinks: state.include_symlinks,
@@ -5308,7 +5446,11 @@ fn execute_action(
             platform.0.open_in_file_manager(&path);
         }
         Action::RescanDisk => {
-            state.is_scanning = true;
+            if state.tree.is_none() {
+        state.first_scan_started_at = Some(now);
+        state.onboarding_swoosh = 0.0;
+    }
+    state.is_scanning = true;
             let _ = fs_cmd.0.send(WatcherCommand::Rescan {
                 include_system: state.include_system,
                 include_symlinks: state.include_symlinks,
@@ -5384,7 +5526,11 @@ fn execute_action(
         }
         Action::ToggleSystemDirs => {
             state.include_system = !state.include_system;
-            state.is_scanning = true;
+            if state.tree.is_none() {
+        state.first_scan_started_at = Some(now);
+        state.onboarding_swoosh = 0.0;
+    }
+    state.is_scanning = true;
             let _ = fs_cmd.0.send(WatcherCommand::Rescan {
                 include_system: state.include_system,
                 include_symlinks: state.include_symlinks,
@@ -5392,7 +5538,11 @@ fn execute_action(
         }
         Action::ToggleSymlinks => {
             state.include_symlinks = !state.include_symlinks;
-            state.is_scanning = true;
+            if state.tree.is_none() {
+        state.first_scan_started_at = Some(now);
+        state.onboarding_swoosh = 0.0;
+    }
+    state.is_scanning = true;
             let _ = fs_cmd.0.send(WatcherCommand::Rescan {
                 include_system: state.include_system,
                 include_symlinks: state.include_symlinks,
@@ -5633,6 +5783,14 @@ fn apply_new_root(
         };
         let _ = cfg.save(&platform.0.config_dir());
     }
+    if state.tree.is_none() {
+        state.first_scan_started_at = Some(now);
+        state.onboarding_swoosh = 0.0;
+    }
+    state.scan_recent_items.clear();
+    state.scan_folders_seen = 0;
+    state.scan_files_seen = 0;
+    state.scan_replay_cursor = 0;
     state.is_scanning = true;
     state.status_toast = Some((
         format!("Loading root folder {}…", new_root.display()),
@@ -6733,7 +6891,11 @@ fn render_modals(
 
         if rules_changed {
             let _ = save_custom_rules(&cfg_dir, &ui.custom_ext_rules);
-            state.is_scanning = true;
+            if state.tree.is_none() {
+        state.first_scan_started_at = Some(now);
+        state.onboarding_swoosh = 0.0;
+    }
+    state.is_scanning = true;
             state.status_toast = Some(("Updated file type rules — rescanning…".into(), now, false));
             let _ = fs_cmd.0.send(WatcherCommand::UpdateCustomRules {
                 rules: ui.custom_ext_rules.clone(),

@@ -379,27 +379,113 @@ fn poll_hot_updates_system(
     mut images: ResMut<Assets<Image>>,
     mut windows: Query<&mut Window>,
 ) {
-    let mut latest: Option<FsUpdate> = None;
+    let now = time.elapsed_secs_f64();
+    let mut latest_terminal: Option<FsUpdate> = None;
     if let Ok(guard) = rx_res.0.lock() {
         while let Ok(ev) = guard.try_recv() {
-            latest = Some(ev);
+            match ev {
+                FsUpdate::Progress {
+                    item,
+                    is_dir,
+                    folders_seen,
+                    files_seen,
+                } => {
+                    state.scan_folders_seen = folders_seen;
+                    state.scan_files_seen = files_seen;
+                    if state.scan_recent_items.back().map(|(s, _)| s.as_str())
+                        != Some(item.as_str())
+                    {
+                        state.scan_recent_items.push_back((item, is_dir));
+                        while state.scan_recent_items.len() > 6 {
+                            state.scan_recent_items.pop_front();
+                        }
+                    }
+                }
+                other => {
+                    latest_terminal = Some(other);
+                }
+            }
         }
     }
 
-    let Some(update) = latest else {
+    // Let the first-time onboarding 3D Hero Trio finish its silky ~0.95s swoosh to center before swapping in the real tree,
+    // while streaming real discovered folders/files from the tree if the scan finished faster than the swoosh!
+    let new_tree = if let Some(update) = latest_terminal {
+        match update {
+            FsUpdate::Tree(t) => {
+                if state.tree.is_none() {
+                    if let Some(started) = state.first_scan_started_at {
+                        if (now - started) < 0.95 {
+                            state.scan_folders_seen = t.nodes.len() as u64;
+                            state.scan_files_seen = t.root().total_file_count;
+                            state.deferred_first_tree = Some(t);
+                            return;
+                        }
+                    }
+                }
+                t
+            }
+            FsUpdate::Error(msg) => {
+                state.is_scanning = false;
+                state.first_scan_started_at = None;
+                state.deferred_first_tree = None;
+                state.status_toast = Some((msg, now, true));
+                return;
+            }
+            FsUpdate::Progress { .. } => return,
+        }
+    } else if state.tree.is_none() && state.deferred_first_tree.is_some() {
+        let ready = state
+            .first_scan_started_at
+            .map_or(true, |started| (now - started) >= 0.95);
+        if ready {
+            state.deferred_first_tree.take().unwrap()
+        } else {
+            // Stream real scanned entries smoothly during the brief swoosh hold
+            let idx = state.scan_replay_cursor;
+            state.scan_replay_cursor += 1;
+            let next_entry = state.deferred_first_tree.as_ref().and_then(|dt| {
+                let total_f = dt.file_index.len();
+                let total_d = dt.nodes.len();
+                if total_f > 0 && idx % 2 == 1 {
+                    let f = &dt.file_index[(idx / 2) % total_f];
+                    let label = if f.folder_rel.is_empty() {
+                        f.name.clone()
+                    } else {
+                        format!("{}/{}", f.folder_rel, f.name)
+                    };
+                    Some((label, false))
+                } else if total_d > 0 {
+                    let n = &dt.nodes[(idx / 2) % total_d];
+                    let label = if n.rel_path.is_empty() {
+                        format!("{}/", n.name)
+                    } else {
+                        format!("{}/", n.rel_path)
+                    };
+                    Some((label, true))
+                } else {
+                    None
+                }
+            });
+            if let Some((label, is_dir)) = next_entry {
+                if state.scan_recent_items.back().map(|(s, _)| s.as_str()) != Some(label.as_str())
+                {
+                    state.scan_recent_items.push_back((label, is_dir));
+                    while state.scan_recent_items.len() > 6 {
+                        state.scan_recent_items.pop_front();
+                    }
+                }
+            }
+            return;
+        }
+    } else {
         return;
     };
 
-    let now = time.elapsed_secs_f64();
     state.is_scanning = false;
-
-    let new_tree = match update {
-        FsUpdate::Tree(t) => t,
-        FsUpdate::Error(msg) => {
-            state.status_toast = Some((msg, now, true));
-            return;
-        }
-    };
+    state.first_scan_started_at = None;
+    state.scan_recent_items.clear();
+    state.scan_replay_cursor = 0;
 
     let prev_root = state.tree.as_ref().map(|t| t.root_path.clone());
     let root_changed = prev_root
