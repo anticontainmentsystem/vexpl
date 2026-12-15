@@ -126,6 +126,8 @@ pub struct UiState {
     pub minimap_dock: MinimapDock,
     pub minimap_dragging: bool,
     pub style_applied: bool,
+    pub vexpl_icon_tex: Option<egui::TextureHandle>,
+    pub vexpl_logo_tex: Option<egui::TextureHandle>,
 
     // Menu modals & root picker state
     pub show_onboarding: bool,
@@ -271,6 +273,8 @@ impl UiState {
             minimap_dock: MinimapDock::Right,
             minimap_dragging: false,
             style_applied: false,
+            vexpl_icon_tex: None,
+            vexpl_logo_tex: None,
             show_onboarding,
             onboarding_path_input: def_root.to_string_lossy().to_string(),
             onboarding_remember_root: true,
@@ -367,30 +371,88 @@ fn rgb32(rgb: [u8; 3]) -> egui::Color32 {
     egui::Color32::from_rgb(rgb[0], rgb[1], rgb[2])
 }
 
+fn decode_png_to_egui_texture(
+    ctx: &egui::Context,
+    name: &str,
+    png_bytes: &[u8],
+) -> Option<egui::TextureHandle> {
+    let pixmap = tiny_skia::Pixmap::decode_png(png_bytes).ok()?;
+    let w = pixmap.width() as usize;
+    let h = pixmap.height() as usize;
+    let src = pixmap.data();
+    let mut rgba = vec![0u8; src.len()];
+    for i in (0..src.len()).step_by(4) {
+        let a = src[i + 3];
+        if a == 255 || a == 0 {
+            rgba[i] = src[i];
+            rgba[i + 1] = src[i + 1];
+            rgba[i + 2] = src[i + 2];
+            rgba[i + 3] = a;
+        } else {
+            let af = a as f32 / 255.0;
+            rgba[i] = ((src[i] as f32 / af).min(255.0)) as u8;
+            rgba[i + 1] = ((src[i + 1] as f32 / af).min(255.0)) as u8;
+            rgba[i + 2] = ((src[i + 2] as f32 / af).min(255.0)) as u8;
+            rgba[i + 3] = a;
+        }
+    }
+    let color_image = egui::ColorImage::from_rgba_unmultiplied([w, h], &rgba);
+    Some(ctx.load_texture(name, color_image, egui::TextureOptions::LINEAR))
+}
+
+fn ensure_brand_textures(ctx: &egui::Context, ui: &mut UiState) {
+    if ui.vexpl_icon_tex.is_none() {
+        const ICON_256: &[u8] = include_bytes!("../../../assets/icons/vexpl-256.png");
+        ui.vexpl_icon_tex = decode_png_to_egui_texture(ctx, "vexpl_brand_icon_256", ICON_256);
+    }
+    if ui.vexpl_logo_tex.is_none() {
+        const LOGO_DARK: &[u8] = include_bytes!("../../../assets/brand/vexpl-logo-on-dark.png");
+        ui.vexpl_logo_tex = decode_png_to_egui_texture(ctx, "vexpl_brand_logo_dark", LOGO_DARK);
+    }
+}
+
 fn apply_studio_theme(ctx: &egui::Context, accent_override: Option<[u8; 3]>) {
-    let acc = accent_override.unwrap_or([56, 189, 248]);
+    // Official VEXPL Brand Palette: Midnight Obsidian #080C14 · Ice Sky Cyan #7DD3FC · Luminous Mint #7FE3B5
+    // Pure sharp 90° voxel geometry everywhere (CornerRadius::ZERO)
+    let acc = accent_override.unwrap_or([125, 211, 252]);
+    let mint = [127u8, 227, 181];
     let mut visuals = egui::Visuals::dark();
-    visuals.window_fill = c32(11, 17, 32, 228);
-    visuals.panel_fill = c32(11, 17, 32, 224);
-    visuals.faint_bg_color = c32(15, 23, 42, 200);
-    visuals.extreme_bg_color = c32(8, 13, 25, 240);
-    visuals.window_stroke = egui::Stroke::new(1.0_f32, c32(148, 163, 184, 52));
-    visuals.window_corner_radius = egui::CornerRadius::same(10);
-    visuals.widgets.noninteractive.bg_fill = c32(15, 23, 42, 180);
+    visuals.window_fill = c32(8, 12, 20, 240);
+    visuals.panel_fill = c32(9, 14, 24, 236);
+    visuals.faint_bg_color = c32(13, 20, 34, 220);
+    visuals.extreme_bg_color = c32(6, 10, 17, 248);
+    visuals.window_stroke = egui::Stroke::new(1.0_f32, c32(acc[0], acc[1], acc[2], 78));
+    visuals.window_corner_radius = egui::CornerRadius::ZERO;
+    visuals.menu_corner_radius = egui::CornerRadius::ZERO;
+
+    visuals.widgets.noninteractive.bg_fill = c32(11, 17, 29, 215);
+    visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0_f32, c32(125, 211, 252, 34));
     visuals.widgets.noninteractive.fg_stroke =
-        egui::Stroke::new(1.0_f32, c32(226, 232, 240, 255));
-    visuals.widgets.inactive.bg_fill = c32(30, 41, 59, 195);
-    visuals.widgets.inactive.weak_bg_fill = c32(30, 41, 59, 175);
-    visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0_f32, c32(148, 163, 184, 56));
-    visuals.widgets.inactive.corner_radius = egui::CornerRadius::same(7);
-    visuals.widgets.hovered.bg_fill = c32(51, 65, 85, 225);
-    visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, c32(acc[0], acc[1], acc[2], 175));
-    visuals.widgets.hovered.corner_radius = egui::CornerRadius::same(7);
-    visuals.widgets.active.bg_fill = c32(acc[0], acc[1], acc[2], 70);
-    visuals.widgets.active.bg_stroke = egui::Stroke::new(1.0_f32, c32(acc[0], acc[1], acc[2], 235));
-    visuals.widgets.active.corner_radius = egui::CornerRadius::same(7);
-    visuals.selection.bg_fill = c32(acc[0], acc[1], acc[2], 76);
-    visuals.selection.stroke = egui::Stroke::new(1.0_f32, c32(acc[0], acc[1], acc[2], 220));
+        egui::Stroke::new(1.0_f32, c32(232, 242, 252, 255));
+    visuals.widgets.noninteractive.corner_radius = egui::CornerRadius::ZERO;
+
+    visuals.widgets.inactive.bg_fill = c32(13, 20, 34, 220);
+    visuals.widgets.inactive.weak_bg_fill = c32(11, 17, 29, 195);
+    visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0_f32, c32(125, 211, 252, 52));
+    visuals.widgets.inactive.fg_stroke = egui::Stroke::new(1.0_f32, c32(218, 232, 246, 255));
+    visuals.widgets.inactive.corner_radius = egui::CornerRadius::ZERO;
+
+    visuals.widgets.hovered.bg_fill = c32(19, 30, 48, 240);
+    visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, c32(acc[0], acc[1], acc[2], 210));
+    visuals.widgets.hovered.fg_stroke = egui::Stroke::new(1.0_f32, c32(244, 250, 255, 255));
+    visuals.widgets.hovered.corner_radius = egui::CornerRadius::ZERO;
+
+    visuals.widgets.active.bg_fill = c32(16, 36, 46, 245);
+    visuals.widgets.active.bg_stroke = egui::Stroke::new(1.2_f32, c32(mint[0], mint[1], mint[2], 240));
+    visuals.widgets.active.fg_stroke = egui::Stroke::new(1.0_f32, c32(248, 252, 255, 255));
+    visuals.widgets.active.corner_radius = egui::CornerRadius::ZERO;
+
+    visuals.widgets.open.bg_fill = c32(16, 28, 44, 242);
+    visuals.widgets.open.bg_stroke = egui::Stroke::new(1.0_f32, c32(acc[0], acc[1], acc[2], 185));
+    visuals.widgets.open.corner_radius = egui::CornerRadius::ZERO;
+
+    visuals.selection.bg_fill = c32(acc[0], acc[1], acc[2], 56);
+    visuals.selection.stroke = egui::Stroke::new(1.0_f32, c32(mint[0], mint[1], mint[2], 225));
     ctx.set_visuals(visuals);
 }
 
@@ -414,6 +476,7 @@ pub fn render_hud_system(
         apply_studio_theme(ctx, if ui.match_rf_accent { ui.rf_accent_rgb } else { None });
         ui.style_applied = true;
     }
+    ensure_brand_textures(ctx, &mut ui);
 
     // Live RustyFiles accent theme poll every 2.0s ("One look with RustyFiles")
     if ui.match_rf_accent && ui.rustyfiles_exe.is_some() && (now - ui.last_rf_theme_poll) > 2.0 {
@@ -711,13 +774,27 @@ pub fn render_hud_system(
     egui::TopBottomPanel::top("ide_menu_bar")
         .frame(
             egui::Frame::NONE
-                .fill(c32(8, 12, 23, 245))
-                .stroke(egui::Stroke::new(1.0_f32, c32(148, 163, 184, 34)))
+                .fill(c32(7, 11, 19, 248))
+                .stroke(egui::Stroke::new(1.0_f32, c32(125, 211, 252, 42)))
                 .inner_margin(egui::Margin::symmetric(10, 4)),
         )
         .show(ctx, |panel| {
             egui::menu::bar(panel, |mb| {
                 mb.spacing_mut().item_spacing = egui::vec2(6.0, 2.0);
+                if let Some(ref icon_tex) = ui.vexpl_icon_tex {
+                    mb.add(
+                        egui::Image::new((icon_tex.id(), egui::vec2(18.0, 18.0)))
+                            .maintain_aspect_ratio(true),
+                    );
+                }
+                mb.label(
+                    egui::RichText::new("VEXPL")
+                        .monospace()
+                        .strong()
+                        .size(12.0)
+                        .color(c32(239, 247, 255, 255)),
+                );
+                mb.separator();
 
                 // ---- FILE ----
                 mb.menu_button("File", |m| {
@@ -1547,7 +1624,7 @@ pub fn render_hud_system(
     egui::TopBottomPanel::top("top_hud_bar")
         .frame(
             egui::Frame::NONE
-                .fill(c32(11, 17, 32, 222))
+                .fill(c32(9, 14, 24, 226))
                 .stroke(egui::Stroke::new(1.0_f32, c32(148, 163, 184, 48)))
                 .inner_margin(egui::Margin::symmetric(12, 7)),
         )
@@ -2030,7 +2107,7 @@ pub fn render_hud_system(
             .max_width(440.0)
             .frame(
                 egui::Frame::NONE
-                    .fill(c32(11, 17, 32, 238))
+                    .fill(c32(9, 14, 24, 236))
                     .stroke(egui::Stroke::new(1.0_f32, c32(148, 163, 184, 56)))
                     .inner_margin(egui::Margin::same(12)),
             )
@@ -2104,9 +2181,9 @@ pub fn render_hud_system(
 
                         if ui.show_legend {
                             egui::Frame::NONE
-                                .fill(c32(15, 23, 42, 205))
+                                .fill(c32(10, 16, 27, 224))
                                 .stroke(egui::Stroke::new(1.0_f32, c32(56, 189, 248, 120)))
-                                .corner_radius(egui::CornerRadius::same(8))
+                                .corner_radius(egui::CornerRadius::ZERO)
                                 .inner_margin(egui::Margin::same(10))
                                 .show(sc, |card| {
                                     card.set_width(sc_card_w);
@@ -2174,9 +2251,9 @@ pub fn render_hud_system(
 
                         if ui.show_notifications {
                             egui::Frame::NONE
-                                .fill(c32(15, 23, 42, 205))
+                                .fill(c32(10, 16, 27, 224))
                                 .stroke(egui::Stroke::new(1.0_f32, c32(251, 191, 36, 120)))
-                                .corner_radius(egui::CornerRadius::same(8))
+                                .corner_radius(egui::CornerRadius::ZERO)
                                 .inner_margin(egui::Margin::same(10))
                                 .show(sc, |card| {
                                     card.set_width(sc_card_w);
@@ -2255,7 +2332,7 @@ pub fn render_hud_system(
                                     c32(56, 189, 248, 115)
                                 },
                             ))
-                            .corner_radius(egui::CornerRadius::same(8))
+                            .corner_radius(egui::CornerRadius::ZERO)
                             .inner_margin(egui::Margin::same(10))
                             .show(bot, |card| {
                                 card.set_width(map_card_w);
@@ -2339,7 +2416,7 @@ pub fn render_hud_system(
                 if area
                     .add(
                         egui::Button::new("◨ Widgets")
-                            .fill(c32(11, 17, 32, 224))
+                            .fill(c32(9, 14, 24, 228))
                             .stroke(egui::Stroke::new(1.0_f32, c32(56, 189, 248, 140))),
                     )
                     .on_hover_text("Open Right Guides, Notifications & Minimap Panel")
@@ -2361,7 +2438,7 @@ pub fn render_hud_system(
             .max_width(580.0)
             .frame(
                 egui::Frame::NONE
-                    .fill(c32(11, 17, 32, 238))
+                    .fill(c32(9, 14, 24, 236))
                     .stroke(egui::Stroke::new(1.0_f32, c32(148, 163, 184, 56)))
                     .inner_margin(egui::Margin::same(12)),
             )
@@ -2476,9 +2553,9 @@ pub fn render_hud_system(
                                 .map(|s| s.to_string_lossy().to_string())
                                 .unwrap_or_else(|| "extracted".to_string());
                             egui::Frame::NONE
-                                .fill(c32(34, 24, 10, 230))
+                                .fill(c32(10, 16, 27, 238))
                                 .stroke(egui::Stroke::new(1.2_f32, c32(245, 158, 11, 190)))
-                                .corner_radius(egui::CornerRadius::same(8))
+                                .corner_radius(egui::CornerRadius::ZERO)
                                 .inner_margin(egui::Margin::same(9))
                                 .show(panel, |ac| {
                                     ac.set_width((full_panel_w - 20.0).max(180.0));
@@ -2567,7 +2644,7 @@ pub fn render_hud_system(
                             egui::Frame::NONE
                                 .fill(c32(8, 13, 25, 235))
                                 .stroke(egui::Stroke::new(1.2_f32, c32(129, 140, 248, 180)))
-                                .corner_radius(egui::CornerRadius::same(8))
+                                .corner_radius(egui::CornerRadius::ZERO)
                                 .inner_margin(egui::Margin::same(8))
                                 .show(panel, |ed| {
                                     ed.set_width((full_panel_w - 18.0).max(180.0));
@@ -2649,7 +2726,7 @@ pub fn render_hud_system(
                             egui::Frame::NONE
                                 .fill(c32(15, 23, 42, 235))
                                 .stroke(egui::Stroke::new(1.0_f32, c32(251, 191, 36, 180)))
-                                .corner_radius(egui::CornerRadius::same(7))
+                                .corner_radius(egui::CornerRadius::ZERO)
                                 .inner_margin(egui::Margin::same(8))
                                 .show(panel, |cb| {
                                     cb.set_width((full_panel_w - 18.0).max(180.0));
@@ -2704,9 +2781,9 @@ pub fn render_hud_system(
                                 .map(|n| active_node.full_path.join(n))
                                 .collect();
                             egui::Frame::NONE
-                                .fill(c32(14, 116, 144, 60))
+                                .fill(c32(11, 20, 32, 215))
                                 .stroke(egui::Stroke::new(1.0_f32, c32(56, 189, 248, 160)))
-                                .corner_radius(egui::CornerRadius::same(7))
+                                .corner_radius(egui::CornerRadius::ZERO)
                                 .inner_margin(egui::Margin::symmetric(8, 5))
                                 .show(panel, |bar| {
                                     bar.set_width((full_panel_w - 18.0).max(180.0));
@@ -2755,7 +2832,7 @@ pub fn render_hud_system(
                             egui::Frame::NONE
                                 .fill(c32(69, 10, 10, 220))
                                 .stroke(egui::Stroke::new(1.0_f32, c32(248, 113, 113, 210)))
-                                .corner_radius(egui::CornerRadius::same(7))
+                                .corner_radius(egui::CornerRadius::ZERO)
                                 .inner_margin(egui::Margin::same(8))
                                 .show(panel, |cf| {
                                     cf.set_width((full_panel_w - 18.0).max(180.0));
@@ -2920,7 +2997,7 @@ pub fn render_hud_system(
                                             } else {
                                                 c32(15, 23, 42, 172)
                                             })
-                                            .corner_radius(egui::CornerRadius::same(7))
+                                            .corner_radius(egui::CornerRadius::ZERO)
                                             .inner_margin(egui::Margin::symmetric(8, 5))
                                             .show(sc, |row_ui| {
                                                 row_ui.set_width(row_inner_w);
@@ -3223,7 +3300,7 @@ pub fn render_hud_system(
                                     let is_cut = clip.op == FolderClipboardOp::Cut;
                                     let badge = if is_cut { "CUT / MOVE" } else { "COPY" };
                                     egui::Frame::NONE
-                                        .fill(c32(14, 34, 48, 225))
+                                        .fill(c32(11, 20, 32, 235))
                                         .stroke(egui::Stroke::new(
                                             1.3_f32,
                                             if is_cut {
@@ -3232,7 +3309,7 @@ pub fn render_hud_system(
                                                 c32(52, 211, 153, 200)
                                             },
                                         ))
-                                        .corner_radius(egui::CornerRadius::same(8))
+                                        .corner_radius(egui::CornerRadius::ZERO)
                                         .inner_margin(egui::Margin::same(10))
                                         .show(sc, |card| {
                                             card.set_width(card_inner_w);
@@ -3369,9 +3446,9 @@ pub fn render_hud_system(
 
                                 // 1. Create New Sibling Folder
                                 egui::Frame::NONE
-                                    .fill(c32(15, 23, 42, 195))
+                                    .fill(c32(10, 16, 27, 224))
                                     .stroke(egui::Stroke::new(1.0_f32, c32(56, 189, 248, 120)))
-                                    .corner_radius(egui::CornerRadius::same(8))
+                                    .corner_radius(egui::CornerRadius::ZERO)
                                     .inner_margin(egui::Margin::same(10))
                                     .show(sc, |card| {
                                         card.set_width(card_inner_w);
@@ -3443,9 +3520,9 @@ pub fn render_hud_system(
 
                                 // 2. Create New Child Folder
                                 egui::Frame::NONE
-                                    .fill(c32(15, 23, 42, 195))
+                                    .fill(c32(10, 16, 27, 224))
                                     .stroke(egui::Stroke::new(1.0_f32, c32(52, 211, 153, 120)))
-                                    .corner_radius(egui::CornerRadius::same(8))
+                                    .corner_radius(egui::CornerRadius::ZERO)
                                     .inner_margin(egui::Margin::same(10))
                                     .show(sc, |card| {
                                         card.set_width(card_inner_w);
@@ -3518,9 +3595,9 @@ pub fn render_hud_system(
                                 ];
 
                                 egui::Frame::NONE
-                                    .fill(c32(15, 23, 42, 195))
+                                    .fill(c32(10, 16, 27, 224))
                                     .stroke(egui::Stroke::new(1.0_f32, c32(251, 191, 36, 120)))
-                                    .corner_radius(egui::CornerRadius::same(8))
+                                    .corner_radius(egui::CornerRadius::ZERO)
                                     .inner_margin(egui::Margin::same(10))
                                     .show(sc, |card| {
                                         card.set_width(card_inner_w);
@@ -3691,7 +3768,7 @@ pub fn render_hud_system(
                                                     if is_viewing { 1.6_f32 } else { 1.0_f32 },
                                                     c32(251, 191, 36, if is_viewing { 225 } else { 125 }),
                                                 ))
-                                                .corner_radius(egui::CornerRadius::same(8))
+                                                .corner_radius(egui::CornerRadius::ZERO)
                                                 .inner_margin(egui::Margin::same(10))
                                                 .show(sc, |card| {
                                                     card.set_width(card_inner_w);
@@ -3875,7 +3952,7 @@ pub fn render_hud_system(
                                                         egui::Frame::NONE
                                                             .fill(c32(69, 10, 10, 235))
                                                             .stroke(egui::Stroke::new(1.4_f32, c32(248, 113, 113, 230)))
-                                                            .corner_radius(egui::CornerRadius::same(7))
+                                                            .corner_radius(egui::CornerRadius::ZERO)
                                                             .inner_margin(egui::Margin::same(8))
                                                             .show(card, |warn| {
                                                                 warn.set_width((card_inner_w - 18.0).max(160.0));
@@ -3987,7 +4064,7 @@ pub fn render_hud_system(
                                                     1.0_f32,
                                                     c32(251, 191, 36, if is_viewing { 145 } else { 70 }),
                                                 ))
-                                                .corner_radius(egui::CornerRadius::same(8))
+                                                .corner_radius(egui::CornerRadius::ZERO)
                                                 .inner_margin(egui::Margin::same(10))
                                                 .show(sc, |card| {
                                                     card.set_width(card_inner_w);
@@ -4063,7 +4140,7 @@ pub fn render_hud_system(
                                                     if is_viewing { 1.6_f32 } else { 1.0_f32 },
                                                     c32(52, 211, 153, if is_viewing { 225 } else { 110 }),
                                                 ))
-                                                .corner_radius(egui::CornerRadius::same(8))
+                                                .corner_radius(egui::CornerRadius::ZERO)
                                                 .inner_margin(egui::Margin::same(10))
                                                 .show(sc, |card| {
                                                     card.set_width(card_inner_w);
@@ -4149,7 +4226,7 @@ pub fn render_hud_system(
                                                     if is_viewing { 1.6_f32 } else { 1.0_f32 },
                                                     c32(192, 132, 252, if is_viewing { 225 } else { 115 }),
                                                 ))
-                                                .corner_radius(egui::CornerRadius::same(8))
+                                                .corner_radius(egui::CornerRadius::ZERO)
                                                 .inner_margin(egui::Margin::same(10))
                                                 .show(sc, |card| {
                                                     card.set_width(card_inner_w);
@@ -4226,9 +4303,9 @@ pub fn render_hud_system(
 
                                 // 1. Two-Way Live Directory Sync (VEXPL <-> RustyFiles) & Theme Sync
                                 egui::Frame::NONE
-                                    .fill(c32(15, 23, 42, 200))
+                                    .fill(c32(10, 16, 27, 224))
                                     .stroke(egui::Stroke::new(1.0_f32, c32(52, 211, 153, 130)))
-                                    .corner_radius(egui::CornerRadius::same(8))
+                                    .corner_radius(egui::CornerRadius::ZERO)
                                     .inner_margin(egui::Margin::same(10))
                                     .show(sc, |card| {
                                         card.set_width(card_inner_w);
@@ -4399,9 +4476,9 @@ pub fn render_hud_system(
 
                                 // 1b. RustyFiles Ecosystem Tools (Snip & OCR, HyperDownload, HyperTask, Inalterm)
                                 egui::Frame::NONE
-                                    .fill(c32(15, 23, 42, 200))
+                                    .fill(c32(10, 16, 27, 224))
                                     .stroke(egui::Stroke::new(1.0_f32, c32(129, 140, 248, 120)))
-                                    .corner_radius(egui::CornerRadius::same(8))
+                                    .corner_radius(egui::CornerRadius::ZERO)
                                     .inner_margin(egui::Margin::same(10))
                                     .show(sc, |card| {
                                         card.set_width(card_inner_w);
@@ -4497,9 +4574,9 @@ pub fn render_hud_system(
 
                                 // 2. Two-Way Add-on Installation (VEXPL as an Add-on to RustyFiles!)
                                 egui::Frame::NONE
-                                    .fill(c32(15, 23, 42, 200))
+                                    .fill(c32(10, 16, 27, 224))
                                     .stroke(egui::Stroke::new(1.0_f32, c32(56, 189, 248, 120)))
-                                    .corner_radius(egui::CornerRadius::same(8))
+                                    .corner_radius(egui::CornerRadius::ZERO)
                                     .inner_margin(egui::Margin::same(10))
                                     .show(sc, |card| {
                                         card.set_width(card_inner_w);
@@ -4563,9 +4640,9 @@ pub fn render_hud_system(
 
                                 // 3. Ferry LAN Paired Peers
                                 egui::Frame::NONE
-                                    .fill(c32(15, 23, 42, 200))
+                                    .fill(c32(10, 16, 27, 224))
                                     .stroke(egui::Stroke::new(1.0_f32, c32(192, 132, 252, 120)))
-                                    .corner_radius(egui::CornerRadius::same(8))
+                                    .corner_radius(egui::CornerRadius::ZERO)
                                     .inner_margin(egui::Margin::same(10))
                                     .show(sc, |card| {
                                         card.set_width(card_inner_w);
@@ -4651,9 +4728,9 @@ pub fn render_hud_system(
                                 // 3b. RustyFiles App Dialog Folders & Aliases
                                 if !ui.rf_dialog_folders.is_empty() {
                                     egui::Frame::NONE
-                                        .fill(c32(15, 23, 42, 200))
+                                        .fill(c32(10, 16, 27, 224))
                                         .stroke(egui::Stroke::new(1.0_f32, c32(56, 189, 248, 95)))
-                                        .corner_radius(egui::CornerRadius::same(8))
+                                        .corner_radius(egui::CornerRadius::ZERO)
                                         .inner_margin(egui::Margin::same(10))
                                         .show(sc, |card| {
                                             card.set_width(card_inner_w);
@@ -4715,8 +4792,8 @@ pub fn render_hud_system(
 
                                 // 4. Recent in RustyFiles Jump List
                                 egui::Frame::NONE
-                                    .fill(c32(15, 23, 42, 200))
-                                    .corner_radius(egui::CornerRadius::same(8))
+                                    .fill(c32(10, 16, 27, 224))
+                                    .corner_radius(egui::CornerRadius::ZERO)
                                     .inner_margin(egui::Margin::same(10))
                                     .show(sc, |card| {
                                         card.set_width(card_inner_w);
@@ -4812,7 +4889,7 @@ pub fn render_hud_system(
         .anchor(egui::Align2::CENTER_BOTTOM, [0.0, -14.0])
         .show(ctx, |area| {
             egui::Frame::window(area.style())
-                .fill(c32(11, 17, 32, 230))
+                .fill(c32(9, 14, 24, 232))
                 .inner_margin(egui::Margin::symmetric(12, 8))
                 .show(area, |dock| {
                     dock.horizontal(|h| {
@@ -5440,7 +5517,7 @@ fn render_toasts_and_notices(
                                     .size(11.0)
                                     .color(c32(248, 250, 252, 255)),
                             )
-                            .fill(c32(30, 41, 59, 230))
+                            .fill(c32(11, 17, 29, 235))
                             .stroke(egui::Stroke::new(1.0_f32, c32(148, 163, 184, 150)));
                             if h.add(dismiss_btn).clicked() {
                                 dismissed = true;
@@ -5559,91 +5636,287 @@ fn render_modals(
     let mut chosen_root: Option<(PathBuf, bool)> = None;
     let cfg_dir = platform.0.config_dir();
 
-    // ✨ Welcome / First-Run Onboarding Window (asks the user which folder to make root)
+    // ✨ Branded Animated Welcome Studio (sharp 90° VEXPL geometry + live 3D trio backdrop)
     if ui.show_onboarding {
         let has_tree = state.tree.is_some();
+        // Keep 60fps animation alive while Welcome Studio is visible
+        ctx.request_repaint();
+
+        let t = now as f32;
+        let pulse01 = 0.5 + 0.5 * (t * 2.4).sin();
+        let cyan = c32(125, 211, 252, 255); // VEXPL Ice Sky Cyan #7DD3FC
+        let mint = c32(127, 227, 181, 255); // VEXPL Luminous Mint #7FE3B5
+        let ice_white = c32(239, 247, 255, 255);
+
+        // When on first install (no tree yet), paint subtle animated brand hex-grid framing
+        // & live 3D showcase telemetry on the left side of the viewport (non-interactive!)
+        if !has_tree {
+            let screen = ctx.screen_rect();
+            let bg_painter = ctx.layer_painter(egui::LayerId::new(
+                egui::Order::Background,
+                egui::Id::new("vexpl_onboarding_hex_bg"),
+            ));
+            // Subtle isometric hex/voxel lattice matching assets/brand/vexpl-banner.png
+            let hex_r = 68.0_f32;
+            let dx = hex_r * 1.732_050_8;
+            let dy = hex_r * 1.5;
+            let sweep_x = screen.left() + ((t * 0.14).fract()) * (screen.width() + 260.0) - 130.0;
+            let cols = (screen.width() / dx).ceil() as i32 + 2;
+            let rows = (screen.height() / dy).ceil() as i32 + 2;
+            for row in 0..rows {
+                for col in 0..cols {
+                    let cx = screen.left() + col as f32 * dx + if row % 2 == 1 { dx * 0.5 } else { 0.0 };
+                    let cy = screen.top() + row as f32 * dy;
+                    let dist = (cx - sweep_x).abs();
+                    let wave = (1.0 - (dist / 220.0).min(1.0)).powi(2);
+                    let alpha = (18.0 + wave * 34.0) as u8;
+                    let stroke_col = if wave > 0.35 {
+                        c32(127, 227, 181, alpha)
+                    } else {
+                        c32(125, 211, 252, alpha)
+                    };
+                    let mut pts = [egui::Pos2::ZERO; 6];
+                    for k in 0..6 {
+                        let ang = (k as f32) * std::f32::consts::FRAC_PI_3 - std::f32::consts::FRAC_PI_6;
+                        pts[k] = egui::pos2(cx + hex_r * ang.cos(), cy + hex_r * ang.sin());
+                    }
+                    for k in 0..6 {
+                        bg_painter.line_segment(
+                            [pts[k], pts[(k + 1) % 6]],
+                            egui::Stroke::new(1.0_f32, stroke_col),
+                        );
+                    }
+                }
+            }
+
+            // Bottom-left architectural 3D Hero Stage HUD caption (stays clear of the 3D voxels!)
+            egui::Area::new(egui::Id::new("vexpl_hero_stage_hud"))
+                .anchor(egui::Align2::LEFT_BOTTOM, [30.0, -24.0])
+                .interactable(false)
+                .order(egui::Order::Middle)
+                .show(ctx, |area| {
+                    egui::Frame::NONE
+                        .fill(c32(8, 12, 20, 212))
+                        .stroke(egui::Stroke::new(1.0_f32, c32(125, 211, 252, 72)))
+                        .corner_radius(egui::CornerRadius::ZERO)
+                        .inner_margin(egui::Margin::symmetric(14, 10))
+                        .show(area, |hud| {
+                            hud.horizontal(|h| {
+                                let dot_a = (150.0 + pulse01 * 105.0) as u8;
+                                h.label(
+                                    egui::RichText::new("■")
+                                        .monospace()
+                                        .size(11.0)
+                                        .color(c32(127, 227, 181, dot_a)),
+                                );
+                                h.label(
+                                    egui::RichText::new("LIVE 3D VOXEL + REFRACTIVE PIPE ENGINE")
+                                        .monospace()
+                                        .strong()
+                                        .size(10.5)
+                                        .color(cyan),
+                                );
+                            });
+                            hud.label(
+                                egui::RichText::new(
+                                    "RUST + BEVY 0.15 · 6-SIDED FOLDERS · 90° OPTICAL PIPES · HOT-UPDATE",
+                                )
+                                .monospace()
+                                .size(9.5)
+                                .color(c32(148, 163, 184, 235)),
+                            );
+                        });
+                });
+        }
+
         let mut keep_open = ui.show_onboarding;
-        let mut win = egui::Window::new("✨ Welcome to VEXPL")
+        let anchor_align = if has_tree {
+            egui::Align2::CENTER_CENTER
+        } else {
+            egui::Align2::RIGHT_CENTER
+        };
+        let anchor_offset = if has_tree { [0.0, 0.0] } else { [-42.0, 14.0] };
+
+        let mut win = egui::Window::new("VEXPL // WORKSPACE INITIALIZER")
+            .title_bar(false)
             .collapsible(false)
             .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .anchor(anchor_align, anchor_offset)
             .frame(
-                egui::Frame::window(&ctx.style())
-                    .fill(c32(10, 16, 30, 250))
-                    .stroke(egui::Stroke::new(1.5_f32, c32(56, 189, 248, 195)))
-                    .inner_margin(egui::Margin::same(18)),
+                egui::Frame::NONE
+                    .fill(c32(8, 12, 20, 242))
+                    .stroke(egui::Stroke::new(1.2_f32, c32(125, 211, 252, 135)))
+                    .corner_radius(egui::CornerRadius::ZERO)
+                    .inner_margin(egui::Margin::same(22)),
             );
         if has_tree {
             win = win.open(&mut keep_open);
         }
-        win.show(ctx, |w| {
+
+        let win_resp = win.show(ctx, |w| {
             w.set_width(510.0);
-            w.label(
-                egui::RichText::new("VEXPL · 3D 6-SIDED VOXEL FILE EXPLORER")
-                    .monospace()
-                    .strong()
-                    .size(11.0)
-                    .color(c32(56, 189, 248, 255)),
-            );
-            w.add_space(4.0);
-            w.label(
-                egui::RichText::new(
-                    "Explore your folders as glowing 6-sided 3D voxels connected by right-angle glass pipes — with live hot-updates from disk.",
-                )
-                .size(12.5)
-                .color(c32(226, 232, 240, 255)),
-            );
+
+            // Top Brand Row: Official VEXPL Logo (icon + geometric wordmark) + live status badge
+            w.horizontal(|top| {
+                if let Some(ref logo_tex) = ui.vexpl_logo_tex {
+                    let sz = logo_tex.size_vec2();
+                    let h = 44.0_f32;
+                    let w_img = (sz.x / sz.y.max(1.0)) * h;
+                    top.add(
+                        egui::Image::new((logo_tex.id(), egui::vec2(w_img, h)))
+                            .maintain_aspect_ratio(true),
+                    );
+                } else {
+                    top.label(
+                        egui::RichText::new("VEXPL")
+                            .monospace()
+                            .strong()
+                            .size(28.0)
+                            .color(ice_white),
+                    );
+                }
+                top.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |r| {
+                    if has_tree {
+                        if r.button("✕").clicked() {
+                            ui.show_onboarding = false;
+                        }
+                    }
+                    let led_a = (140.0 + pulse01 * 115.0) as u8;
+                    egui::Frame::NONE
+                        .fill(c32(10, 18, 28, 230))
+                        .stroke(egui::Stroke::new(1.0_f32, c32(127, 227, 181, 130)))
+                        .corner_radius(egui::CornerRadius::ZERO)
+                        .inner_margin(egui::Margin::symmetric(8, 4))
+                        .show(r, |b| {
+                            b.horizontal(|bh| {
+                                bh.label(
+                                    egui::RichText::new("■")
+                                        .monospace()
+                                        .size(9.0)
+                                        .color(c32(127, 227, 181, led_a)),
+                                );
+                                bh.label(
+                                    egui::RichText::new(format!(
+                                        "{} · PRE-ALPHA",
+                                        platform.0.os_name().to_ascii_uppercase()
+                                    ))
+                                    .monospace()
+                                    .strong()
+                                    .size(9.5)
+                                    .color(mint),
+                                );
+                            });
+                        });
+                });
+            });
+
             w.add_space(10.0);
 
-            // Compact orientation highlights
-            egui::Frame::NONE
-                .fill(c32(15, 23, 42, 210))
-                .stroke(egui::Stroke::new(1.0_f32, c32(148, 163, 184, 55)))
-                .corner_radius(egui::CornerRadius::same(8))
-                .inner_margin(egui::Margin::same(10))
-                .show(w, |info| {
-                    info.set_width(488.0);
-                    info.label(
-                        egui::RichText::new("• Front: File categories   • Back: Size, stats & folder ops")
-                            .size(11.0)
-                            .color(c32(203, 213, 225, 255)),
-                    );
-                    info.label(
-                        egui::RichText::new("• Left: Create & Paste     • Right: Open, inline edit & preview")
-                            .size(11.0)
-                            .color(c32(203, 213, 225, 255)),
-                    );
-                    info.label(
-                        egui::RichText::new("• Top: Subtree map above   • Bottom: Parent anchor below")
-                            .size(11.0)
-                            .color(c32(203, 213, 225, 255)),
-                    );
-                    info.add_space(4.0);
-                    if ui.rustyfiles_exe.is_some() {
-                        info.label(
-                            egui::RichText::new(
-                                "⚡ RustyFiles detected on this PC — optional Two-Way Sync, DirectLook & tools unlocked.",
-                            )
-                            .size(11.0)
-                            .color(c32(52, 211, 153, 255)),
+            // Animated luminous energy scan rail (cyan/mint pulse racing across a sharp 2px bar)
+            let (rail_rect, _) =
+                w.allocate_exact_size(egui::vec2(510.0, 4.0), egui::Sense::hover());
+            let rp = w.painter();
+            rp.rect_filled(rail_rect, egui::CornerRadius::ZERO, c32(22, 34, 52, 230));
+            let seg_w = 135.0_f32;
+            let travel = (t * 0.55).fract();
+            let px0 = rail_rect.left() + travel * (rail_rect.width() + seg_w) - seg_w;
+            let pulse_rect = egui::Rect::from_min_max(
+                egui::pos2(px0.max(rail_rect.left()), rail_rect.top()),
+                egui::pos2((px0 + seg_w).min(rail_rect.right()), rail_rect.bottom()),
+            );
+            if pulse_rect.width() > 0.5 {
+                rp.rect_filled(pulse_rect, egui::CornerRadius::ZERO, c32(127, 227, 181, 220));
+                let lead = egui::Rect::from_min_max(
+                    egui::pos2((pulse_rect.right() - 26.0).max(pulse_rect.left()), rail_rect.top()),
+                    pulse_rect.right_bottom(),
+                );
+                rp.rect_filled(lead, egui::CornerRadius::ZERO, cyan);
+            }
+
+            w.add_space(10.0);
+            w.label(
+                egui::RichText::new(
+                    "Navigate directories as 6-sided 3D voxels connected by right-angle luminous pipes — with real-time OS hot-updates.",
+                )
+                .size(12.0)
+                .color(c32(203, 218, 235, 255)),
+            );
+            w.add_space(12.0);
+
+            // Animated 6-Sided Voxel Architecture Matrix (2x3 sharp obsidian cells cycling live!)
+            let active_face_idx = ((t / 1.45) as usize) % 6;
+            let face_specs = [
+                ("01 FRONT", "File categories & archive view", cyan),
+                ("02 BACK", "Stats, rename, copy/cut & ops", c32(251, 191, 36, 255)),
+                ("03 LEFT", "Create folders/files & paste", mint),
+                ("04 RIGHT", "Open, inline edit & preview", c32(165, 180, 252, 255)),
+                ("05 TOP", "Subtree map & children above", mint),
+                ("06 BOTTOM", "Parent anchor & storage share", c32(192, 132, 252, 255)),
+            ];
+            let cell_w = 164.0_f32;
+            for row_idx in 0..2 {
+                w.horizontal(|row| {
+                    row.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
+                    for col_idx in 0..3 {
+                        let idx = row_idx * 3 + col_idx;
+                        let (title, desc, col) = face_specs[idx];
+                        let lit = idx == active_face_idx;
+                        let cell_resp = egui::Frame::NONE
+                            .fill(if lit {
+                                c32(14, 24, 38, 240)
+                            } else {
+                                c32(10, 15, 25, 220)
+                            })
+                            .stroke(egui::Stroke::new(
+                                if lit { 1.2_f32 } else { 1.0_f32 },
+                                if lit {
+                                    col
+                                } else {
+                                    c32(125, 211, 252, 34)
+                                },
+                            ))
+                            .corner_radius(egui::CornerRadius::ZERO)
+                            .inner_margin(egui::Margin::symmetric(9, 7))
+                            .show(row, |c| {
+                                c.set_width(cell_w - 20.0);
+                                c.label(
+                                    egui::RichText::new(title)
+                                        .monospace()
+                                        .strong()
+                                        .size(10.0)
+                                        .color(if lit { col } else { c32(180, 200, 222, 255) }),
+                                );
+                                c.label(
+                                    egui::RichText::new(desc)
+                                        .size(10.0)
+                                        .color(c32(138, 156, 178, 255)),
+                                );
+                            });
+                        // Crisp 2.5px sharp left bar on each voxel face tile
+                        let cr = cell_resp.response.rect;
+                        let bar = egui::Rect::from_min_max(
+                            cr.left_top(),
+                            egui::pos2(cr.left() + 2.5, cr.bottom()),
                         );
-                    } else {
-                        info.label(
-                            egui::RichText::new(
-                                "Standalone ready · Works independently (optional RustyFiles companion supported).",
-                            )
-                            .size(10.5)
-                            .color(c32(148, 163, 184, 255)),
+                        row.painter().rect_filled(
+                            bar,
+                            egui::CornerRadius::ZERO,
+                            if lit { col } else { c32(col.r(), col.g(), col.b(), 110) },
                         );
                     }
                 });
+                w.add_space(6.0);
+            }
 
-            w.add_space(12.0);
+            w.add_space(8.0);
+
+            // 01 // SELECT WORKSPACE ROOT
             w.label(
-                egui::RichText::new("Choose a folder to make your VEXPL root:")
+                egui::RichText::new("01 // SELECT WORKSPACE ROOT FOLDER")
+                    .monospace()
                     .strong()
-                    .size(13.0)
-                    .color(c32(248, 250, 252, 255)),
+                    .size(10.5)
+                    .color(cyan),
             );
             w.add_space(6.0);
 
@@ -5651,13 +5924,23 @@ fn render_modals(
             w.horizontal(|row| {
                 let resp = row.add(
                     egui::TextEdit::singleline(&mut ui.onboarding_path_input)
-                        .desired_width(390.0)
+                        .desired_width(404.0)
                         .hint_text("Select or paste any folder path…"),
                 );
                 if resp.lost_focus() && ctx.input(|i| i.key_pressed(egui::Key::Enter)) {
                     enter_pressed = true;
                 }
-                if row.button("📂 Browse…").clicked() {
+                let browse_btn = egui::Button::new(
+                    egui::RichText::new("BROWSE…")
+                        .monospace()
+                        .strong()
+                        .size(11.0)
+                        .color(ice_white),
+                )
+                .fill(c32(14, 24, 38, 240))
+                .stroke(egui::Stroke::new(1.0_f32, c32(125, 211, 252, 130)))
+                .corner_radius(egui::CornerRadius::ZERO);
+                if row.add(browse_btn).clicked() {
                     let seed = {
                         let p = PathBuf::from(ui.onboarding_path_input.trim());
                         if p.exists() && p.is_dir() {
@@ -5672,17 +5955,43 @@ fn render_modals(
                 }
             });
 
-            w.add_space(6.0);
+            w.add_space(7.0);
             let presets = platform.0.quick_root_presets();
             if !presets.is_empty() {
                 w.horizontal_wrapped(|q| {
+                    q.spacing_mut().item_spacing = egui::vec2(6.0, 5.0);
                     q.label(
-                        egui::RichText::new("Quick folders:")
-                            .size(11.0)
-                            .color(c32(148, 163, 184, 255)),
+                        egui::RichText::new("QUICK:")
+                            .monospace()
+                            .size(10.0)
+                            .color(c32(128, 148, 172, 255)),
                     );
                     for (lbl, preset_path) in presets {
-                        if q.small_button(lbl).clicked() {
+                        let selected = ui
+                            .onboarding_path_input
+                            .trim()
+                            .eq_ignore_ascii_case(&preset_path.to_string_lossy());
+                        let btn = egui::Button::new(
+                            egui::RichText::new(lbl)
+                                .monospace()
+                                .size(10.5)
+                                .color(if selected { mint } else { c32(214, 228, 244, 255) }),
+                        )
+                        .fill(if selected {
+                            c32(14, 30, 38, 245)
+                        } else {
+                            c32(11, 17, 29, 220)
+                        })
+                        .stroke(egui::Stroke::new(
+                            1.0_f32,
+                            if selected {
+                                mint
+                            } else {
+                                c32(125, 211, 252, 55)
+                            },
+                        ))
+                        .corner_radius(egui::CornerRadius::ZERO);
+                        if q.add(btn).clicked() {
                             ui.onboarding_path_input =
                                 preset_path.to_string_lossy().to_string();
                         }
@@ -5690,31 +5999,67 @@ fn render_modals(
                 });
             }
 
-            w.add_space(6.0);
+            w.add_space(8.0);
             w.checkbox(
                 &mut ui.onboarding_remember_root,
                 "Remember this folder as my default VEXPL root on startup",
             );
-            w.label(
-                egui::RichText::new(
-                    "Tip: Choose a workspace, Documents, or project folder for instant startup. You can switch roots anytime from File → Set Parent / Root Folder.",
-                )
-                .size(10.5)
-                .color(c32(148, 163, 184, 255)),
-            );
 
-            w.add_space(12.0);
+            w.add_space(6.0);
+            // Sharp companion status strip (optional RustyFiles)
+            egui::Frame::NONE
+                .fill(c32(10, 16, 26, 225))
+                .stroke(egui::Stroke::new(
+                    1.0_f32,
+                    if ui.rustyfiles_exe.is_some() {
+                        c32(127, 227, 181, 110)
+                    } else {
+                        c32(125, 211, 252, 42)
+                    },
+                ))
+                .corner_radius(egui::CornerRadius::ZERO)
+                .inner_margin(egui::Margin::symmetric(10, 6))
+                .show(w, |st| {
+                    st.set_width(488.0);
+                    if ui.rustyfiles_exe.is_some() {
+                        st.label(
+                            egui::RichText::new(
+                                "⚡ RUSTYFILES DETECTED · Optional Two-Way Sync, DirectLook & tools ready",
+                            )
+                            .monospace()
+                            .size(10.0)
+                            .color(mint),
+                        );
+                    } else {
+                        st.label(
+                            egui::RichText::new(
+                                "STANDALONE MODE · Works independently (optional RustyFiles companion supported)",
+                            )
+                            .monospace()
+                            .size(10.0)
+                            .color(c32(148, 163, 184, 255)),
+                        );
+                    }
+                });
+
+            w.add_space(14.0);
+
+            // Bold animated sharp-cornered primary CTA button
+            let cta_stroke_a = (165.0 + pulse01 * 90.0) as u8;
+            let cta_btn = egui::Button::new(
+                egui::RichText::new("▸  INITIALIZE VOXEL WORKSPACE")
+                    .monospace()
+                    .strong()
+                    .size(12.5)
+                    .color(ice_white),
+            )
+            .min_size(egui::vec2(if has_tree { 390.0 } else { 510.0 }, 36.0))
+            .fill(c32(14, 34, 46, 245))
+            .stroke(egui::Stroke::new(1.5_f32, c32(127, 227, 181, cta_stroke_a)))
+            .corner_radius(egui::CornerRadius::ZERO);
+
             w.horizontal(|btns| {
-                let start_btn = egui::Button::new(
-                    egui::RichText::new("🚀 Set Root & Start Exploring")
-                        .strong()
-                        .size(12.5)
-                        .color(c32(248, 250, 252, 255)),
-                )
-                .fill(c32(14, 116, 144, 210))
-                .stroke(egui::Stroke::new(1.2_f32, c32(56, 189, 248, 230)));
-
-                if btns.add(start_btn).clicked() || enter_pressed {
+                if btns.add(cta_btn).clicked() || enter_pressed {
                     let trimmed = ui.onboarding_path_input.trim().trim_matches('"');
                     let pb = PathBuf::from(trimmed);
                     if pb.exists() && pb.is_dir() {
@@ -5730,11 +6075,48 @@ fn render_modals(
                         ));
                     }
                 }
-                if has_tree && btns.button("Cancel").clicked() {
-                    ui.show_onboarding = false;
+                if has_tree {
+                    let cancel_btn = egui::Button::new(
+                        egui::RichText::new("CANCEL")
+                            .monospace()
+                            .size(11.5)
+                            .color(c32(180, 198, 220, 255)),
+                    )
+                    .min_size(egui::vec2(110.0, 36.0))
+                    .fill(c32(11, 17, 29, 235))
+                    .stroke(egui::Stroke::new(1.0_f32, c32(125, 211, 252, 65)))
+                    .corner_radius(egui::CornerRadius::ZERO);
+                    if btns.add(cancel_btn).clicked() {
+                        ui.show_onboarding = false;
+                    }
                 }
             });
         });
+
+        // Paint crisp glowing L-shaped voxel corner brackets on the Welcome Studio outer frame!
+        if let Some(inner) = win_resp {
+            let r = inner.response.rect;
+            let p = ctx.layer_painter(egui::LayerId::new(
+                egui::Order::Foreground,
+                egui::Id::new("vexpl_onboarding_brackets"),
+            ));
+            let b_len = 16.0_f32;
+            let b_col = c32(127, 227, 181, (175.0 + pulse01 * 80.0) as u8);
+            let st = egui::Stroke::new(2.0_f32, b_col);
+            // Top-left
+            p.line_segment([r.left_top(), egui::pos2(r.left() + b_len, r.top())], st);
+            p.line_segment([r.left_top(), egui::pos2(r.left(), r.top() + b_len)], st);
+            // Top-right
+            p.line_segment([r.right_top(), egui::pos2(r.right() - b_len, r.top())], st);
+            p.line_segment([r.right_top(), egui::pos2(r.right(), r.top() + b_len)], st);
+            // Bottom-left
+            p.line_segment([r.left_bottom(), egui::pos2(r.left() + b_len, r.bottom())], st);
+            p.line_segment([r.left_bottom(), egui::pos2(r.left(), r.bottom() - b_len)], st);
+            // Bottom-right
+            p.line_segment([r.right_bottom(), egui::pos2(r.right() - b_len, r.bottom())], st);
+            p.line_segment([r.right_bottom(), egui::pos2(r.right(), r.bottom() - b_len)], st);
+        }
+
         if has_tree && !keep_open {
             ui.show_onboarding = false;
         }
@@ -5782,7 +6164,7 @@ fn render_modals(
                             for m in mounts {
                                 egui::Frame::NONE
                                     .fill(c32(15, 23, 42, 175))
-                                    .corner_radius(egui::CornerRadius::same(7))
+                                    .corner_radius(egui::CornerRadius::ZERO)
                                     .inner_margin(egui::Margin::symmetric(9, 6))
                                     .show(sc, |row| {
                                         row.horizontal(|h| {
@@ -5976,7 +6358,7 @@ fn render_modals(
                     let st = &tree.classification_stats;
                     egui::Frame::NONE
                         .fill(c32(15, 23, 42, 185))
-                        .corner_radius(egui::CornerRadius::same(8))
+                        .corner_radius(egui::CornerRadius::ZERO)
                         .inner_margin(egui::Margin::same(10))
                         .show(w, |box_ui| {
                             box_ui.label(
@@ -6259,7 +6641,7 @@ fn render_modals(
                     egui::Frame::NONE
                         .fill(c32(120, 53, 15, 160))
                         .stroke(egui::Stroke::new(1.0_f32, c32(245, 158, 11, 220)))
-                        .corner_radius(egui::CornerRadius::same(7))
+                        .corner_radius(egui::CornerRadius::ZERO)
                         .inner_margin(egui::Margin::symmetric(10, 6))
                         .show(w, |banner| {
                             banner.horizontal(|h| {
@@ -6307,7 +6689,7 @@ fn render_modals(
                                 } else {
                                     c32(15, 23, 42, 165)
                                 })
-                                .corner_radius(egui::CornerRadius::same(7))
+                                .corner_radius(egui::CornerRadius::ZERO)
                                 .inner_margin(egui::Margin::symmetric(10, 6))
                                 .show(sc, |row| {
                                     row.horizontal(|h| {
@@ -6483,7 +6865,7 @@ fn render_modals(
                     let cancel_btn = egui::Button::new(
                         egui::RichText::new("Cancel (Recommended)").strong(),
                     )
-                    .fill(c32(30, 58, 138, 140))
+                    .fill(c32(11, 20, 32, 235))
                     .stroke(egui::Stroke::new(1.0_f32, c32(56, 189, 248, 180)));
                     if btns.add(cancel_btn).clicked() {
                         ui.pending_warn_root = None;
@@ -6655,11 +7037,23 @@ fn render_modals(
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |w| {
-                w.set_width(360.0);
+                w.set_width(380.0);
+                if let Some(ref logo_tex) = ui.vexpl_logo_tex {
+                    let sz = logo_tex.size_vec2();
+                    let h = 34.0_f32;
+                    let w_img = (sz.x / sz.y.max(1.0)) * h;
+                    w.add(
+                        egui::Image::new((logo_tex.id(), egui::vec2(w_img, h)))
+                            .maintain_aspect_ratio(true),
+                    );
+                    w.add_space(6.0);
+                }
                 w.label(
-                    egui::RichText::new("VEXPL · Voxel-Based File Explorer")
+                    egui::RichText::new("VOXEL-BASED FILE EXPLORER · PRE-ALPHA")
+                        .monospace()
                         .strong()
-                        .size(16.0),
+                        .size(11.0)
+                        .color(c32(127, 227, 181, 255)),
                 );
                 w.add_space(4.0);
                 w.label("6-sided 3D voxel folder visualizer with strictly 90° clickable pipes, fixed straight-ahead camera, in-place 180° flip inspection, and real-time OS hot updates.");
@@ -6765,14 +7159,14 @@ fn render_pan_minimap(
                 egui::pos2(min_x_screen - 8.0, min_y_screen),
                 egui::pos2(min_x_screen - 3.0, screen.bottom() - 18.0),
             );
-            fg.rect_filled(guide, egui::CornerRadius::same(3), c32(56, 189, 248, 220));
+            fg.rect_filled(guide, egui::CornerRadius::ZERO, c32(56, 189, 248, 220));
         } else if near_right {
             let rx = max_x_screen + win_w + 4.0;
             let guide = egui::Rect::from_min_max(
                 egui::pos2(rx, min_y_screen),
                 egui::pos2(rx + 5.0, screen.bottom() - 18.0),
             );
-            fg.rect_filled(guide, egui::CornerRadius::same(3), c32(56, 189, 248, 220));
+            fg.rect_filled(guide, egui::CornerRadius::ZERO, c32(56, 189, 248, 220));
         }
     }
 
@@ -6943,12 +7337,12 @@ fn render_minimap_canvas_and_footer(
                     // Dark tactical map canvas background
                     painter.rect_filled(
                         rect,
-                        egui::CornerRadius::same(7),
+                        egui::CornerRadius::ZERO,
                         c32(6, 10, 20, 255),
                     );
                     painter.rect_stroke(
                         rect,
-                        egui::CornerRadius::same(7),
+                        egui::CornerRadius::ZERO,
                         egui::Stroke::new(1.0_f32, c32(51, 65, 85, 160)),
                         egui::StrokeKind::Inside,
                     );
@@ -7064,17 +7458,17 @@ fn render_minimap_canvas_and_footer(
                         } else {
                             c32(n.rgb[0], n.rgb[1], n.rgb[2], 235)
                         };
-                        painter.rect_filled(nrect, egui::CornerRadius::same(3), bg);
+                        painter.rect_filled(nrect, egui::CornerRadius::ZERO, bg);
                         if tile_h >= 18.0 {
                             let cap = egui::Rect::from_min_max(
                                 nrect.left_top(),
                                 egui::pos2(nrect.right(), nrect.top() + 2.5),
                             );
-                            painter.rect_filled(cap, egui::CornerRadius::same(2), accent_col);
+                            painter.rect_filled(cap, egui::CornerRadius::ZERO, accent_col);
                         }
                         painter.rect_stroke(
                             nrect,
-                            egui::CornerRadius::same(3),
+                            egui::CornerRadius::ZERO,
                             egui::Stroke::new(
                                 if n.is_active || is_hovered { 1.5_f32 } else { 1.0_f32 },
                                 if is_hovered {
@@ -7088,7 +7482,7 @@ fn render_minimap_canvas_and_footer(
                         if n.is_active {
                             painter.rect_stroke(
                                 nrect.expand(2.0),
-                                egui::CornerRadius::same(4),
+                                egui::CornerRadius::ZERO,
                                 egui::Stroke::new(1.2_f32, c32(248, 250, 252, 225)),
                                 egui::StrokeKind::Outside,
                             );
@@ -7159,12 +7553,12 @@ fn render_minimap_canvas_and_footer(
                     );
                     painter.rect_filled(
                         cam_rect,
-                        egui::CornerRadius::same(3),
+                        egui::CornerRadius::ZERO,
                         c32(56, 189, 248, 28),
                     );
                     painter.rect_stroke(
                         cam_rect,
-                        egui::CornerRadius::same(3),
+                        egui::CornerRadius::ZERO,
                         egui::Stroke::new(1.6_f32, c32(56, 189, 248, 235)),
                         egui::StrokeKind::Inside,
                     );
@@ -7214,7 +7608,7 @@ fn render_minimap_canvas_and_footer(
                             .size(11.0)
                             .color(c32(248, 250, 252, 255)),
                         )
-                        .fill(c32(14, 116, 144, 165))
+                        .fill(c32(12, 22, 34, 225))
                         .stroke(egui::Stroke::new(1.0_f32, c32(56, 189, 248, 210)));
 
                         if foot
@@ -7232,7 +7626,7 @@ fn render_minimap_canvas_and_footer(
                                 .size(11.0)
                                 .color(c32(243, 232, 255, 255)),
                         )
-                        .fill(c32(88, 28, 135, 145))
+                        .fill(c32(12, 22, 34, 225))
                         .stroke(egui::Stroke::new(1.0_f32, c32(192, 132, 252, 195)));
 
                         if foot

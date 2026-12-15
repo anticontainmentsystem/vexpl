@@ -19,7 +19,7 @@ use hotkeys::{AppActionEvent, HotkeyStore};
 use platform::{PlatformAdapter, PlatformHandle};
 use scanner::{FsUpdate, LiveFsService};
 use scene::{
-    animate_voxel_and_pipe_travel_system, pointer_pick_and_click_system,
+    animate_voxel_and_pipe_travel_system, onboarding_hero_system, pointer_pick_and_click_system,
     rebuild_voxel_scene_system, MainCamera, VoxelWorldState, DEFAULT_CAMERA_Z, MAX_CAMERA_Z,
     MIN_CAMERA_Z,
 };
@@ -100,7 +100,7 @@ pub fn run_app(platform: Arc<dyn PlatformAdapter>) {
     };
 
     App::new()
-        .insert_resource(ClearColor(Color::srgb(0.024, 0.039, 0.078)))
+        .insert_resource(ClearColor(Color::srgb(0.031, 0.047, 0.078)))
         .insert_resource(AmbientLight {
             color: Color::srgb(0.84, 0.90, 1.0),
             brightness: 550.0,
@@ -132,6 +132,7 @@ pub fn run_app(platform: Arc<dyn PlatformAdapter>) {
                 keyboard_and_zoom_system,
                 pointer_pick_and_click_system,
                 animate_voxel_and_pipe_travel_system,
+                onboarding_hero_system,
                 rebuild_voxel_scene_system,
                 render_hud_system,
             )

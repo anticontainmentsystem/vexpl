@@ -216,30 +216,16 @@ fn rgb_a(rgb: [u8; 3], a: u8) -> SkColor {
     SkColor::from_rgba8(rgb[0], rgb[1], rgb[2], a)
 }
 
-fn rounded_rect_path(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<tiny_skia::Path> {
+fn rounded_rect_path(x: f32, y: f32, w: f32, h: f32, _r: f32) -> Option<tiny_skia::Path> {
     if w <= 0.0 || h <= 0.0 {
         return None;
     }
-    let r = r.min(w * 0.5).min(h * 0.5).max(0.0);
+    // Pure sharp 90° voxel geometry — no rounded corners
     let mut pb = PathBuilder::new();
-    let k = r * 0.552_284_8;
-    pb.move_to(x + r, y);
-    pb.line_to(x + w - r, y);
-    if r > 0.0 {
-        pb.cubic_to(x + w - r + k, y, x + w, y + r - k, x + w, y + r);
-    }
-    pb.line_to(x + w, y + h - r);
-    if r > 0.0 {
-        pb.cubic_to(x + w, y + h - r + k, x + w - r + k, y + h, x + w - r, y + h);
-    }
-    pb.line_to(x + r, y + h);
-    if r > 0.0 {
-        pb.cubic_to(x + r - k, y + h, x, y + h - r + k, x, y + h - r);
-    }
-    pb.line_to(x, y + r);
-    if r > 0.0 {
-        pb.cubic_to(x, y + r - k, x + r - k, y, x + r, y);
-    }
+    pb.move_to(x, y);
+    pb.line_to(x + w, y);
+    pb.line_to(x + w, y + h);
+    pb.line_to(x, y + h);
     pb.close();
     pb.finish()
 }
