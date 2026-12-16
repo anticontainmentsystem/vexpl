@@ -2,6 +2,14 @@
 
 All notable changes to VEXPL are documented here.
 
+## `v0.4.4-beta` — 3D Voxel Update Stage, Readable Inset Minimap & Docs Audit
+
+- **3D Voxel Update Center**: Replaced the sparkle/sheen update banner with a 3D dark-studio stage showing two rotating 6-sided voxel cubes (`INSTALLED` and `LATEST`) linked by an optical glass pipe matching the onboarding screen, with drag-to-orbit support.
+- **Pan Minimap Readability**: Switched minimap tiles to per-node neighbor spacing so dense child rows no longer shrink the focused voxel or parent into blank squares, added short tags on compact tiles, tightened canvas framing, replaced small text callsign overlays with colored corner dots, and added a hover tooltip card showing full folder name, size, file count, and active agents.
+- **Factory Reset & Documentation Fixes**: Fixed `factory_reset` to remove `registered-agents.tsv` (matching `agent_bridge.rs`) and updated all documentation (`README.md`, `docs/*.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, `SECURITY.md`) to match the current codebase in plain, factual language.
+
+---
+
 ## `v0.4.3-beta` — Update Dialog Layout & Linux OpenGL 3.3 Fallback
 
 - **Update Dialog Layout & Anti-Downgrade Guard**: Placed the download/verify action button directly under the version header banner so it is not clipped at higher DPI settings, added a status notice if a release package is still uploading, and prevented downgrading when running a version newer than the latest published tag.
