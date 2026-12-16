@@ -575,6 +575,14 @@ pub(super) fn request_set_root(
     fs_cmd: &FsCommandSender,
     now: f64,
 ) {
+    if state.is_scanning {
+        state.status_toast = Some((
+            "Already loading a root folder — wait for the current scan to finish…".to_string(),
+            now,
+            false,
+        ));
+        return;
+    }
     if platform.0.is_root_drive(&new_root) {
         ui.pending_warn_root = Some(new_root);
         return;

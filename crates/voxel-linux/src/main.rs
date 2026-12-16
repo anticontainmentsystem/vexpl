@@ -145,7 +145,18 @@ impl PlatformAdapter for LinuxPlatform {
     }
 
     fn is_root_drive(&self, path: &Path) -> bool {
-        path == Path::new("/")
+        let s = path.to_string_lossy();
+        let trimmed = s.trim_end_matches('/');
+        if trimmed.is_empty() || trimmed == "/" || trimmed == "/mnt" || trimmed == "/media" {
+            return true;
+        }
+        // WSL Windows drive mounts (e.g. /mnt/c, /mnt/d) are full OS drives over slow 9p!
+        if let Some(rest) = trimmed.strip_prefix("/mnt/") {
+            if rest.len() == 1 && rest.chars().all(|c| c.is_ascii_alphabetic()) {
+                return true;
+            }
+        }
+        false
     }
 
     /// Queries Linux freedesktop shared-mime-info (`/usr/share/mime/globs2`) when available

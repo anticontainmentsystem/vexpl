@@ -1901,11 +1901,20 @@ pub fn rebuild_voxel_scene_system(
         }
     } else if let Some(os_parent) = tree.root_path.parent().map(|p| p.to_path_buf()) {
         // 4b. ABOVE-ROOT PARENT STUB (-Y) when focused on Root: shows OS parent folder below & lets user step out (with drive-root safety prompt!)
-        let parent_lbl = os_parent
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| os_parent.display().to_string());
+        let os_parent_str = os_parent.display().to_string();
+        let parent_lbl = {
+            let fn_opt = os_parent
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .filter(|s| !s.is_empty());
+            match fn_opt {
+                Some(name) if name.len() == 1 && os_parent_str.starts_with("/mnt/") => {
+                    os_parent_str.clone()
+                }
+                Some(name) => name,
+                None => os_parent_str.clone(),
+            }
+        };
         let stub_pipe_col = Color::srgb(0.62, 0.42, 0.92);
         let p0 = Vec3::new(0.0, -ah, 0.0);
         let p1 = Vec3::new(0.0, -2.35, 0.0);
@@ -1936,19 +1945,32 @@ pub fn rebuild_voxel_scene_system(
         });
         commands.spawn((
             SceneRootEntity,
-            Mesh3d(meshes.add(Cuboid::new(0.96, 0.56, 0.56))),
+            Mesh3d(meshes.add(Cuboid::new(1.12, 0.56, 0.56))),
             MeshMaterial3d(stub_core_mat),
             Transform::from_translation(stub_pos),
         ));
+        // Crisp front nameplate so the user immediately sees "PARENT ABOVE ROOT" + folder name!
+        let stub_tex = tex_cache.render_above_root_stub_face(&parent_lbl, &os_parent_str, &mut images);
+        let stub_face_mat = materials.add(StandardMaterial {
+            base_color_texture: Some(stub_tex),
+            unlit: true,
+            ..default()
+        });
         commands.spawn((
             SceneRootEntity,
-            Mesh3d(meshes.add(Cuboid::new(1.02, 0.045, 0.62))),
+            Mesh3d(meshes.add(Rectangle::new(1.06, 0.52))),
+            MeshMaterial3d(stub_face_mat),
+            Transform::from_xyz(0.0, stub_pos.y, 0.285),
+        ));
+        commands.spawn((
+            SceneRootEntity,
+            Mesh3d(meshes.add(Cuboid::new(1.18, 0.045, 0.62))),
             MeshMaterial3d(stub_rim_mat.clone()),
             Transform::from_xyz(0.0, stub_pos.y + 0.28, 0.0),
         ));
         commands.spawn((
             SceneRootEntity,
-            Mesh3d(meshes.add(Cuboid::new(1.02, 0.045, 0.62))),
+            Mesh3d(meshes.add(Cuboid::new(1.18, 0.045, 0.62))),
             MeshMaterial3d(stub_rim_mat),
             Transform::from_xyz(0.0, stub_pos.y - 0.28, 0.0),
         ));
@@ -1959,8 +1981,8 @@ pub fn rebuild_voxel_scene_system(
         state.hit_targets.push(pipe_hitbox(p0, p1, 0.22, hit_kind.clone()));
         state.hit_targets.push(HitTarget {
             kind: hit_kind,
-            aabb_min: stub_pos - Vec3::new(0.55, 0.34, 0.34),
-            aabb_max: stub_pos + Vec3::new(0.55, 0.34, 0.34),
+            aabb_min: stub_pos - Vec3::new(0.62, 0.34, 0.34),
+            aabb_max: stub_pos + Vec3::new(0.62, 0.34, 0.34),
         });
     }
 
@@ -2615,7 +2637,9 @@ pub fn pointer_pick_and_click_system(
                 state.voxel_drag = None;
             }
             HitKind::AboveRootParent { parent_path, .. } => {
-                state.pending_above_root_jump = Some(parent_path);
+                if !state.is_scanning {
+                    state.pending_above_root_jump = Some(parent_path);
+                }
             }
         }
     }

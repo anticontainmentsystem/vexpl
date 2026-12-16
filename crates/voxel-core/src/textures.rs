@@ -202,6 +202,72 @@ impl VoxelTextureCache {
         handle
     }
 
+    /// Renders a crisp 90° nameplate for the violet Above-Root Parent stub beneath Root.
+    pub fn render_above_root_stub_face(
+        &self,
+        parent_label: &str,
+        parent_path: &str,
+        images: &mut Assets<Image>,
+    ) -> Handle<Image> {
+        let w_u = 512u32;
+        let h_u = 256u32;
+        let w = w_u as f32;
+        let h = h_u as f32;
+        let mut pix = Pixmap::new(w_u, h_u).expect("stub pixmap");
+        let violet = [192u8, 132, 252];
+
+        fill_rrect(&mut pix, 0.0, 0.0, w, h, 0.0, rgba(16, 13, 32, 255));
+        stroke_rrect(&mut pix, 6.0, 6.0, w - 12.0, h - 12.0, 0.0, 4.0, rgb_a(violet, 225));
+        fill_rrect(&mut pix, 6.0, 6.0, w - 12.0, 44.0, 0.0, rgba(91, 45, 144, 150));
+
+        draw_text(
+            &mut pix,
+            &self.fonts.mono_bold,
+            24.0,
+            "PARENT ABOVE ROOT",
+            w * 0.5,
+            16.0,
+            Align::Center,
+            [233, 213, 255],
+            255,
+        );
+        draw_text(
+            &mut pix,
+            &self.fonts.sans_bold,
+            52.0,
+            &truncate_str(parent_label, 18),
+            w * 0.5,
+            82.0,
+            Align::Center,
+            [248, 250, 252],
+            255,
+        );
+        draw_text(
+            &mut pix,
+            &self.fonts.mono,
+            22.0,
+            &truncate_str(parent_path, 34),
+            w * 0.5,
+            160.0,
+            Align::Center,
+            [196, 181, 253],
+            225,
+        );
+        draw_text(
+            &mut pix,
+            &self.fonts.mono_bold,
+            20.0,
+            "Click to step up root",
+            w * 0.5,
+            204.0,
+            Align::Center,
+            [125, 211, 252],
+            220,
+        );
+
+        images.add(pixmap_to_bevy_image(&pix))
+    }
+
     /// Renders a razor-sharp transparent holographic code/file sheet for the hollow Welcome voxels.
     pub fn render_holo_card(
         &self,
