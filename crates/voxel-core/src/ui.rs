@@ -9321,29 +9321,36 @@ pub fn render_hud_system(
                                                         if let Ok(txt) =
                                                             fs::read_to_string(&entry.full_path)
                                                         {
-                                                            let is_md = entry
-                                                                .full_path
-                                                                .extension()
-                                                                .and_then(|e| e.to_str())
-                                                                .map_or(false, |e| {
-                                                                    e.eq_ignore_ascii_case("md")
-                                                                        || e.eq_ignore_ascii_case(
-                                                                            "mdx",
+                                                            let same_file = ui
+                                                                .editing_file_path
+                                                                .as_ref()
+                                                                .map_or(false, |p| {
+                                                                    normalize_path_cmp(p)
+                                                                        == normalize_path_cmp(
+                                                                            &entry.full_path,
                                                                         )
                                                                 });
-                                                            if is_md {
-                                                                ui.md_editor_path =
-                                                                    Some(entry.full_path.clone());
-                                                                ui.md_editor_content = txt;
-                                                                ui.md_editor_dirty = false;
-                                                            } else {
+                                                            if !same_file {
                                                                 ui.editing_file_path =
                                                                     Some(entry.full_path.clone());
+                                                                ui.editing_prev_content = txt.clone();
                                                                 ui.editing_file_content = txt;
                                                                 ui.editing_file_dirty = false;
-                                                                ui.drawer_open = true;
-                                                                ui.drawer_tab = DrawerTab::Files;
+                                                                ui.editing_live_diff.clear();
+                                                                ui.editing_diff_stats = (0, 0);
+                                                                ui.editing_external_changed = None;
                                                             }
+                                                            ui.editing_last_agent_badge = Some((
+                                                                format!(
+                                                                    "[{}] {}",
+                                                                    entry.callsign,
+                                                                    entry.kind.label()
+                                                                ),
+                                                                entry.actor_rgb,
+                                                                entry.time_str.clone(),
+                                                                now,
+                                                            ));
+                                                            ui.show_ide_editor = true;
                                                         }
                                                     }
                                                     if let Some(nid) = entry.node_id {
@@ -11376,14 +11383,20 @@ fn render_modals(
             .unwrap_or_else(|| "No File Open".to_string());
         let dirty_mark = if ui.editing_file_dirty { " *" } else { "" };
 
+        let screen_sz = ctx.screen_rect().size();
+        let max_win_sz = egui::vec2((screen_sz.x - 48.0).max(680.0), (screen_sz.y - 68.0).max(420.0));
+        let def_win_sz = egui::vec2(1040.0_f32.min(max_win_sz.x), 640.0_f32.min(max_win_sz.y));
+
         egui::Window::new(format!("■ VEXPL LIVE IDE · {cur_fname}{dirty_mark}"))
             .id(egui::Id::new("vexpl_full_ide_editor_window"))
             .open(&mut open)
             .collapsible(false)
             .resizable(true)
-            .default_size([1060.0, 660.0])
-            .min_size([680.0, 420.0])
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .default_size(def_win_sz)
+            .min_size([640.0, 400.0])
+            .max_size(max_win_sz)
+            .pivot(egui::Align2::CENTER_CENTER)
+            .default_pos(ctx.screen_rect().center())
             .show(ctx, |w| {
                 // Top IDE Toolbar
                 w.horizontal_wrapped(|bar| {
@@ -11547,10 +11560,11 @@ fn render_modals(
                 }
 
                 w.separator();
-                let avail_w = w.available_width();
-                let body_h = (w.available_height() - 6.0).max(260.0);
-                let sidebar_w = 228.0_f32.min(avail_w * 0.28);
-                let main_w = (avail_w - sidebar_w - 18.0).max(320.0);
+                let avail_w = w.available_width().floor();
+                let body_h = (w.available_height() - 16.0).max(200.0).floor();
+                let sidebar_w = 220.0_f32.min((avail_w * 0.25).floor()).max(140.0);
+                // Leave generous horizontal slack (36px) so inner columns NEVER trigger Window auto-growth!
+                let main_w = (avail_w - sidebar_w - 36.0).max(240.0).floor();
 
                 w.horizontal_top(|cols| {
                     // Left IDE Sidebar: Strictly Agent-Touched Files + Current Folder Files
@@ -11724,7 +11738,7 @@ fn render_modals(
                                 .join("\n");
                             egui::ScrollArea::both()
                                 .id_salt("ide_main_code_scroll")
-                                .max_width(main_w)
+                                .max_width((main_w - 8.0).max(220.0))
                                 .max_height(body_h)
                                 .auto_shrink([false, false])
                                 .show(main, |sc| {
@@ -11742,8 +11756,8 @@ fn render_modals(
                                         let resp = ed_row.add(
                                             egui::TextEdit::multiline(&mut ui.editing_file_content)
                                                 .code_editor()
-                                                .desired_width((main_w - 64.0).max(260.0))
-                                                .desired_rows(36),
+                                                .desired_width((main_w - 88.0).max(160.0))
+                                                .desired_rows(24),
                                         );
                                         if resp.changed() {
                                             ui.editing_file_dirty = true;
