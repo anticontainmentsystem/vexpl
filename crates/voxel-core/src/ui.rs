@@ -8461,7 +8461,7 @@ fn render_modals(
                                 );
                                 bh.label(
                                     egui::RichText::new(format!(
-                                        "{} · PRE-ALPHA",
+                                        "{} · ALPHA",
                                         platform.0.os_name().to_ascii_uppercase()
                                     ))
                                     .monospace()
@@ -10848,7 +10848,7 @@ fn render_modals(
                     w.add_space(6.0);
                 }
                 w.label(
-                    egui::RichText::new("VOXEL-BASED FILE EXPLORER · PRE-ALPHA")
+                    egui::RichText::new("VOXEL-BASED FILE EXPLORER · ALPHA")
                         .monospace()
                         .strong()
                         .size(11.0)

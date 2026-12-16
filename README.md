@@ -4,8 +4,8 @@
 
 # VEXPL — Voxel-Based File Explorer
 
-> **Status: Pre-Alpha / Active Development**
-> VEXPL has not reached its first alpha release yet. Core interactions, voxel face layouts, UI panels, and platform integrations are actively evolving as the design takes shape—expect breaking changes and rapid iteration.
+> **Status: Alpha (`v0.3.0-alpha`)**
+> VEXPL has entered **Alpha** for both **Windows** and **Linux**. Core 3D voxel navigation, live in-pipe activity, the self-service AI Agent Onboarding Bridge, native MCP mounting (Windows `mcpmount`/WinFsp & Linux `mcpfs` FUSE/`virtio-fs`), AI Markdown Scanner & Split Editor, Encrypted Secrets Vault, and opt-in Cache Manager are implemented and actively tested. Expect polish and iteration toward Beta.
 
 **VEXPL** is an experimental native Rust 3D spatial workspace, file explorer, and **live AI/Agent visual cockpit** built with Bevy and egui for **Windows** and **Linux**. Every folder (and compressed archive) is rendered as a 6-sided interactive voxel connected by translucent, refractive 90° optical pipes—and when files change on disk or AI agents edit code, glowing HDR orbs streak directly through the pipes and illuminate the touched voxels in real time.
 
@@ -17,8 +17,8 @@
 | :--- | :--- |
 | **Front (`+Z`)** | Folder contents & 10-category file breakdown (click to spin Front ↔ Back) |
 | **Back (`-Z`)** | Folder size, timestamps, heaviest type, rename, copy/cut, properties & delete (with confirmation) |
-| **Left (`-X`)** | Create new sibling/child folders, starter files, paste folders, and **1-click Workspace, Vault, MCP & Environment Scaffolder** (+ previous A–Z sibling along left pipe) |
-| **Right (`+X`)** | Open, inline-edit, preview, inspect **GGUF / Safetensors AI model headers**, run **MCPFS `tools/*`**, and manage files (+ next A–Z sibling along right pipe) |
+| **Left (`-X`)** | Create new sibling/child folders, starter files, paste folders, and **1-click Secret-Safe Env, MCP & Workspace Scaffolder** (+ previous A–Z sibling along left pipe) |
+| **Right (`+X`)** | Open, inline-edit, preview, inspect **GGUF / Safetensors AI model headers**, run **MCP `tools/*`**, and manage files (+ next A–Z sibling along right pipe) |
 | **Top (`+Y`)** | Multi-level subtree hierarchy map & child folders rising along the green 90° pipe |
 | **Bottom (`-Y`)** | Parent ancestry chain, `% of parent` / `% of root` storage gauges, live watch & anchor tools |
 
@@ -26,7 +26,7 @@
 
 ## Key Features
 
-- **Live 3D In-Pipe Activity & AI Agent Visualization**: File creates, edits, deletes, and AI agent events automatically stream glowing color-coded HDR data orbs along the 90° translucent glass pipes and light up the touched voxel edges. Includes a live `<config_dir>/agent-events.jsonl` hook bridge (with 1-click Copy Agent Hook) so external coding agents visibly animate what they are touching in 3D space.
+- **Live 3D In-Pipe Activity & AI Agent Visualization**: File creates, edits, deletes, and AI agent events automatically stream glowing color-coded HDR data orbs along the 90° translucent glass pipes and light up the touched voxel edges. Driven by both native OS file watching and VEXPL's local Agent Onboarding Bridge (plus `<config_dir>/agent-events.jsonl` file fallback).
 - **Self-Service AI Agent Onboarding Bridge (`http://127.0.0.1:47821`)**: Instead of passive `PATH` guessing, AI coding agents and tools onboard & register themselves directly with VEXPL via a local loopback HTTP/JSON bridge (`POST /register`, `GET /status`, `POST /event`, `POST /focus`) or `VEXPL_CONNECT.md` — immediately appearing in Connected Agents, querying your focused 3D voxel, gliding the camera, and pulsing live HDR orbs through the 90° glass pipes.
 - **Native MCP Filesystem Mounting on BOTH Windows & Linux**:
   - **Windows (`mcpmount` + WinFsp 2.x)**: Uses [Xopoko/mcpmount](https://github.com/Xopoko/mcpmount) + WinFsp 2.x to mount remote HTTP or local stdio MCP servers directly as Windows drive letters (`M:\`) or NTFS folders with real `tools\*.exe`, `resources\`, and `skills\` (with 1-click `Download mcpmount` and `Install WinFsp (winget)` helpers).
@@ -44,9 +44,21 @@
 - **Full IDE Menu Bar & Hotkey Assigning Station (`Ctrl+K`)**: Rebindable shortcuts for 53 actions, root-drive scan warnings, and admin/elevated terminal launchers.
 - **Optional [RustyFiles](https://github.com/gelenmedya/rustyfiles) Integration**: Works 100% standalone—and automatically unlocks **Two-Way Live Directory Sync (`VEXPL ↔ RustyFiles`)**, live **Accent Color Theme Matching**, **DirectLook** quick previews & 2-file compare, **`rustyfiles convert`** CLI, **Snip & OCR**, **HyperDownload**, **HyperTask**, **Inalterm** (`--cwd` + Admin), **Ferry** LAN peer discovery, app dialog folder jump lists, and one-click RustyFiles Dock/context-menu registration when RustyFiles is installed.
 - **Split Windows & Linux Workspace**:
-  - `crates/voxel-core`: Shared 3D voxel engine, live in-pipe activity animation system, AI/IDE/MCP/Git/Markdown/Scaffolder integrations, pure-Rust archive reader, 5-tier classifier, live watcher, and UI.
-  - `crates/voxel-windows` (`vexpl`): Win32 Registry lookup, Windows Symlinks & NTFS Junctions, PowerShell/cmd/Windows Terminal (+ UAC Admin & command launch), Windows folder properties, optional RustyFiles bridge.
-  - `crates/voxel-linux` (`vexpl-linux`): POSIX symlinks, **OpenAI `mcpfs` (FUSE & `virtio-fs`)**, `fuse-overlayfs`, `bindfs` & `virtio-fs` Virtual Folders Manager, XDG/X11/Wayland/Linux terminals.
+  - `crates/voxel-core`: Shared 3D voxel engine, live in-pipe activity animation system, loopback AI Agent Onboarding Bridge, Encrypted Secrets Vault, AI Markdown Scanner & Split Editor, opt-in Tree Snapshot Cache, pure-Rust archive reader, 5-tier classifier, live watcher, and UI.
+  - `crates/voxel-windows` (`vexpl`): Win32 Registry lookup, **Windows `mcpmount` + WinFsp 2.x** MCP mounts, **Windows DPAPI (`CurrentUser`)** Secrets Vault encryption, Windows Symlinks & NTFS Junctions, PowerShell/cmd/Windows Terminal (+ UAC Admin & `-EncodedCommand` launch), Windows folder properties, optional RustyFiles bridge.
+  - `crates/voxel-linux` (`vexpl-linux`): POSIX symlinks, **OpenAI `mcpfs` (FUSE 3 & `virtio-fs`)**, `fuse-overlayfs`, `bindfs` & `virtio-fs` Virtual Folders Manager, **OpenSSL AES-256-CBC + PBKDF2 (`0600`)** Secrets Vault encryption, XDG/X11/Wayland/Linux terminals.
+
+---
+
+## Documentation
+
+| Guide | Covers |
+| :--- | :--- |
+| [docs/AGENT_BRIDGE.md](docs/AGENT_BRIDGE.md) | Self-service AI Agent Onboarding HTTP/JSON Bridge (`127.0.0.1:47821`), endpoints, examples & file fallback |
+| [docs/MCP_MOUNTS.md](docs/MCP_MOUNTS.md) | Native MCP mounting on Windows (`Xopoko/mcpmount` + WinFsp 2.x) and Linux (`openai/mcpfs` FUSE 3 / `virtio-fs`) |
+| [docs/SECRETS_VAULT.md](docs/SECRETS_VAULT.md) | Encrypted Secrets Vault (Windows DPAPI / Linux OpenSSL AES-256), `.gitignore` leak guard & `.env` sync |
+| [docs/CACHE_MANAGER.md](docs/CACHE_MANAGER.md) | Opt-in Tree Snapshot Cache (OFF by default), location picker, live-disk precedence & Cache On Exit policy |
+| [CHANGELOG.md](CHANGELOG.md) | Alpha milestone changelog across Windows & Linux |
 
 ---
 
