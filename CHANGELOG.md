@@ -2,34 +2,35 @@
 
 All notable changes to **VEXPL** are documented here.
 
+## `v0.4.0-beta` — Public Beta & Packaged Installers Milestone
+
+### Live Agent IDE (`⤢ IDE`)
+- **Zero-Dependency Live Syntax Highlighting** (`crates/voxel-core/src/ui/syntax.rs`): Real-time dark-studio highlighting inside both the side-panel editor and full IDE window for Rust, Python, JavaScript/TypeScript, JSON, TOML/YAML/CONF/INI/`.env`, Markdown, and Shell/PowerShell.
+- **Multi-File Open Tabs**: Switch cleanly between agent-touched and manually opened files without losing unsaved edits, live diff hunks, or scroll focus (`×` close button + agent color indicator per tab).
+- **Gutter Diff Markers & Side-by-Side Split Diff (`⫼ Split`)**: Live green `+` / amber `~` markers right beside line numbers in Code view, alongside unified `⇄ Live Diff` and side-by-side Before/After `⫼ Split` diff.
+- **Auto-Scroll to Exact Edited Line**: Automatically scrolls straight to the first changed line on agent edits, with a clickable `↓ L{line}` jump button.
+
+### Settings Persistence, 1-Step Rollback & Emergency Factory Reset
+- **Full Settings Persistence (`vexpl.conf`)**: Persists workspace root, recent roots, panel open states & widths, widget visibility & order, Live Telemetry Console, Follow AI / Auto-Turn / Follow Agent Edits, System Folders / Symlinks / Direct-Only mode, RustyFiles accent match, and cache settings on change and on clean exit.
+- **1-Step "Last Good Settings" Rollback (`vexpl.conf.prev` / `Ctrl+Alt+Shift+Z`)**: Maintains strictly one previous snapshot before the latest changed setting; 1-click live revert from `File` or `Help` menu (no restart required).
+- **Vault-Safe Factory Reset (`Ctrl+Alt+Shift+Backspace`)**: Resets settings, hotkeys, custom rules, Watchdog, agents, and default cache back to factory defaults while keeping your **Encrypted Secrets Vault protected by default** (opt-in unchecked checkbox to wipe Vault).
+- **Emergency Startup Recovery**: Automatic `.vexpl_booting` startup crash sentinel (opens the Startup Recovery modal automatically if a previous launch crashed or hung) + CLI recovery flags (`--safe-mode`, `--revert-settings`, `--factory-reset`) and dedicated Safe Mode Recovery shortcuts in installers.
+
+### Scan Safety, Above-Root Stub & Live-Verified MCP Mounts
+- **Instant Scan Cancel (`✕ Stop` / `✕ Cancel`) & Huge-Folder Safety Cap**: Cancel any running scan immediately via `AtomicBool` right from the `SCANNING…` pill or first-scan overlay, plus a 25,000-folder safety cap.
+- **Labeled Above-Root Parent Stub (`↓`) & WSL Drive-Root Guard**: Renders a crisp 90° `PARENT ABOVE ROOT` nameplate on the violet stub beneath Root, debounces clicks while scanning, and guards WSL Windows drive mounts (`/mnt/c`, `/mnt/d`, `/mnt`, `/media`) with the Drive-Root Safety Confirmation modal.
+- **End-to-End Verified MCP Mounts (Windows & Linux)**: Tested live on Windows (`WinFsp 2.2` + `Xopoko/mcpmount v0.3.2`) and Linux WSL 2 (`openai/mcpfs` `mcpfs-fusefs` + `/dev/fuse` + `fusermount3`); added `~/.local/bin` & `~/.cargo/bin` discovery, `stdio:// -- <cmd>` support, and stderr fast-fail diagnostics in `voxel-linux`.
+
+### Packaging, CI & Open-Source Public Beta Readiness
+- **Automated GitHub Actions CI & Release Pipeline** (`.github/workflows/ci.yml`, `.github/workflows/release.yml`): Cross-OS `cargo test` + automated release builds for **Windows NSIS Setup `.exe` + Portable `.zip`** and **Linux `.deb` + `.AppImage`** with `SHA256SUMS.txt`.
+- **Complete Public Documentation & Community Templates**: Added `CONTRIBUTING.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md`, GitHub Issue/PR templates, `docs/GETTING_STARTED.md`, `docs/SETTINGS_AND_RECOVERY.md`, `docs/ARCHITECTURE.md`, and dynamic version/action counts across UI & In-App Help (`64` rebindable actions).
+
+---
+
 ## `v0.3.0-alpha` — Alpha Release Milestone
 
 ### 3D Spatial Explorer & Live Activity
-- 6-sided interactive voxel folders (`Front`, `Back`, `Left`, `Right`, `Top`, `Bottom`) with folder names on all 6 faces, translucent refractive 90° glass pipes on a fixed straight-ahead camera, and a clickable violet **`↓` Above-Root Parent Stub** beneath the root voxel to ascend above the workspace root (with Drive-Root safety confirmation).
-- Full **Workspace Layout Persistence** in `vexpl.conf` (left/right drawer state & widths, Live Telemetry Console, Guide, Live Controls, Alerts, Minimap pin, and widget order).
-- Modular `crates/voxel-core/src/ui/` architecture split cleanly into focused submodules (`mod.rs`, `state.rs`, `actions.rs`, `live_diff.rs`, `minimap.rs`, `modals.rs`, `right_panel.rs`, `telemetry.rs`).
-- Live 3D in-pipe 3-orb comet trains, multi-hop **`⌖ Follow AI` (`Alt+F`)** pipe riding, **`↻ Auto-Turn Face` (`Alt+T`)**, **illuminated 3D side panels**, **exact active-file highlights directly on 3D voxel faces**, Out-of-Root AI Radar pills, floating 3D callouts, and VEXPL-owned Live Telemetry Console (`Alt+L`).
-- Decluttered top toolbar and **rearrangeable Right-Side Widgets Panel** (`Guide` default top, `Live Controls`, `Alerts`, `Pan Minimap`) supporting `⋮⋮` drag-and-drop and `↑`/`↓` reordering persisted in `vexpl.conf`.
-- Root-Up Watchdog Manager (`Ctrl+Shift+W`) with sensitive file rules, permission alerts (`PERM`), multi-agent write collision detection, runaway loop/hotspot alerts, protected folders, and muted folders.
-- Sharp 90° VEXPL brand theme (`CornerRadius::ZERO` everywhere), live 3D hollow hero trio onboarding screen with swoosh-to-center first scan, and real-time item-by-item scan progress.
-- Compressed archives (`.zip`, `.7z`, `.rar`, `.tar`, `.tgz`, `.iso`) rendered as first-class voxel folders with pure-Rust `.zip` inspection, extraction, and compression.
-- 5-tier automatic file classifier (custom rules → curated extensions → 1,000+ IANA MIME → OS Registry/XDG → magic-byte sniffing) plus pure-Rust `.gguf` and `.safetensors` AI model header inspection.
-- Draggable, edge-snapping Pan Minimap showing folder names, sizes, and file counts inside each cube.
-- Full IDE menu bar, updated In-App Help (`F1`), **62-action Hotkey Assigning Station (`Ctrl+K`)**, OS symbol fallback fonts (`seguisym.ttf` / `DejaVuSans.ttf`), and zero machine-specific paths.
-
-### AI Agent Onboarding, MCP Mounts, Markdown & Secrets Vault
-- **2-Side Universal AI Onboarding & Automatic Harness Hooks** (`http://127.0.0.1:47821`): Side 1 Self-Onboarding (`+ Add to AGENTS.md`, `Copy Onboarding Prompt`, `+ VEXPL_CONNECT.md`, manual registration) + Side 2 Deterministic Hooks (Universal `vexpl-notify.ps1`/`.sh` script + 1-click Install/Remove for Antigravity, Claude Code, and Cursor).
-- **Live Agent-Following Code Editor, Auto-Scroll to Edited Lines, Live Diff & Expandable Full IDE (`⤢ IDE`)**: Tracks agent-touched files (`⚡ AGENT FILES`), live-reloads saves, **automatically scrolls to the exact edited lines** (with clickable `↓ L{line}` jump button) in both the side-panel editor and full IDE window, renders color-coded `+`/`-` diff highlighting, protects unsaved manual edits, and expands into a full resizable line-numbered IDE window (also opened directly from Telemetry `Edit`).
-- **Neutral Multi-Agent Callsigns & Brand Colors**: Distinct 3-letter callsigns and authentic brand colors for major agentic IDEs, CLI harnesses, frameworks, and runtimes (`[AGY]`, `[CLD]`, `[CDX]`, `[GPT]`, `[GEM]`, `[CSR]`, `[WND]`, `[OPC]`, `[GSE]`, `[OCW]`, `[AID]`, `[CLN]`, `[ROO]`, `[COP]`, `[ZED]`, `[OLM]`, `[LMS]`, `[LCH]`, `[CRW]`, `[AGN]`, `[N8N]`) plus deterministic 3-letter fallback for any future agent.
-- **Live Glow & Agent Color Legend**: Built into the bottom of the top Right Panel `■ 6-SIDED VOXEL GUIDE` widget (action glow colors + registered agent callsigns/colors).
-- **Native Windows MCP Mounting** (`Xopoko/mcpmount` + WinFsp 2.x): Mount remote HTTP or local stdio MCP servers to Windows drive letters (`M:`) or new NTFS folders with 1-click WinFsp/mcpmount install helpers, `[MCPMOUNT]` badges, `tools\*.exe` execution, and clean `mcpmount unmount <PID>`.
-- **Native Linux MCPFS & Virtual Folders** (`openai/mcpfs` FUSE 3 & `virtio-fs`, `fuse-overlayfs`, `bindfs`, `virtio-fs`, symlink collections) with `[MCPFS]` badges and `tools/*` execution.
-- **Dedicated AI Markdown Scanner & Split Editor (`■ Markdown`)**: Workspace-wide scanner prioritizing `[AGENT]` (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.cursorrules`), `[SKILL]`, and `[PROMPT]` files, plus a built-in Split/Edit/Preview Markdown editor.
-- **Dedicated Encrypted Secrets Vault (`■ Secrets Vault`)**: Windows DPAPI (`CurrentUser` AES-256) and Linux OpenSSL AES-256-CBC + PBKDF2 (`0600`) encrypted storage for Git/AI/MCP/env secrets, folder `.gitignore` leak auditing, 1-click `.gitignore` shielding, `.env` import/export, and `.env.example` generation.
-- **Git Telemetry & IDE Launchers**: Live Git branch/dirty status per voxel and clean launchers for Cursor, VS Code, Antigravity IDE, Windsurf, Zed, RustRover, IntelliJ, PyCharm, and Neovim.
-- **Workspace & Environment Scaffolder**: 8 starter blueprints (`MCP & Agent Workspace`, `Secret-Safe Env & .gitignore`, `AI Markdown Docs + Auto-Index`, `Python / AI Environment`, `Rust Project`, `Node / TypeScript App`, `Local AI / ComfyUI Asset Studio`, `Git Init`).
-
-### Cache Management & Platform Parity
-- **Opt-In Tree Snapshot Cache Manager (`File → Cache Manager…`)**: Strictly OFF by default, location confirmation & custom folder picker, individual `.vexplcache` snapshot management & Clear All, live-disk precedence, and `Cache On Exit` prompt with `Remember my choice`.
-- **Optional RustyFiles Integration**: Standalone by default; unlocks Read-Only Live Dual-Pane & Open Tabs (`rustyfiles --state` + session fallback), Two-Way Live Sync (`VEXPL ↔ RustyFiles`, never overwriting saved truth root), Accent Theme Matching, DirectLook, `rustyfiles convert`, Inalterm, HyperDownload, HyperTask, Ferry peers, and Dock/context-menu registration when RustyFiles is installed.
-- **Split Windows & Linux Workspace (`voxel-windows` + `voxel-linux`)**: Native dark window chrome, matched centering & sizing (`1600×900` Windows / `1596×890` Linux via WSLg X11 with `WINIT_X11_SCALE_FACTOR=1`).
+- 6-sided interactive voxel folders (`Front`, `Back`, `Left`, `Right`, `Top`, `Bottom`) with folder names on all 6 faces, translucent refractive 90° glass pipes on a fixed straight-ahead camera, and clickable violet Above-Root Parent Stub (`↓`).
+- Live 3D in-pipe 3-orb comet trains, multi-hop **`⌖ Follow AI` (`Alt+F`)** pipe riding, **`↻ Auto-Turn Face` (`Alt+T`)**, illuminated 3D side panels, exact active-file highlights directly on 3D voxel faces, Out-of-Root AI Radar pills, floating 3D callouts, and VEXPL-owned Live Telemetry Console (`Alt+L`).
+- Decluttered top toolbar and rearrangeable Right-Side Widgets Panel (`Guide` default top, `Live Controls`, `Alerts`, `Pan Minimap`).
+- Root-Up Watchdog Manager (`Ctrl+Shift+W`), modular `crates/voxel-core/src/ui/` architecture, neutral 3-letter multi-agent callsigns (`[AGY]`, `[CLD]`, `[CDX]`, etc.), 2-Side Universal AI Onboarding, AI Markdown Studio, Encrypted Secrets Vault (Windows DPAPI & Linux OpenSSL AES-256), Opt-In Cache Manager, and optional RustyFiles integration.

@@ -9,10 +9,14 @@ use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+/// Hard safety cap on folder voxels per scan so huge system drives never exhaust RAM.
+pub const MAX_SCAN_FOLDERS: usize = 25_000;
 
 pub type NodeId = usize;
 
@@ -387,6 +391,7 @@ pub fn scan_directory_tree(
     custom_rules: &HashMap<String, Category>,
     platform: &Arc<dyn PlatformAdapter>,
     progress_tx: Option<&Sender<FsUpdate>>,
+    cancel_flag: Option<&AtomicBool>,
 ) -> Result<ScannedTree, String> {
     let t0 = Instant::now();
     let skip_set: HashSet<&'static str> = SYSTEM_SKIP_DIRS.iter().copied().collect();
@@ -451,7 +456,14 @@ pub fn scan_directory_tree(
         by_rel_path: &mut HashMap<String, NodeId>,
         file_index: &mut Vec<IndexedFile>,
         emitter: &mut ProgressEmitter<'_>,
+        cancel_flag: Option<&AtomicBool>,
     ) -> Option<NodeId> {
+        if cancel_flag.is_some_and(|c| c.load(AtomicOrdering::Relaxed)) {
+            return None;
+        }
+        if nodes.len() >= MAX_SCAN_FOLDERS {
+            return None;
+        }
         let meta = fs::symlink_metadata(abs_path)
             .or_else(|_| fs::metadata(abs_path))
             .ok()?;
@@ -631,13 +643,15 @@ pub fn scan_directory_tree(
                         skipped_dirs += 1;
                         continue;
                     }
-                    if depth < 16 {
+                    if depth < 16 && nodes.len() < MAX_SCAN_FOLDERS {
                         child_dirs.push(PendingChildDir {
                             name: fname,
                             path: entry_path,
                             symlink_info: None,
                             archive_info: None,
                         });
+                    } else if nodes.len() >= MAX_SCAN_FOLDERS {
+                        skipped_dirs += 1;
                     }
                 } else if ft.is_file() {
                     let fmeta = match entry.metadata() {
@@ -843,6 +857,9 @@ pub fn scan_directory_tree(
                 continue;
             }
 
+            if cancel_flag.is_some_and(|c| c.load(AtomicOrdering::Relaxed)) {
+                return None;
+            }
             if let Some(cid) = walk(
                 &cdir.path,
                 child_rel,
@@ -859,6 +876,7 @@ pub fn scan_directory_tree(
                 by_rel_path,
                 file_index,
                 emitter,
+                cancel_flag,
             ) {
                 children_ids.push(cid);
                 let child = &nodes[cid];
@@ -938,8 +956,13 @@ pub fn scan_directory_tree(
         &mut by_rel_path,
         &mut file_index,
         &mut emitter,
-    )
-    .ok_or_else(|| format!("Could not read directory: {}", clean_root.display()))?;
+        cancel_flag,
+    );
+    if cancel_flag.is_some_and(|c| c.load(AtomicOrdering::Relaxed)) {
+        return Err("__CANCELLED__".to_string());
+    }
+    let root_id = root_id
+        .ok_or_else(|| format!("Could not read directory: {}", clean_root.display()))?;
 
     Ok(ScannedTree {
         root_path: clean_root,
@@ -1169,12 +1192,14 @@ pub enum FsUpdate {
         source: String,
     },
     Tree(ScannedTree),
+    Cancelled,
     Error(String),
 }
 
 pub struct LiveFsService {
     pub rx: Receiver<FsUpdate>,
     pub cmd_tx: Sender<WatcherCommand>,
+    pub cancel_flag: Arc<AtomicBool>,
 }
 
 impl LiveFsService {
@@ -1186,6 +1211,8 @@ impl LiveFsService {
     ) -> Self {
         let (tx, rx) = mpsc::channel::<FsUpdate>();
         let (cmd_tx, cmd_rx) = mpsc::channel::<WatcherCommand>();
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        let cancel_worker = Arc::clone(&cancel_flag);
 
         thread::spawn(move || {
             let mut root_path: Option<PathBuf> = initial_root;
@@ -1203,8 +1230,19 @@ impl LiveFsService {
                              rules: &HashMap<String, Category>,
                              plat: &Arc<dyn PlatformAdapter>|
              -> bool {
-                match scan_directory_tree(root, inc_sys, inc_sym, gen_id, rules, plat, Some(tx)) {
+                cancel_worker.store(false, AtomicOrdering::Relaxed);
+                match scan_directory_tree(
+                    root,
+                    inc_sys,
+                    inc_sym,
+                    gen_id,
+                    rules,
+                    plat,
+                    Some(tx),
+                    Some(&cancel_worker),
+                ) {
                     Ok(tree) => tx.send(FsUpdate::Tree(tree)).is_ok(),
+                    Err(err) if err == "__CANCELLED__" => tx.send(FsUpdate::Cancelled).is_ok(),
                     Err(err) => tx.send(FsUpdate::Error(err)).is_ok(),
                 }
             };
@@ -1443,7 +1481,11 @@ impl LiveFsService {
             }
         });
 
-        Self { rx, cmd_tx }
+        Self {
+            rx,
+            cmd_tx,
+            cancel_flag,
+        }
     }
 }
 

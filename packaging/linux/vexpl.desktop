@@ -1,0 +1,16 @@
+[Desktop Entry]
+Type=Application
+Name=VEXPL
+GenericName=3D Voxel File Explorer & AI Cockpit
+Comment=6-sided 3D voxel file explorer, live AI/Agent visual cockpit, MCP mounts & encrypted Secrets Vault
+Exec=vexpl-linux %f
+Icon=vexpl
+Terminal=false
+Categories=Utility;FileTools;FileManager;Development;
+Keywords=voxel;3d;files;explorer;ai;agent;mcp;mcpfs;vault;
+StartupNotify=true
+Actions=safe-mode;
+
+[Desktop Action safe-mode]
+Name=Launch in Safe Mode Recovery
+Exec=vexpl-linux --safe-mode

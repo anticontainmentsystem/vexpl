@@ -4,14 +4,18 @@ mod minimap;
 mod modals;
 mod right_panel;
 mod state;
+mod syntax;
 mod telemetry;
 
 pub use state::*;
 use actions::{apply_new_root, execute_action, render_toasts_and_notices, request_set_root};
-use live_diff::{compute_live_diff, render_live_diff_lines};
+use live_diff::{
+    changed_line_markers, compute_live_diff, render_live_diff_lines, render_side_by_side_diff,
+};
 use minimap::{render_minimap_canvas_and_footer, render_pan_minimap};
 use modals::render_modals;
 use right_panel::render_right_widgets_panel;
+use syntax::{highlight_code_job, CodeLang};
 use telemetry::render_callouts_and_telemetry_console;
 
 use crate::agent_bridge::{
@@ -65,9 +69,14 @@ pub fn render_hud_system(
     mut tex_cache: ResMut<VoxelTextureCache>,
     mut images: ResMut<Assets<Image>>,
     fs_cmd: Res<FsCommandSender>,
+    scan_cancel: Res<crate::ScanCancelHandle>,
 ) {
     let ctx = contexts.ctx_mut();
     let now = time.elapsed_secs_f64();
+    if !ui.boot_sentinel_cleared && now >= 2.0 {
+        AppSettings::clear_boot_sentinel(&platform.0.config_dir());
+        ui.boot_sentinel_cleared = true;
+    }
     if !ui.style_applied {
         apply_studio_theme(ctx, if ui.match_rf_accent { ui.rf_accent_rgb } else { None });
         ui.style_applied = true;
@@ -546,7 +555,9 @@ pub fn render_hud_system(
         || ui.show_ide_editor
         || ui.md_editor_path.is_some()
         || ui.show_help_controls
-        || ui.show_about_modal;
+        || ui.show_about_modal
+        || ui.show_factory_reset_modal
+        || ui.show_startup_recovery_modal;
     state.ui_wants_pointer = ctx.is_pointer_over_area() || ctx.wants_pointer_input();
     state.ui_blocks_pan = modal_open || ctx.wants_pointer_input() || ctx.is_using_pointer();
     state.ui_wants_keyboard = ctx.wants_keyboard_input();
@@ -842,6 +853,36 @@ pub fn render_hud_system(
                         .clicked()
                     {
                         pending_actions.push(Action::OpenHotkeyStation);
+                        m.close_menu();
+                    }
+                    let has_prev = AppSettings::has_last_good_backup(&platform.0.config_dir());
+                    if m.add_enabled(
+                        has_prev,
+                        hk_btn(
+                            "↺ Revert to Last Good Settings",
+                            Action::RevertLastGoodSettings,
+                            &hotkeys,
+                        ),
+                    )
+                    .on_hover_text(
+                        "Restores the single previous saved settings snapshot (vexpl.conf.prev) immediately",
+                    )
+                    .clicked()
+                    {
+                        pending_actions.push(Action::RevertLastGoodSettings);
+                        m.close_menu();
+                    }
+                    if m.add(hk_btn(
+                        "⚠ Factory Reset VEXPL…",
+                        Action::FactoryResetVexpl,
+                        &hotkeys,
+                    ))
+                    .on_hover_text(
+                        "Resets settings, hotkeys, watchdog & agents to factory defaults (keeps Encrypted Secrets Vault safe by default)",
+                    )
+                    .clicked()
+                    {
+                        pending_actions.push(Action::FactoryResetVexpl);
                         m.close_menu();
                     }
                     m.separator();
@@ -1595,6 +1636,30 @@ pub fn render_hud_system(
                         ui.show_onboarding = true;
                         m.close_menu();
                     }
+                    let has_prev_help = AppSettings::has_last_good_backup(&platform.0.config_dir());
+                    if m.add_enabled(
+                        has_prev_help,
+                        hk_btn(
+                            "↺ Revert to Last Good Settings",
+                            Action::RevertLastGoodSettings,
+                            &hotkeys,
+                        ),
+                    )
+                    .clicked()
+                    {
+                        pending_actions.push(Action::RevertLastGoodSettings);
+                        m.close_menu();
+                    }
+                    if m.add(hk_btn(
+                        "⚠ Factory Reset VEXPL…",
+                        Action::FactoryResetVexpl,
+                        &hotkeys,
+                    ))
+                    .clicked()
+                    {
+                        pending_actions.push(Action::FactoryResetVexpl);
+                        m.close_menu();
+                    }
                     if m.button("About VEXPL").clicked() {
                         ui.show_about_modal = true;
                         m.close_menu();
@@ -1618,7 +1683,7 @@ pub fn render_hud_system(
             // Sleek sharp-cornered live scanning telemetry feed at bottom-center so the swooshing 3D Hero Trio owns center stage!
             egui::Area::new(egui::Id::new("loading_banner"))
                 .anchor(egui::Align2::CENTER_BOTTOM, [0.0, -28.0])
-                .interactable(false)
+                .interactable(true)
                 .order(egui::Order::Foreground)
                 .show(ctx, |ui_area| {
                     egui::Frame::NONE
@@ -1653,6 +1718,21 @@ pub fn render_hud_system(
                                     .color(c32(148, 163, 184, 235)),
                                 );
                                 h.with_layout(egui::Layout::right_to_left(egui::Align::Center), |r| {
+                                    if r.small_button(
+                                        egui::RichText::new("✕ Cancel")
+                                            .monospace()
+                                            .strong()
+                                            .size(9.5)
+                                            .color(c32(251, 113, 133, 255)),
+                                    )
+                                    .on_hover_text("Stop this workspace scan immediately")
+                                    .clicked()
+                                    {
+                                        scan_cancel
+                                            .0
+                                            .store(true, std::sync::atomic::Ordering::Relaxed);
+                                        ui.show_onboarding = true;
+                                    }
                                     r.label(
                                         egui::RichText::new(format!(
                                             "{} folders · {} files",
@@ -1817,6 +1897,21 @@ pub fn render_hud_system(
                         .unwrap_or(false);
                 if state.is_scanning {
                     row.spinner();
+                    if row
+                        .small_button(
+                            egui::RichText::new("✕ Stop")
+                                .monospace()
+                                .strong()
+                                .size(9.5)
+                                .color(c32(251, 113, 133, 255)),
+                        )
+                        .on_hover_text("Cancel the active folder scan immediately")
+                        .clicked()
+                    {
+                        scan_cancel
+                            .0
+                            .store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
                 }
                 let (badge_text, badge_color) = if state.is_scanning {
                     ("SCANNING…", c32(56, 189, 248, 255))
@@ -2823,12 +2918,24 @@ pub fn render_hud_system(
                                                 (target_ln.saturating_sub(4) as f32) * 14.5,
                                             );
                                         }
+                                        let inline_lang = CodeLang::from_path(Some(&edit_path));
+                                        let mut inline_layouter =
+                                            |ui_ref: &egui::Ui, string: &str, wrap_width: f32| {
+                                                let job = highlight_code_job(
+                                                    string,
+                                                    inline_lang,
+                                                    11.5,
+                                                    wrap_width,
+                                                );
+                                                ui_ref.fonts(|f| f.layout_job(job))
+                                            };
                                         inline_scroll.show(ed, |sc| {
                                             let resp = sc.add(
                                                 egui::TextEdit::multiline(
                                                     &mut ui.editing_file_content,
                                                 )
                                                 .code_editor()
+                                                .layouter(&mut inline_layouter)
                                                 .desired_width((ed_w - 18.0).max(140.0))
                                                 .desired_rows(10),
                                             );
@@ -7613,14 +7720,13 @@ pub fn render_hud_system(
         request_set_root(new_root, &platform, &mut ui, &mut state, &fs_cmd, now);
     }
     // Debounced auto-save for Workspace Layout (panel open states, widget visibility, panel widths)
-    let cur_layout = ui.current_layout_settings();
+    let cur_layout = ui.current_layout_with_world(&state);
     if cur_layout != ui.last_persisted_layout {
         if let Some(since) = ui.layout_dirty_since {
             if (now - since) >= 0.9 && !ctx.input(|i| i.pointer.any_down()) {
                 ui.last_persisted_layout = cur_layout;
                 ui.layout_dirty_since = None;
-                let cur_root_opt = state.tree.as_ref().map(|t| t.root_path.clone());
-                ui.persist_settings(&platform.0.config_dir(), cur_root_opt.as_deref());
+                ui.persist_full_state(&platform.0.config_dir(), &state);
             }
         } else {
             ui.layout_dirty_since = Some(now);

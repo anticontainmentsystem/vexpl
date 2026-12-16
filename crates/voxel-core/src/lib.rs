@@ -46,16 +46,27 @@ struct InitialWindowLayoutState {
 #[derive(Resource)]
 pub struct AgentBridgeResource(pub agent_bridge::AgentBridgeHandle);
 
+#[derive(Resource, Clone)]
+pub struct ScanCancelHandle(pub Arc<std::sync::atomic::AtomicBool>);
+
 #[derive(Resource)]
 struct FsUpdateReceiver(Mutex<Receiver<FsUpdate>>);
 
-fn parse_cli_root(args: impl IntoIterator<Item = String>) -> Option<PathBuf> {
-    let mut cwd: Option<PathBuf> = None;
+#[derive(Default)]
+struct CliBootOptions {
+    cwd: Option<PathBuf>,
+    factory_reset: bool,
+    revert_settings: bool,
+    safe_mode: bool,
+}
+
+fn parse_cli_boot(args: impl IntoIterator<Item = String>) -> CliBootOptions {
+    let mut opts = CliBootOptions::default();
     let mut it = args.into_iter().peekable();
     while let Some(a) = it.next() {
         if !a.starts_with("--") {
-            if cwd.is_none() && !a.trim().is_empty() {
-                cwd = Some(PathBuf::from(a));
+            if opts.cwd.is_none() && !a.trim().is_empty() {
+                opts.cwd = Some(PathBuf::from(a));
             }
             continue;
         }
@@ -69,9 +80,12 @@ fn parse_cli_root(args: impl IntoIterator<Item = String>) -> Option<PathBuf> {
                     .or_else(|| it.next_if(|v| !v.starts_with("--")))
                     .filter(|v| !v.trim().is_empty())
                 {
-                    cwd = Some(PathBuf::from(v));
+                    opts.cwd = Some(PathBuf::from(v));
                 }
             }
+            "--factory-reset" | "--reset" => opts.factory_reset = true,
+            "--revert-settings" | "--last-good" => opts.revert_settings = true,
+            "--safe-mode" | "--recovery" => opts.safe_mode = true,
             "--lang" | "--theme" => {
                 if inline.is_none() {
                     let _ = it.next_if(|v| !v.starts_with("--"));
@@ -80,18 +94,40 @@ fn parse_cli_root(args: impl IntoIterator<Item = String>) -> Option<PathBuf> {
             _ => {}
         }
     }
-    cwd.filter(|p| p.exists() && p.is_dir())
+    opts.cwd = opts.cwd.filter(|p| p.exists() && p.is_dir());
+    opts
 }
 
 pub fn run_app(platform: Arc<dyn PlatformAdapter>) {
     let cfg_dir = platform.config_dir();
-    let app_settings = AppSettings::load(&cfg_dir);
-    let cli_root = parse_cli_root(std::env::args().skip(1));
-    let initial_root = cli_root.or_else(|| app_settings.saved_root.clone());
+    let cli = parse_cli_boot(std::env::args().skip(1));
+
+    // Emergency pre-boot CLI recovery flags (run before Bevy/GPU init so even broken config/crashes recover!)
+    let mut boot_notice: Option<String> = None;
+    if cli.factory_reset {
+        let msg = AppSettings::factory_reset(&cfg_dir, false)
+            .unwrap_or_else(|e| format!("Factory reset note: {e}"));
+        boot_notice = Some(msg);
+    } else if cli.revert_settings {
+        match AppSettings::revert_to_last_good(&cfg_dir) {
+            Ok(_) => {
+                boot_notice = Some("Restored Last Good Settings (vexpl.conf.prev).".to_string())
+            }
+            Err(e) => boot_notice = Some(e),
+        }
+    }
+
+    let previous_boot_crashed = AppSettings::check_and_mark_booting(&cfg_dir);
+    let app_settings = if cli.safe_mode {
+        AppSettings::default()
+    } else {
+        AppSettings::load(&cfg_dir)
+    };
+    let initial_root = cli.cwd.or_else(|| app_settings.saved_root.clone());
     let needs_onboarding = initial_root.is_none();
 
     let tex_cache = VoxelTextureCache::from_platform(platform.as_ref());
-    let ui_state = UiState::from_platform(
+    let mut ui_state = UiState::from_platform(
         platform.as_ref(),
         needs_onboarding,
         app_settings.recent_roots.clone(),
@@ -101,20 +137,48 @@ pub fn run_app(platform: Arc<dyn PlatformAdapter>) {
         app_settings.right_widget_order.clone(),
         app_settings.layout.clone(),
     );
+    if cli.safe_mode {
+        ui_state.show_startup_recovery_modal = true;
+        ui_state.startup_recovery_reason =
+            "Launched in --safe-mode with clean default settings (your saved config & Secrets Vault are untouched)."
+                .to_string();
+    } else if previous_boot_crashed && !cli.factory_reset && !cli.revert_settings {
+        ui_state.show_startup_recovery_modal = true;
+        ui_state.startup_recovery_reason =
+            "The previous VEXPL startup did not complete cleanly. You can revert to your Last Good Settings, run a Vault-safe Factory Reset, or continue normally."
+                .to_string();
+    }
+    if let Some(msg) = boot_notice {
+        ui_state.persistent_notice = Some((msg, false));
+    }
+
     let hotkey_store = HotkeyStore::from_config_dir(&cfg_dir);
     let agent_bridge = agent_bridge::spawn_agent_bridge(platform.os_name(), cfg_dir.clone());
 
-    let live_fs = LiveFsService::spawn(initial_root.clone(), false, true, platform.clone());
+    let live_fs = LiveFsService::spawn(
+        initial_root.clone(),
+        app_settings.layout.include_system,
+        app_settings.layout.include_symlinks,
+        platform.clone(),
+    );
 
     let mut world_state = VoxelWorldState::default();
     world_state.watchdog = watchdog::WatchdogEngine::load(&cfg_dir);
     world_state.follow_ai_camera = app_settings.follow_ai_camera;
     world_state.auto_turn_face = app_settings.auto_turn_face;
+    world_state.include_system = app_settings.layout.include_system;
+    world_state.include_symlinks = app_settings.layout.include_symlinks;
+    world_state.direct_only = app_settings.layout.direct_only;
     world_state.is_scanning = initial_root.is_some();
     if app_settings.cache_enabled {
         if let Some(ref root) = initial_root {
             let cdir = app_settings.effective_cache_dir(&cfg_dir);
-            if let Some(cached) = cache::load_tree_snapshot(&cdir, root, false, true) {
+            if let Some(cached) = cache::load_tree_snapshot(
+                &cdir,
+                root,
+                app_settings.layout.include_system,
+                app_settings.layout.include_symlinks,
+            ) {
                 world_state.active_id = cached.root_id;
                 world_state.tree = Some(cached);
                 world_state.needs_rebuild = true;
@@ -152,6 +216,7 @@ pub fn run_app(platform: Arc<dyn PlatformAdapter>) {
         .insert_resource(AgentBridgeResource(agent_bridge))
         .insert_resource(FsUpdateReceiver(Mutex::new(live_fs.rx)))
         .insert_resource(FsCommandSender(live_fs.cmd_tx))
+        .insert_resource(ScanCancelHandle(live_fs.cancel_flag))
         .insert_resource(world_state)
         .insert_resource(tex_cache)
         .insert_resource(ui_state)
@@ -334,6 +399,9 @@ fn handle_window_close_requests_system(
 ) {
     if ui.confirmed_exit_now {
         ui.confirmed_exit_now = false;
+        let cfg_dir = platform.0.config_dir();
+        ui.persist_full_state(&cfg_dir, &state);
+        AppSettings::clear_boot_sentinel(&cfg_dir);
         exit_writer.send(AppExit::Success);
         return;
     }
@@ -344,12 +412,15 @@ fn handle_window_close_requests_system(
         return;
     }
 
+    let cfg_dir = platform.0.config_dir();
+    ui.persist_full_state(&cfg_dir, &state);
+    AppSettings::clear_boot_sentinel(&cfg_dir);
+
     if !ui.cache_enabled {
         exit_writer.send(AppExit::Success);
         return;
     }
 
-    let cfg_dir = platform.0.config_dir();
     let cache_dir = ui.effective_cache_dir(&cfg_dir);
     match ui.cache_exit_policy {
         CacheExitPolicy::Ask => {
@@ -516,6 +587,14 @@ fn poll_hot_updates_system(
                     }
                 }
                 t
+            }
+            FsUpdate::Cancelled => {
+                state.is_scanning = false;
+                state.first_scan_started_at = None;
+                state.deferred_first_tree = None;
+                state.scan_recent_items.clear();
+                state.status_toast = Some(("Scan cancelled".to_string(), now, false));
+                return;
             }
             FsUpdate::Error(msg) => {
                 state.is_scanning = false;

@@ -2,6 +2,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 const SETTINGS_FILE: &str = "vexpl.conf";
+const PREV_SETTINGS_FILE: &str = "vexpl.conf.prev";
+const BOOT_SENTINEL_FILE: &str = ".vexpl_booting";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum CacheExitPolicy {
@@ -115,6 +117,11 @@ pub struct WorkspaceLayoutSettings {
     pub minimap_pinned: bool,
     pub left_panel_width: f32,
     pub right_panel_width: f32,
+    pub include_system: bool,
+    pub include_symlinks: bool,
+    pub direct_only: bool,
+    pub editor_follow_agent: bool,
+    pub match_rf_accent: bool,
 }
 
 impl Default for WorkspaceLayoutSettings {
@@ -129,6 +136,11 @@ impl Default for WorkspaceLayoutSettings {
             minimap_pinned: true,
             left_panel_width: 392.0,
             right_panel_width: 308.0,
+            include_system: false,
+            include_symlinks: true,
+            direct_only: false,
+            editor_follow_agent: true,
+            match_rf_accent: false,
         }
     }
 }
@@ -172,6 +184,85 @@ impl Default for AppSettings {
 impl AppSettings {
     pub fn file_path(config_dir: &Path) -> PathBuf {
         config_dir.join(SETTINGS_FILE)
+    }
+
+    pub fn prev_file_path(config_dir: &Path) -> PathBuf {
+        config_dir.join(PREV_SETTINGS_FILE)
+    }
+
+    pub fn boot_sentinel_path(config_dir: &Path) -> PathBuf {
+        config_dir.join(BOOT_SENTINEL_FILE)
+    }
+
+    pub fn has_last_good_backup(config_dir: &Path) -> bool {
+        Self::prev_file_path(config_dir).is_file()
+    }
+
+    /// Checks whether a previous startup crashed/froze before completing boot, and writes a fresh sentinel.
+    pub fn check_and_mark_booting(config_dir: &Path) -> bool {
+        let _ = fs::create_dir_all(config_dir);
+        let p = Self::boot_sentinel_path(config_dir);
+        let crashed_previously = p.is_file();
+        let _ = fs::write(&p, "booting\n");
+        crashed_previously
+    }
+
+    /// Clears the startup crash sentinel once VEXPL is healthy and responsive.
+    pub fn clear_boot_sentinel(config_dir: &Path) {
+        let _ = fs::remove_file(Self::boot_sentinel_path(config_dir));
+    }
+
+    /// Restores the single-slot previous settings backup (`vexpl.conf.prev` → `vexpl.conf`).
+    pub fn revert_to_last_good(config_dir: &Path) -> Result<Self, String> {
+        let prev_path = Self::prev_file_path(config_dir);
+        let cur_path = Self::file_path(config_dir);
+        let prev_text = fs::read_to_string(&prev_path).map_err(|_| {
+            "No previous settings snapshot (vexpl.conf.prev) exists yet.".to_string()
+        })?;
+        let cur_text = fs::read_to_string(&cur_path).ok();
+        fs::write(&cur_path, &prev_text)
+            .map_err(|e| format!("Could not restore vexpl.conf: {e}"))?;
+        // Swap current into .prev so the user can even toggle back if desired (still strictly 1 slot!)
+        if let Some(ct) = cur_text {
+            if ct != prev_text {
+                let _ = fs::write(&prev_path, ct);
+            }
+        }
+        Ok(Self::load(config_dir))
+    }
+
+    /// Resets VEXPL configuration files back to factory defaults.
+    /// Keeps the Encrypted Secrets Vault (`vault/`) SAFE by default unless `also_wipe_vault` is true!
+    pub fn factory_reset(config_dir: &Path, also_wipe_vault: bool) -> Result<String, String> {
+        let files_to_remove = [
+            SETTINGS_FILE,
+            PREV_SETTINGS_FILE,
+            BOOT_SENTINEL_FILE,
+            "hotkeys.conf",
+            "custom_rules.conf",
+            "watchdog.conf",
+            "registered_agents.json",
+            "agent-events.jsonl",
+        ];
+        for name in files_to_remove {
+            let p = config_dir.join(name);
+            if p.is_file() {
+                let _ = fs::remove_file(&p);
+            }
+        }
+        let default_cache = Self::default_cache_dir(config_dir);
+        if default_cache.is_dir() {
+            let _ = fs::remove_dir_all(&default_cache);
+        }
+        if also_wipe_vault {
+            let vdir = config_dir.join("vault");
+            if vdir.is_dir() {
+                let _ = fs::remove_dir_all(&vdir);
+            }
+            Ok("Factory reset complete (settings, hotkeys, watchdog, agents & Secrets Vault wiped).".to_string())
+        } else {
+            Ok("Factory reset complete (Encrypted Secrets Vault kept safe).".to_string())
+        }
     }
 
     pub fn default_cache_dir(config_dir: &Path) -> PathBuf {
@@ -281,6 +372,26 @@ impl AppSettings {
                         settings.layout.right_panel_width = w.clamp(268.0, 440.0);
                     }
                 }
+                "include_system" => {
+                    let lower = val.to_ascii_lowercase();
+                    settings.layout.include_system = matches!(lower.as_str(), "1" | "true" | "yes" | "on");
+                }
+                "include_symlinks" => {
+                    let lower = val.to_ascii_lowercase();
+                    settings.layout.include_symlinks = matches!(lower.as_str(), "1" | "true" | "yes" | "on");
+                }
+                "direct_only" => {
+                    let lower = val.to_ascii_lowercase();
+                    settings.layout.direct_only = matches!(lower.as_str(), "1" | "true" | "yes" | "on");
+                }
+                "editor_follow_agent" => {
+                    let lower = val.to_ascii_lowercase();
+                    settings.layout.editor_follow_agent = matches!(lower.as_str(), "1" | "true" | "yes" | "on");
+                }
+                "match_rf_accent" => {
+                    let lower = val.to_ascii_lowercase();
+                    settings.layout.match_rf_accent = matches!(lower.as_str(), "1" | "true" | "yes" | "on");
+                }
                 _ => {}
             }
         }
@@ -360,7 +471,92 @@ impl AppSettings {
             "right_panel_width = {:.0}\n",
             self.layout.right_panel_width.clamp(268.0, 440.0)
         ));
-        fs::write(Self::file_path(config_dir), out)
-            .map_err(|e| format!("Could not save VEXPL settings: {e}"))
+        out.push_str(&format!("include_system = {}\n", self.layout.include_system));
+        out.push_str(&format!("include_symlinks = {}\n", self.layout.include_symlinks));
+        out.push_str(&format!("direct_only = {}\n", self.layout.direct_only));
+        out.push_str(&format!(
+            "editor_follow_agent = {}\n",
+            self.layout.editor_follow_agent
+        ));
+        out.push_str(&format!(
+            "match_rf_accent = {}\n",
+            self.layout.match_rf_accent
+        ));
+
+        // 1-step "Last Good Settings" history: preserve ONLY the single previous state before this change!
+        let cur_path = Self::file_path(config_dir);
+        if let Ok(existing) = fs::read_to_string(&cur_path) {
+            if existing == out {
+                return Ok(());
+            }
+            let _ = fs::write(Self::prev_file_path(config_dir), existing);
+        }
+        fs::write(&cur_path, out).map_err(|e| format!("Could not save VEXPL settings: {e}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_single_slot_rollback_factory_reset_and_boot_sentinel() {
+        let dir = std::env::temp_dir().join(format!("vexpl_settings_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create temp dir");
+
+        // 1. Save state A
+        let mut s_a = AppSettings::default();
+        s_a.layout.drawer_open = true;
+        s_a.layout.left_panel_width = 450.0;
+        s_a.layout.direct_only = true;
+        s_a.save(&dir).expect("save A");
+        assert!(!AppSettings::has_last_good_backup(&dir));
+
+        // No-op save of identical A must NOT create .prev
+        s_a.save(&dir).expect("save A again");
+        assert!(!AppSettings::has_last_good_backup(&dir));
+
+        // 2. Save state B -> .prev must hold A
+        let mut s_b = s_a.clone();
+        s_b.layout.drawer_open = false;
+        s_b.layout.left_panel_width = 320.0;
+        s_b.save(&dir).expect("save B");
+        assert!(AppSettings::has_last_good_backup(&dir));
+
+        // 3. Save state C -> .prev must be overwritten with B (strictly 1 history slot!)
+        let mut s_c = s_b.clone();
+        s_c.layout.direct_only = false;
+        s_c.layout.include_system = true;
+        s_c.save(&dir).expect("save C");
+
+        // Revert must restore B (not A!)
+        let reverted = AppSettings::revert_to_last_good(&dir).expect("revert to B");
+        assert!(!reverted.layout.drawer_open);
+        assert_eq!(reverted.layout.left_panel_width, 320.0);
+        assert!(reverted.layout.direct_only);
+        assert!(!reverted.layout.include_system);
+
+        // 4. Boot crash sentinel
+        assert!(!AppSettings::check_and_mark_booting(&dir));
+        assert!(AppSettings::check_and_mark_booting(&dir));
+        AppSettings::clear_boot_sentinel(&dir);
+        assert!(!AppSettings::check_and_mark_booting(&dir));
+        AppSettings::clear_boot_sentinel(&dir);
+
+        // 5. Factory reset preserves Secrets Vault by default, wipes only when requested
+        let vault_file = dir.join("vault").join("secrets.vexplvault");
+        fs::create_dir_all(vault_file.parent().unwrap()).unwrap();
+        fs::write(&vault_file, "encrypted-vault-bytes").unwrap();
+
+        AppSettings::factory_reset(&dir, false).expect("factory reset keep vault");
+        assert!(!AppSettings::file_path(&dir).exists());
+        assert!(!AppSettings::prev_file_path(&dir).exists());
+        assert!(vault_file.is_file(), "Secrets Vault must survive default factory reset!");
+
+        AppSettings::factory_reset(&dir, true).expect("factory reset wipe vault");
+        assert!(!vault_file.exists(), "Secrets Vault should be wiped when explicitly requested");
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

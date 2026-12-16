@@ -363,8 +363,24 @@ pub fn detect_agent_harnesses() -> Vec<DetectedAgentHarness> {
 }
 
 pub fn detect_mcpfs_binaries() -> (Option<PathBuf>, Option<PathBuf>) {
-    let fuse = find_in_path(&["mcpfs-fusefs", "mcpfs"]);
-    let virtio = find_in_path(&["mcpfs-virtiofs"]);
+    let find_user_or_path = |names: &[&str]| -> Option<PathBuf> {
+        if let Some(p) = find_in_path(names) {
+            return Some(p);
+        }
+        if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+            for dir in [home.join(".local").join("bin"), home.join(".cargo").join("bin")] {
+                for name in names {
+                    let cand = dir.join(name);
+                    if cand.is_file() {
+                        return Some(cand);
+                    }
+                }
+            }
+        }
+        None
+    };
+    let fuse = find_user_or_path(&["mcpfs-fusefs", "mcpfs"]);
+    let virtio = find_user_or_path(&["mcpfs-virtiofs"]);
     (fuse, virtio)
 }
 

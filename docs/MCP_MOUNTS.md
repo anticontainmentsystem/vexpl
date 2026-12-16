@@ -32,11 +32,20 @@ On **Linux** (including Ubuntu under WSL 2), VEXPL's Virtual Folders Manager (`F
 
 | Mode | Underlying Tool | Use Case |
 | :--- | :--- | :--- |
-| **MCPFS (FUSE)** | `mcpfs-fusefs mount <url> <mountpoint>` | Mount remote MCP servers as read-only Linux directories (`tools/`, `resources/`, `skills/`) |
+| **MCPFS (FUSE)** | `mcpfs-fusefs mount <url> <mountpoint>` (or `stdio:// <mountpoint> -- <cmd>`) | Mount remote HTTP or local `stdio://` MCP servers as read-only Linux directories (`tools/`, `resources/`, `skills/`). Auto-discovered in `PATH`, `~/.local/bin`, and `~/.cargo/bin`. |
 | **MCPFS (`virtio-fs`)** | `mount -t virtiofs <tag> <mountpoint>` | Mount an `mcpfs-virtiofs` host device inside an isolated Linux VM / sandbox |
 | **FUSE Merged Overlay** | `fuse-overlayfs` | Merge multiple directories into one virtual voxel folder |
 | **FUSE Bind Mirror** | `bindfs` | Mirror a source folder at a custom path |
 | **`virtio-fs` Host Share** | `mount -t virtiofs` | Mount standard host shares inside a VM |
 | **Symlink Virtual Folder** | POSIX symlinks | Group scattered folders/files into one virtual collection |
+
+### Building `openai/mcpfs` on Ubuntu / WSL 2
+```bash
+sudo apt-get install -y libssl-dev pkg-config fuse3
+git clone --depth 1 https://github.com/openai/mcpfs.git
+cd mcpfs && cargo build --workspace --locked --release
+mkdir -p ~/.local/bin
+cp target/release/mcpfs-fusefs target/release/mcpfs-virtiofs ~/.local/bin/
+```
 
 Inside an **`[MCPFS]`** `tools/` voxel on Linux, click **`▶`** on any executable tool script to inspect `--help` and run it in your terminal.

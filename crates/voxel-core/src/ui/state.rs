@@ -52,6 +52,18 @@ pub struct AgentTouchedFile {
 }
 
 #[derive(Debug, Clone)]
+pub struct IdeTab {
+    pub path: PathBuf,
+    pub content: String,
+    pub prev_content: String,
+    pub dirty: bool,
+    pub live_diff: Vec<LiveDiffLine>,
+    pub diff_stats: (usize, usize),
+    pub focus_line: Option<usize>,
+    pub last_agent_badge: Option<(String, [u8; 3], String, f64)>,
+}
+
+#[derive(Debug, Clone)]
 pub struct NotificationEntry {
     pub time_str: String,
     pub message: String,
@@ -124,12 +136,14 @@ pub struct UiState {
     /// 1-based line number of the most recent live agent edit (auto-scrolls both side-panel & IDE editor directly to the change!)
     pub editing_focus_line: Option<usize>,
     pub editing_scroll_to_line: Option<usize>,
-    /// (badge e.g. "[AG] WRITE", rgb, time_str, timestamp)
+    /// (badge e.g. "[AGY] WRITE", rgb, time_str, timestamp)
     pub editing_last_agent_badge: Option<(String, [u8; 3], String, f64)>,
     /// Set when file changed on disk while user had unsaved manual edits (non-destructive reload prompt!)
     pub editing_external_changed: Option<(String, [u8; 3])>,
     /// Strictly files touched by AI agents (MRU up to 10) for Live IDE tabs
     pub agent_touched_files: Vec<AgentTouchedFile>,
+    /// Multi-file open tabs inside the Live Agent IDE (preserves unsaved edits, live diffs & focus lines per tab)
+    pub ide_tabs: Vec<IdeTab>,
     pub renaming_file: Option<String>,
     pub rename_input: String,
     pub confirm_delete_file: Option<PathBuf>,
@@ -201,6 +215,11 @@ pub struct UiState {
     pub show_help_controls: bool,
     pub show_about_modal: bool,
     pub show_hotkey_station: bool,
+    pub show_factory_reset_modal: bool,
+    pub factory_reset_wipe_vault: bool,
+    pub show_startup_recovery_modal: bool,
+    pub startup_recovery_reason: String,
+    pub boot_sentinel_cleared: bool,
     pub hotkey_filter: String,
     pub hotkey_category: Option<HotkeyCategory>,
     pub show_file_rules_modal: bool,
@@ -381,7 +400,7 @@ impl UiState {
             editing_file_path: None,
             editing_file_content: String::new(),
             editing_file_dirty: false,
-            editor_follow_agent: true,
+            editor_follow_agent: saved_layout.editor_follow_agent,
             show_ide_editor: false,
             editor_view_mode: 0,
             editing_prev_content: String::new(),
@@ -392,6 +411,7 @@ impl UiState {
             editing_last_agent_badge: None,
             editing_external_changed: None,
             agent_touched_files: Vec::new(),
+            ide_tabs: Vec::new(),
             renaming_file: None,
             rename_input: String::new(),
             confirm_delete_file: None,
@@ -464,6 +484,11 @@ impl UiState {
             show_help_controls: false,
             show_about_modal: false,
             show_hotkey_station: false,
+            show_factory_reset_modal: false,
+            factory_reset_wipe_vault: false,
+            show_startup_recovery_modal: false,
+            startup_recovery_reason: String::new(),
+            boot_sentinel_cleared: false,
             hotkey_filter: String::new(),
             hotkey_category: None,
             show_file_rules_modal: false,
@@ -552,7 +577,7 @@ impl UiState {
             pending_vexpl_push: None,
             suppress_rf_pull_until: 0.0,
             pending_follow_target: None,
-            match_rf_accent: false,
+            match_rf_accent: saved_layout.match_rf_accent,
             rf_accent_rgb,
             last_rf_theme_poll: -10.0,
             rf_recent_cache: rf_recents,
@@ -603,7 +628,41 @@ impl UiState {
             minimap_pinned: self.minimap_pinned,
             left_panel_width: self.left_panel_width.round().clamp(280.0, 560.0),
             right_panel_width: self.right_panel_width.round().clamp(268.0, 440.0),
+            include_system: self.last_persisted_layout.include_system,
+            include_symlinks: self.last_persisted_layout.include_symlinks,
+            direct_only: self.last_persisted_layout.direct_only,
+            editor_follow_agent: self.editor_follow_agent,
+            match_rf_accent: self.match_rf_accent,
         }
+    }
+
+    pub fn current_layout_with_world(
+        &self,
+        state: &crate::scene::VoxelWorldState,
+    ) -> WorkspaceLayoutSettings {
+        let mut l = self.current_layout_settings();
+        l.include_system = state.include_system;
+        l.include_symlinks = state.include_symlinks;
+        l.direct_only = state.direct_only;
+        l
+    }
+
+    pub fn persist_full_state(&self, config_dir: &Path, state: &crate::scene::VoxelWorldState) {
+        let mut cfg = AppSettings::load(config_dir);
+        if let Some(ref tree) = state.tree {
+            if self.onboarding_remember_root {
+                cfg.saved_root = Some(tree.root_path.clone());
+            }
+        }
+        cfg.recent_roots = self.recent_roots.clone();
+        cfg.cache_enabled = self.cache_enabled;
+        cfg.cache_dir = self.cache_dir.clone();
+        cfg.cache_exit_policy = self.cache_exit_policy;
+        cfg.right_widget_order = self.right_widget_order.clone();
+        cfg.follow_ai_camera = state.follow_ai_camera;
+        cfg.auto_turn_face = state.auto_turn_face;
+        cfg.layout = self.current_layout_with_world(state);
+        let _ = cfg.save(config_dir);
     }
 
     pub fn persist_settings(&self, config_dir: &Path, current_root: Option<&Path>) {
@@ -647,6 +706,100 @@ impl UiState {
             .retain(|p| !p.as_os_str().eq_ignore_ascii_case(pb.as_os_str()));
         self.recent_roots.insert(0, pb);
         self.recent_roots.truncate(10);
+    }
+
+    /// Saves the currently open file state into `ide_tabs` (creating or updating its tab).
+    pub fn sync_active_to_ide_tabs(&mut self) {
+        let Some(ref active_path) = self.editing_file_path else {
+            return;
+        };
+        let norm = normalize_path_cmp(active_path);
+        if let Some(tab) = self
+            .ide_tabs
+            .iter_mut()
+            .find(|t| normalize_path_cmp(&t.path) == norm)
+        {
+            tab.content = self.editing_file_content.clone();
+            tab.prev_content = self.editing_prev_content.clone();
+            tab.dirty = self.editing_file_dirty;
+            tab.live_diff = self.editing_live_diff.clone();
+            tab.diff_stats = self.editing_diff_stats;
+            tab.focus_line = self.editing_focus_line;
+            tab.last_agent_badge = self.editing_last_agent_badge.clone();
+        } else {
+            self.ide_tabs.push(IdeTab {
+                path: active_path.clone(),
+                content: self.editing_file_content.clone(),
+                prev_content: self.editing_prev_content.clone(),
+                dirty: self.editing_file_dirty,
+                live_diff: self.editing_live_diff.clone(),
+                diff_stats: self.editing_diff_stats,
+                focus_line: self.editing_focus_line,
+                last_agent_badge: self.editing_last_agent_badge.clone(),
+            });
+            if self.ide_tabs.len() > 10 {
+                self.ide_tabs.remove(0);
+            }
+        }
+    }
+
+    /// Switches to an existing IDE tab by index, saving the current tab first.
+    pub fn switch_ide_tab(&mut self, idx: usize) {
+        if idx >= self.ide_tabs.len() {
+            return;
+        }
+        self.sync_active_to_ide_tabs();
+        let tab = self.ide_tabs[idx].clone();
+        self.editing_file_path = Some(tab.path);
+        self.editing_file_content = tab.content;
+        self.editing_prev_content = tab.prev_content;
+        self.editing_file_dirty = tab.dirty;
+        self.editing_live_diff = tab.live_diff;
+        self.editing_diff_stats = tab.diff_stats;
+        self.editing_focus_line = tab.focus_line;
+        self.editing_scroll_to_line = tab.focus_line;
+        self.editing_last_agent_badge = tab.last_agent_badge;
+        self.editing_external_changed = None;
+    }
+
+    /// Closes an IDE tab by index (activating a neighbor if it was the active tab).
+    pub fn close_ide_tab(&mut self, idx: usize) {
+        if idx >= self.ide_tabs.len() {
+            return;
+        }
+        let closing_norm = normalize_path_cmp(&self.ide_tabs[idx].path);
+        let was_active = self
+            .editing_file_path
+            .as_ref()
+            .is_some_and(|p| normalize_path_cmp(p) == closing_norm);
+        self.ide_tabs.remove(idx);
+        if was_active {
+            if self.ide_tabs.is_empty() {
+                self.editing_file_path = None;
+                self.editing_file_content.clear();
+                self.editing_prev_content.clear();
+                self.editing_file_dirty = false;
+                self.editing_live_diff.clear();
+                self.editing_diff_stats = (0, 0);
+                self.editing_focus_line = None;
+                self.editing_scroll_to_line = None;
+                self.editing_last_agent_badge = None;
+                self.editing_external_changed = None;
+            } else {
+                let next_idx = idx.min(self.ide_tabs.len() - 1);
+                let tab = self.ide_tabs[next_idx].clone();
+                self.editing_file_path = Some(tab.path);
+                self.editing_file_content = tab.content;
+                self.editing_prev_content = tab.prev_content;
+                self.editing_file_dirty = tab.dirty;
+                self.editing_live_diff = tab.live_diff;
+                self.editing_diff_stats = tab.diff_stats;
+                self.editing_focus_line = tab.focus_line;
+                self.editing_scroll_to_line = tab.focus_line;
+                self.editing_last_agent_badge = tab.last_agent_badge;
+                self.editing_external_changed = None;
+            }
+        }
     }
 }
 

@@ -71,6 +71,8 @@ pub enum Action {
     OpenMarkdownStudio,
     OpenSecretsVault,
     ToggleRightWidgetsPanel,
+    RevertLastGoodSettings,
+    FactoryResetVexpl,
 
     // File
     NewFile,
@@ -122,7 +124,7 @@ pub enum Action {
     OpenHelpControls,
 }
 
-pub const ALL_ACTIONS: [Action; 62] = [
+pub const ALL_ACTIONS: [Action; 64] = [
     Action::GoRoot,
     Action::GoParent,
     Action::GoFirstChild,
@@ -146,6 +148,8 @@ pub const ALL_ACTIONS: [Action; 62] = [
     Action::OpenMarkdownStudio,
     Action::OpenSecretsVault,
     Action::ToggleRightWidgetsPanel,
+    Action::RevertLastGoodSettings,
+    Action::FactoryResetVexpl,
     Action::NewFile,
     Action::NewSiblingFolder,
     Action::NewChildFolder,
@@ -213,6 +217,8 @@ impl Action {
             Action::OpenMarkdownStudio => "open_markdown_studio",
             Action::OpenSecretsVault => "open_secrets_vault",
             Action::ToggleRightWidgetsPanel => "toggle_right_widgets_panel",
+            Action::RevertLastGoodSettings => "revert_last_good_settings",
+            Action::FactoryResetVexpl => "factory_reset_vexpl",
             Action::NewFile => "new_file",
             Action::NewSiblingFolder => "new_sibling_folder",
             Action::NewChildFolder => "new_child_folder",
@@ -284,6 +290,8 @@ impl Action {
             Action::OpenMarkdownStudio => "Open AI Markdown Scanner & Editor",
             Action::OpenSecretsVault => "Open Encrypted Secrets Vault",
             Action::ToggleRightWidgetsPanel => "Toggle Right Guides & Widgets Panel",
+            Action::RevertLastGoodSettings => "Revert to Last Good Settings (1-Step Rollback)",
+            Action::FactoryResetVexpl => "Factory Reset VEXPL (Confirm Modal)",
             Action::NewFile => "Create New File (Left Ops)",
             Action::NewSiblingFolder => "Create New Sibling Folder (Left Ops)",
             Action::NewChildFolder => "Create New Child Folder (Left Ops)",
@@ -351,7 +359,9 @@ impl Action {
             | Action::OpenCacheManager
             | Action::OpenAiMcpTab
             | Action::OpenMarkdownStudio
-            | Action::OpenSecretsVault => HotkeyCategory::AiAndTools,
+            | Action::OpenSecretsVault
+            | Action::RevertLastGoodSettings
+            | Action::FactoryResetVexpl => HotkeyCategory::AiAndTools,
 
             Action::NewFile
             | Action::NewSiblingFolder
@@ -432,6 +442,18 @@ impl Action {
             Action::OpenMarkdownStudio => cs(KeyCode::KeyD),
             Action::OpenSecretsVault => ca(KeyCode::KeyV),
             Action::ToggleRightWidgetsPanel => cs(KeyCode::KeyB),
+            Action::RevertLastGoodSettings => Some(HotkeyBinding {
+                key: KeyCode::KeyZ,
+                ctrl: true,
+                shift: true,
+                alt: true,
+            }),
+            Action::FactoryResetVexpl => Some(HotkeyBinding {
+                key: KeyCode::Backspace,
+                ctrl: true,
+                shift: true,
+                alt: true,
+            }),
 
             Action::NewFile => c(KeyCode::KeyN),
             Action::NewSiblingFolder => cs(KeyCode::KeyN),

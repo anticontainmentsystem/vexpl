@@ -167,7 +167,7 @@ pub(super) fn render_modals(
                                 );
                                 bh.label(
                                     egui::RichText::new(format!(
-                                        "{} · ALPHA",
+                                        "{} · BETA",
                                         platform.0.os_name().to_ascii_uppercase()
                                     ))
                                     .monospace()
@@ -1340,6 +1340,21 @@ pub(super) fn render_modals(
                     {
                         ui.editor_view_mode = 1;
                     }
+                    if bar
+                        .selectable_label(ui.editor_view_mode == 2, "⫼ Split")
+                        .on_hover_text("Side-by-side Before / After live diff")
+                        .clicked()
+                    {
+                        ui.editor_view_mode = 2;
+                    }
+                    let lang_badge = CodeLang::from_path(ui.editing_file_path.as_deref()).badge();
+                    bar.label(
+                        egui::RichText::new(format!("[{lang_badge}]"))
+                            .monospace()
+                            .strong()
+                            .size(9.5)
+                            .color(c32(125, 211, 252, 220)),
+                    );
                     if let Some((ref badge, rgb, ref tstr, _)) = ui.editing_last_agent_badge {
                         bar.separator();
                         bar.label(
@@ -1427,6 +1442,94 @@ pub(super) fn render_modals(
                         }
                     });
                 });
+
+                // Ensure the active file is represented in the Multi-File Open Tab Strip
+                ui.sync_active_to_ide_tabs();
+                if !ui.ide_tabs.is_empty() {
+                    let active_norm = ui
+                        .editing_file_path
+                        .as_ref()
+                        .map(|p| normalize_path_cmp(p))
+                        .unwrap_or_default();
+                    let mut switch_to: Option<usize> = None;
+                    let mut close_idx: Option<usize> = None;
+                    egui::ScrollArea::horizontal()
+                        .id_salt("ide_open_tabs_strip")
+                        .show(w, |tabs_row| {
+                            tabs_row.horizontal(|tr| {
+                                tr.spacing_mut().item_spacing.x = 4.0;
+                                for (idx, tab) in ui.ide_tabs.iter().enumerate() {
+                                    let is_act = normalize_path_cmp(&tab.path) == active_norm;
+                                    let fname = tab
+                                        .path
+                                        .file_name()
+                                        .map(|n| n.to_string_lossy().to_string())
+                                        .unwrap_or_else(|| "file".to_string());
+                                    let dirty_mark = if tab.dirty { " *" } else { "" };
+                                    let border_col = if is_act {
+                                        tab.last_agent_badge
+                                            .as_ref()
+                                            .map(|b| rgb32(b.1))
+                                            .unwrap_or_else(|| c32(125, 211, 252, 235))
+                                    } else {
+                                        c32(51, 65, 85, 190)
+                                    };
+                                    egui::Frame::NONE
+                                        .fill(if is_act {
+                                            c32(15, 28, 48, 245)
+                                        } else {
+                                            c32(10, 16, 28, 210)
+                                        })
+                                        .stroke(egui::Stroke::new(1.0_f32, border_col))
+                                        .corner_radius(egui::CornerRadius::ZERO)
+                                        .inner_margin(egui::Margin::symmetric(6, 2))
+                                        .show(tr, |chip| {
+                                            chip.horizontal(|ch| {
+                                                ch.spacing_mut().item_spacing.x = 4.0;
+                                                if let Some((_, rgb, _, _)) = tab.last_agent_badge {
+                                                    ch.label(
+                                                        egui::RichText::new("●")
+                                                            .size(8.5)
+                                                            .color(rgb32(rgb)),
+                                                    );
+                                                }
+                                                let lbl = format!(
+                                                    "{}{dirty_mark}",
+                                                    truncate_str(&fname, 20)
+                                                );
+                                                if ch
+                                                    .selectable_label(
+                                                        is_act,
+                                                        egui::RichText::new(lbl)
+                                                            .monospace()
+                                                            .size(10.0),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    switch_to = Some(idx);
+                                                }
+                                                if ch
+                                                    .small_button(
+                                                        egui::RichText::new("×")
+                                                            .size(9.5)
+                                                            .color(c32(148, 163, 184, 210)),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    close_idx = Some(idx);
+                                                }
+                                            });
+                                        });
+                                }
+                            });
+                        });
+                    if let Some(i) = switch_to {
+                        ui.switch_ide_tab(i);
+                    }
+                    if let Some(i) = close_idx {
+                        ui.close_ide_tab(i);
+                    }
+                }
 
                 if let Some(ref ep) = ui.editing_file_path {
                     w.horizontal(|path_row| {
@@ -1626,27 +1729,42 @@ pub(super) fn render_modals(
                                 }
 
                                 if let Some((pp, badge_opt)) = pick_path {
-                                    match fs::read_to_string(&pp) {
-                                        Ok(txt) => {
-                                            ui.editing_file_path = Some(pp);
-                                            ui.editing_prev_content = txt.clone();
-                                            ui.editing_file_content = txt;
-                                            ui.editing_file_dirty = false;
-                                            ui.editing_live_diff.clear();
-                                            ui.editing_diff_stats = (0, 0);
-                                            ui.editing_focus_line = None;
-                                            ui.editing_scroll_to_line = None;
-                                            ui.editing_external_changed = None;
-                                            if let Some((b, rgb, ts)) = badge_opt {
-                                                ui.editing_last_agent_badge = Some((b, rgb, ts, now));
-                                            }
+                                    ui.sync_active_to_ide_tabs();
+                                    let pnorm = normalize_path_cmp(&pp);
+                                    if let Some(existing_idx) = ui
+                                        .ide_tabs
+                                        .iter()
+                                        .position(|t| normalize_path_cmp(&t.path) == pnorm)
+                                    {
+                                        ui.switch_ide_tab(existing_idx);
+                                        if let Some((b, rgb, ts)) = badge_opt {
+                                            ui.editing_last_agent_badge = Some((b, rgb, ts, now));
                                         }
-                                        Err(e) => {
-                                            state.status_toast = Some((
-                                                format!("Cannot open as text: {e}"),
-                                                now,
-                                                true,
-                                            ));
+                                    } else {
+                                        match fs::read_to_string(&pp) {
+                                            Ok(txt) => {
+                                                ui.editing_file_path = Some(pp);
+                                                ui.editing_prev_content = txt.clone();
+                                                ui.editing_file_content = txt;
+                                                ui.editing_file_dirty = false;
+                                                ui.editing_live_diff.clear();
+                                                ui.editing_diff_stats = (0, 0);
+                                                ui.editing_focus_line = None;
+                                                ui.editing_scroll_to_line = None;
+                                                ui.editing_external_changed = None;
+                                                if let Some((b, rgb, ts)) = badge_opt {
+                                                    ui.editing_last_agent_badge =
+                                                        Some((b, rgb, ts, now));
+                                                }
+                                                ui.sync_active_to_ide_tabs();
+                                            }
+                                            Err(e) => {
+                                                state.status_toast = Some((
+                                                    format!("Cannot open as text: {e}"),
+                                                    now,
+                                                    true,
+                                                ));
+                                            }
                                         }
                                     }
                                 }
@@ -1677,12 +1795,52 @@ pub(super) fn render_modals(
                                 .show(main, |sc| {
                                     render_live_diff_lines(sc, &ui.editing_live_diff);
                                 });
+                        } else if ui.editor_view_mode == 2 {
+                            egui::ScrollArea::both()
+                                .id_salt("ide_main_split_diff_scroll")
+                                .max_width(main_w)
+                                .max_height(body_h)
+                                .auto_shrink([false, false])
+                                .show(main, |sc| {
+                                    render_side_by_side_diff(sc, &ui.editing_live_diff, main_w - 8.0);
+                                });
                         } else {
                             let line_count = ui.editing_file_content.lines().count().max(1);
-                            let gutter_text: String = (1..=line_count)
-                                .map(|n| format!("{n:>4}"))
-                                .collect::<Vec<_>>()
-                                .join("\n");
+                            let diff_markers = changed_line_markers(&ui.editing_live_diff);
+                            let mut gutter_job = egui::text::LayoutJob::default();
+                            let gfid = egui::FontId::monospace(12.0);
+                            for n in 1..=line_count {
+                                let nl = if n < line_count { "\n" } else { "" };
+                                if let Some(&mark) = diff_markers.get(&n) {
+                                    let mcol = if mark == '+' {
+                                        c32(52, 211, 153, 255)
+                                    } else {
+                                        c32(251, 191, 36, 255)
+                                    };
+                                    gutter_job.append(
+                                        &format!("{n:>4} "),
+                                        0.0,
+                                        egui::TextFormat::simple(gfid.clone(), c32(148, 163, 184, 230)),
+                                    );
+                                    gutter_job.append(
+                                        &format!("{mark}{nl}"),
+                                        0.0,
+                                        egui::TextFormat::simple(gfid.clone(), mcol),
+                                    );
+                                } else {
+                                    gutter_job.append(
+                                        &format!("{n:>4}  {nl}"),
+                                        0.0,
+                                        egui::TextFormat::simple(gfid.clone(), c32(100, 116, 139, 180)),
+                                    );
+                                }
+                            }
+                            let ide_lang = CodeLang::from_path(ui.editing_file_path.as_deref());
+                            let mut ide_layouter =
+                                |ui_ref: &egui::Ui, string: &str, wrap_width: f32| {
+                                    let job = highlight_code_job(string, ide_lang, 12.0, wrap_width);
+                                    ui_ref.fonts(|f| f.layout_job(job))
+                                };
                             let mut ide_scroll = egui::ScrollArea::both()
                                 .id_salt("ide_main_code_scroll")
                                 .max_width((main_w - 8.0).max(220.0))
@@ -1695,20 +1853,13 @@ pub(super) fn render_modals(
                             }
                             ide_scroll.show(main, |sc| {
                                 sc.horizontal_top(|ed_row| {
-                                    ed_row.add(
-                                        egui::Label::new(
-                                            egui::RichText::new(gutter_text)
-                                                .monospace()
-                                                .size(12.0)
-                                                .color(c32(100, 116, 139, 185)),
-                                        )
-                                        .selectable(false),
-                                    );
+                                    ed_row.add(egui::Label::new(gutter_job).selectable(false));
                                     ed_row.separator();
                                     let resp = ed_row.add(
                                         egui::TextEdit::multiline(&mut ui.editing_file_content)
                                             .code_editor()
-                                            .desired_width((main_w - 88.0).max(160.0))
+                                            .layouter(&mut ide_layouter)
+                                            .desired_width((main_w - 98.0).max(160.0))
                                             .desired_rows(24),
                                     );
                                     if resp.changed() {
@@ -3333,6 +3484,7 @@ pub(super) fn render_modals(
                                 [0x38, 0xbd, 0xf8],
                                 &[
                                     ("Click any 90° Pipe / Neighbor", "Ride camera along pipe to that folder"),
+                                    ("Click Violet Stub Below Root", "Step workspace root up to its OS parent (drive roots prompt first)"),
                                     ("Click Active Voxel / F", "Spin voxel 180° (Front ↔ Back Specs)"),
                                     ("1 / 2 / 3 / 4 / 5 / 6", "Snap to Front / Back / Top / Bottom / Left / Right"),
                                     ("Drag Active Voxel Face", "Turn cube in place to any of the 6 sides"),
@@ -3351,7 +3503,8 @@ pub(super) fn render_modals(
                                     ("Alt+F · Follow AI Camera", "Ride pipes hop-by-hop to live AI & OS file edits"),
                                     ("Alt+T · Auto-Turn Voxel Face", "Spin voxel to Right (Edit/Read), Left (Create), Back (Delete)"),
                                     ("Glowing Side Panels & File Row", "Active side panel lights up + exact touched file highlights on the 3D cube"),
-                                    ("Alt+L · Live Telemetry Console", "Open/hide VEXPL-owned activity log & live counters"),
+                                    ("Alt+L · Live Telemetry Console", "Open/hide VEXPL-owned activity log, live counters & 1-click Edit → Live IDE"),
+                                    ("⤢ Live Agent IDE Window", "Syntax highlighting, multi-file tabs, auto-scroll to edited line, gutter diff markers & Split Diff"),
                                     ("Ctrl+Shift+W · Watchdog Manager", "Root-up rules: sensitive files, perms, collisions, hotspots & protected folders"),
                                     ("Out-of-Root AI Radar Pill", "1-click jump when a connected AI edits outside your open root"),
                                 ],
@@ -3365,8 +3518,11 @@ pub(super) fn render_modals(
                                     ("Ctrl+Alt+V · Secrets Vault", "Encrypted Git/.env/AI vault (DPAPI / OpenSSL) + .gitignore leak guard"),
                                     ("Ctrl+Shift+V · Virtual Folders", "Windows mcpmount+WinFsp / Linux mcpfs FUSE & virtio-fs mounts"),
                                     ("Ctrl+Alt+S · Cache Manager", "Opt-in snapshot cache (OFF by default) + Cache On Exit policy"),
+                                    ("✕ Stop on SCANNING…", "Immediately cancel any active folder scan (25k-folder safety cap)"),
+                                    ("Ctrl+Alt+Shift+Z · Rollback", "Revert to Last Good Settings (single-slot vexpl.conf.prev backup)"),
+                                    ("Ctrl+Alt+Shift+Bksp · Reset", "Factory Reset VEXPL (keeps Encrypted Secrets Vault safe by default; CLI: --safe-mode / --revert-settings / --factory-reset)"),
                                     ("Ctrl+F / I / F5", "Search files & folders · Toggle Ops Panel · Rescan disk"),
-                                    ("Ctrl+K · Hotkey Station", "Rebind all 62 VEXPL keyboard shortcuts"),
+                                    ("Ctrl+K · Hotkey Station", "Rebind all VEXPL keyboard shortcuts"),
                                 ],
                             ),
                         ];
@@ -3410,7 +3566,10 @@ pub(super) fn render_modals(
                         close_help = true;
                     }
                     h.label(
-                        egui::RichText::new("62 rebindable actions · Saved in hotkeys.conf")
+                        egui::RichText::new(format!(
+                            "{} rebindable actions · Saved in hotkeys.conf",
+                            ALL_ACTIONS.len()
+                        ))
                             .monospace()
                             .size(9.5)
                             .color(c32(148, 163, 184, 255)),
@@ -3441,7 +3600,10 @@ pub(super) fn render_modals(
                     w.add_space(6.0);
                 }
                 w.label(
-                    egui::RichText::new("VOXEL-BASED FILE EXPLORER · v0.3.0-ALPHA")
+                    egui::RichText::new(format!(
+                        "VOXEL-BASED FILE EXPLORER · v{}",
+                        env!("CARGO_PKG_VERSION").to_ascii_uppercase()
+                    ))
                         .monospace()
                         .strong()
                         .size(11.0)
@@ -3501,6 +3663,165 @@ pub(super) fn render_modals(
                 }
             });
         ui.show_about_modal = open;
+    }
+
+    // ⚠ Factory Reset Confirmation Modal (Keeps Encrypted Secrets Vault SAFE by default!)
+    if ui.show_factory_reset_modal {
+        let mut open = true;
+        let mut do_reset = false;
+        let mut cancel_reset = false;
+        egui::Window::new("⚠ Factory Reset VEXPL")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .fixed_size([480.0, 260.0])
+            .show(ctx, |w| {
+                w.label(
+                    egui::RichText::new("RESET VEXPL TO CLEAN FACTORY DEFAULTS")
+                        .monospace()
+                        .strong()
+                        .size(11.5)
+                        .color(c32(251, 113, 133, 255)),
+                );
+                w.add_space(6.0);
+                w.label(
+                    egui::RichText::new(
+                        "This clears saved settings (vexpl.conf & last-good backup), custom hotkeys, custom file rules, Watchdog rules, registered AI agents, and default cache snapshots, then returns to First-Run setup.",
+                    )
+                    .size(11.0)
+                    .color(c32(226, 232, 240, 255)),
+                );
+                w.add_space(6.0);
+                egui::Frame::NONE
+                    .fill(c32(16, 44, 34, 210))
+                    .stroke(egui::Stroke::new(1.0_f32, c32(52, 211, 153, 180)))
+                    .corner_radius(egui::CornerRadius::ZERO)
+                    .inner_margin(egui::Margin::symmetric(10, 7))
+                    .show(w, |safe_box| {
+                        safe_box.label(
+                            egui::RichText::new(
+                                "■ PROTECTED BY DEFAULT: Your Encrypted Secrets Vault (API keys & tokens) will NOT be deleted unless you explicitly check the box below.",
+                            )
+                            .size(10.5)
+                            .color(c32(167, 243, 208, 255)),
+                        );
+                    });
+                w.add_space(8.0);
+                let wipe_col = if ui.factory_reset_wipe_vault {
+                    c32(251, 113, 133, 255)
+                } else {
+                    c32(148, 163, 184, 235)
+                };
+                w.checkbox(
+                    &mut ui.factory_reset_wipe_vault,
+                    egui::RichText::new("Also permanently wipe Encrypted Secrets Vault (irreversible)")
+                        .size(10.8)
+                        .color(wipe_col),
+                );
+                w.add_space(6.0);
+                w.label(
+                    egui::RichText::new(
+                        "Tip: For emergency startup recovery, you can also launch with --revert-settings, --safe-mode, or --factory-reset.",
+                    )
+                    .monospace()
+                    .size(9.5)
+                    .color(c32(148, 163, 184, 215)),
+                );
+                w.add_space(10.0);
+                w.horizontal(|h| {
+                    if h.button(
+                        egui::RichText::new(if ui.factory_reset_wipe_vault {
+                            "⚠ Reset Everything (Including Vault)"
+                        } else {
+                            "⚠ Factory Reset (Keep Secrets Vault)"
+                        })
+                        .strong()
+                        .color(c32(254, 202, 202, 255)),
+                    )
+                    .clicked()
+                    {
+                        do_reset = true;
+                    }
+                    if h.button("Cancel").clicked() {
+                        cancel_reset = true;
+                    }
+                });
+            });
+        if do_reset {
+            let wipe_vault = ui.factory_reset_wipe_vault;
+            actions::perform_factory_reset_live(platform, state, ui, hotkeys, wipe_vault, now);
+        } else if !open || cancel_reset {
+            ui.show_factory_reset_modal = false;
+            ui.factory_reset_wipe_vault = false;
+        }
+    }
+
+    // ⚠ Emergency Startup Recovery Modal (Triggered automatically on prior startup crash/freeze or --safe-mode)
+    if ui.show_startup_recovery_modal {
+        let mut open = true;
+        let has_prev = AppSettings::has_last_good_backup(&platform.0.config_dir());
+        let mut action_revert = false;
+        let mut action_factory = false;
+        let mut action_continue = false;
+        egui::Window::new("⚠ VEXPL Emergency Startup Recovery")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .fixed_size([500.0, 220.0])
+            .show(ctx, |w| {
+                w.label(
+                    egui::RichText::new("STARTUP RECOVERY OPTIONS")
+                        .monospace()
+                        .strong()
+                        .size(11.5)
+                        .color(c32(251, 191, 36, 255)),
+                );
+                w.add_space(6.0);
+                w.label(
+                    egui::RichText::new(&ui.startup_recovery_reason)
+                        .size(11.0)
+                        .color(c32(226, 232, 240, 255)),
+                );
+                w.add_space(10.0);
+                w.horizontal_wrapped(|h| {
+                    if h.add_enabled(
+                        has_prev,
+                        egui::Button::new(
+                            egui::RichText::new("↺ Revert to Last Good Settings")
+                                .strong()
+                                .color(c32(125, 211, 252, 255)),
+                        ),
+                    )
+                    .clicked()
+                    {
+                        action_revert = true;
+                    }
+                    if h.button(
+                        egui::RichText::new("⚠ Factory Reset (Keep Vault)")
+                            .strong()
+                            .color(c32(251, 113, 133, 255)),
+                    )
+                    .clicked()
+                    {
+                        action_factory = true;
+                    }
+                    if h.button("Continue Normally").clicked() {
+                        action_continue = true;
+                    }
+                });
+            });
+        if action_revert {
+            ui.show_startup_recovery_modal = false;
+            actions::revert_settings_live(platform, state, ui, fs_cmd, now);
+        } else if action_factory {
+            ui.show_startup_recovery_modal = false;
+            ui.factory_reset_wipe_vault = false;
+            ui.show_factory_reset_modal = true;
+        } else if !open || action_continue {
+            ui.show_startup_recovery_modal = false;
+        }
     }
 
     chosen_root

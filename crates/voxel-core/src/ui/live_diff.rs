@@ -163,3 +163,159 @@ pub(super) fn render_live_diff_lines(ui: &mut egui::Ui, lines: &[LiveDiffLine]) 
         }
     }
 }
+
+/// Maps 1-based line numbers in the current file to live gutter diff markers:
+/// `'+'` for added lines and `'~'` for lines immediately replacing removed lines.
+pub(super) fn changed_line_markers(lines: &[LiveDiffLine]) -> std::collections::HashMap<usize, char> {
+    let mut map = std::collections::HashMap::new();
+    let mut prev_was_removed = false;
+    for dl in lines {
+        match dl {
+            LiveDiffLine::Removed(_, _) => {
+                prev_was_removed = true;
+            }
+            LiveDiffLine::Added(ln, _) => {
+                map.insert(*ln, if prev_was_removed { '~' } else { '+' });
+                prev_was_removed = false;
+            }
+            LiveDiffLine::Context(_, _) => {
+                prev_was_removed = false;
+            }
+        }
+    }
+    map
+}
+
+/// Renders a crisp 2-column side-by-side diff (Before `-` | After `+`) inside the Live IDE.
+pub(super) fn render_side_by_side_diff(ui: &mut egui::Ui, lines: &[LiveDiffLine], avail_w: f32) {
+    if lines.is_empty() {
+        ui.label(
+            egui::RichText::new(
+                "No live diff yet — waiting for the next save/edit on this file by an agent.",
+            )
+            .monospace()
+            .size(10.5)
+            .color(c32(148, 163, 184, 255)),
+        );
+        return;
+    }
+
+    // Pair consecutive Removed/Added runs side-by-side so edits align horizontally
+    let mut rows: Vec<(Option<(usize, &str, bool)>, Option<(usize, &str, bool)>)> = Vec::new();
+    let mut i = 0usize;
+    while i < lines.len() {
+        match &lines[i] {
+            LiveDiffLine::Context(ln, txt) => {
+                rows.push((Some((*ln, txt.as_str(), false)), Some((*ln, txt.as_str(), false))));
+                i += 1;
+            }
+            LiveDiffLine::Removed(_, _) | LiveDiffLine::Added(_, _) => {
+                let mut rems = Vec::new();
+                let mut adds = Vec::new();
+                while i < lines.len() {
+                    match &lines[i] {
+                        LiveDiffLine::Removed(ln, txt) => {
+                            rems.push((*ln, txt.as_str()));
+                            i += 1;
+                        }
+                        LiveDiffLine::Added(ln, txt) => {
+                            adds.push((*ln, txt.as_str()));
+                            i += 1;
+                        }
+                        LiveDiffLine::Context(_, _) => break,
+                    }
+                }
+                let n = rems.len().max(adds.len());
+                for k in 0..n {
+                    rows.push((
+                        rems.get(k).map(|&(ln, t)| (ln, t, true)),
+                        adds.get(k).map(|&(ln, t)| (ln, t, true)),
+                    ));
+                }
+            }
+        }
+    }
+
+    let half_w = ((avail_w - 22.0) * 0.5).max(150.0).floor();
+    ui.horizontal(|hdr| {
+        hdr.allocate_ui_with_layout(
+            egui::vec2(half_w, 16.0),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |c| {
+                c.label(
+                    egui::RichText::new("BEFORE (Previous)")
+                        .monospace()
+                        .strong()
+                        .size(9.5)
+                        .color(c32(254, 202, 202, 235)),
+                );
+            },
+        );
+        hdr.separator();
+        hdr.allocate_ui_with_layout(
+            egui::vec2(half_w, 16.0),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |c| {
+                c.label(
+                    egui::RichText::new("AFTER (Current)")
+                        .monospace()
+                        .strong()
+                        .size(9.5)
+                        .color(c32(167, 243, 208, 235)),
+                );
+            },
+        );
+    });
+    ui.separator();
+
+    ui.spacing_mut().item_spacing.y = 1.5;
+    for (left, right) in rows {
+        ui.horizontal_top(|r| {
+            let (l_bg, l_fg, l_txt) = match left {
+                Some((ln, txt, true)) => (
+                    c32(95, 22, 32, 165),
+                    c32(254, 202, 202, 255),
+                    format!("{ln:>4} - {txt}"),
+                ),
+                Some((ln, txt, false)) => (
+                    egui::Color32::TRANSPARENT,
+                    c32(148, 163, 184, 210),
+                    format!("{ln:>4}   {txt}"),
+                ),
+                None => (c32(15, 23, 42, 90), c32(71, 85, 105, 150), String::new()),
+            };
+            egui::Frame::NONE
+                .fill(l_bg)
+                .corner_radius(egui::CornerRadius::ZERO)
+                .inner_margin(egui::Margin::symmetric(4, 1))
+                .show(r, |cell| {
+                    cell.set_min_width(half_w);
+                    cell.set_max_width(half_w);
+                    cell.label(egui::RichText::new(l_txt).monospace().size(10.6).color(l_fg));
+                });
+
+            let (r_bg, r_fg, r_txt) = match right {
+                Some((ln, txt, true)) => (
+                    c32(16, 72, 52, 165),
+                    c32(167, 243, 208, 255),
+                    format!("{ln:>4} + {txt}"),
+                ),
+                Some((ln, txt, false)) => (
+                    egui::Color32::TRANSPARENT,
+                    c32(148, 163, 184, 210),
+                    format!("{ln:>4}   {txt}"),
+                ),
+                None => (c32(15, 23, 42, 90), c32(71, 85, 105, 150), String::new()),
+            };
+            egui::Frame::NONE
+                .fill(r_bg)
+                .corner_radius(egui::CornerRadius::ZERO)
+                .inner_margin(egui::Margin::symmetric(4, 1))
+                .show(r, |cell| {
+                    cell.set_min_width(half_w);
+                    cell.set_max_width(half_w);
+                    cell.label(egui::RichText::new(r_txt).monospace().size(10.6).color(r_fg));
+                });
+        });
+    }
+}

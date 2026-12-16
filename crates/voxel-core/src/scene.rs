@@ -3250,7 +3250,6 @@ pub fn onboarding_hero_system(
 /// Spawns & animates live HDR comet-tail data pulses gliding inside the 90° translucent glass pipes,
 /// pulses heated voxel edges smoothly, and projects active 3D voxel callouts into screen coordinates.
 #[allow(clippy::too_many_arguments)]
-#[allow(clippy::too_many_arguments)]
 pub fn animate_live_pipe_flow_system(
     mut commands: Commands,
     time: Res<Time>,

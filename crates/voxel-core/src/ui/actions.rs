@@ -443,6 +443,13 @@ pub(super) fn execute_action(
         Action::ToggleRightWidgetsPanel => {
             ui.right_panel_open = !ui.right_panel_open;
         }
+        Action::RevertLastGoodSettings => {
+            revert_settings_live(platform, state, ui, fs_cmd, now);
+        }
+        Action::FactoryResetVexpl => {
+            ui.factory_reset_wipe_vault = false;
+            ui.show_factory_reset_modal = true;
+        }
 
         // ---- HELP ----
         Action::OpenHotkeyStation => {
@@ -450,6 +457,129 @@ pub(super) fn execute_action(
         }
         Action::OpenHelpControls => {
             ui.show_help_controls = !ui.show_help_controls;
+        }
+    }
+}
+
+/// Restores the single-slot previous settings (`vexpl.conf.prev`) and applies them live in-app.
+pub(super) fn revert_settings_live(
+    platform: &PlatformHandle,
+    state: &mut VoxelWorldState,
+    ui: &mut UiState,
+    fs_cmd: &FsCommandSender,
+    now: f64,
+) {
+    let cfg_dir = platform.0.config_dir();
+    match AppSettings::revert_to_last_good(&cfg_dir) {
+        Ok(restored) => {
+            let scan_changed = state.include_system != restored.layout.include_system
+                || state.include_symlinks != restored.layout.include_symlinks;
+            state.follow_ai_camera = restored.follow_ai_camera;
+            state.auto_turn_face = restored.auto_turn_face;
+            state.include_system = restored.layout.include_system;
+            state.include_symlinks = restored.layout.include_symlinks;
+            if state.direct_only != restored.layout.direct_only {
+                state.direct_only = restored.layout.direct_only;
+                state.needs_rebuild = true;
+            }
+
+            ui.drawer_open = restored.layout.drawer_open;
+            ui.right_panel_open = restored.layout.right_panel_open;
+            ui.show_telemetry_terminal = restored.layout.show_telemetry_terminal;
+            ui.show_legend = restored.layout.show_legend;
+            ui.show_controls_widget = restored.layout.show_controls_widget;
+            ui.show_notifications = restored.layout.show_notifications;
+            ui.minimap_pinned = restored.layout.minimap_pinned;
+            ui.left_panel_width = restored.layout.left_panel_width;
+            ui.right_panel_width = restored.layout.right_panel_width;
+            ui.editor_follow_agent = restored.layout.editor_follow_agent;
+            if ui.match_rf_accent != restored.layout.match_rf_accent {
+                ui.match_rf_accent = restored.layout.match_rf_accent;
+                ui.style_applied = false;
+            }
+            ui.right_widget_order = restored.right_widget_order;
+            ui.cache_enabled = restored.cache_enabled;
+            ui.cache_dir = restored.cache_dir;
+            ui.cache_exit_policy = restored.cache_exit_policy;
+            ui.last_persisted_layout = ui.current_layout_with_world(state);
+            ui.layout_dirty_since = None;
+
+            if scan_changed {
+                state.is_scanning = true;
+                let _ = fs_cmd.0.send(WatcherCommand::Rescan {
+                    include_system: state.include_system,
+                    include_symlinks: state.include_symlinks,
+                });
+            }
+            let msg = "↺ Reverted to Last Good Settings (vexpl.conf.prev)".to_string();
+            ui.push_notification(msg.clone(), false);
+            state.status_toast = Some((msg, now, false));
+        }
+        Err(err) => {
+            state.status_toast = Some((err, now, true));
+        }
+    }
+}
+
+/// Executes Factory Reset cleanly on disk + resets live in-memory state back to clean defaults.
+pub(super) fn perform_factory_reset_live(
+    platform: &PlatformHandle,
+    state: &mut VoxelWorldState,
+    ui: &mut UiState,
+    hotkeys: &mut HotkeyStore,
+    also_wipe_vault: bool,
+    now: f64,
+) {
+    let cfg_dir = platform.0.config_dir();
+    match AppSettings::factory_reset(&cfg_dir, also_wipe_vault) {
+        Ok(msg) => {
+            let def = AppSettings::default();
+            state.follow_ai_camera = def.follow_ai_camera;
+            state.auto_turn_face = def.auto_turn_face;
+            state.include_system = def.layout.include_system;
+            state.include_symlinks = def.layout.include_symlinks;
+            state.direct_only = def.layout.direct_only;
+            state.watchdog = crate::watchdog::WatchdogEngine::default();
+            state.tree = None;
+            state.is_scanning = false;
+            state.needs_rebuild = true;
+
+            hotkeys.reset_all_to_defaults(false);
+
+            ui.drawer_open = def.layout.drawer_open;
+            ui.right_panel_open = def.layout.right_panel_open;
+            ui.show_telemetry_terminal = def.layout.show_telemetry_terminal;
+            ui.show_legend = def.layout.show_legend;
+            ui.show_controls_widget = def.layout.show_controls_widget;
+            ui.show_notifications = def.layout.show_notifications;
+            ui.minimap_pinned = def.layout.minimap_pinned;
+            ui.left_panel_width = def.layout.left_panel_width;
+            ui.right_panel_width = def.layout.right_panel_width;
+            ui.editor_follow_agent = def.layout.editor_follow_agent;
+            ui.match_rf_accent = def.layout.match_rf_accent;
+            ui.style_applied = false;
+            ui.right_widget_order = def.right_widget_order;
+            ui.cache_enabled = false;
+            ui.cache_dir = None;
+            ui.cache_exit_policy = CacheExitPolicy::Ask;
+            ui.recent_roots.clear();
+            ui.registered_agents.clear();
+            ui.custom_ext_rules.clear();
+            if also_wipe_vault {
+                ui.vault_entries.clear();
+            }
+            ui.show_factory_reset_modal = false;
+            ui.show_startup_recovery_modal = false;
+            ui.factory_reset_wipe_vault = false;
+            ui.show_onboarding = true;
+            ui.onboarding_path_input = platform.0.default_root().to_string_lossy().to_string();
+            ui.last_persisted_layout = ui.current_layout_with_world(state);
+            ui.layout_dirty_since = None;
+            ui.persistent_notice = Some((msg.clone(), false));
+            state.status_toast = Some((msg, now, false));
+        }
+        Err(err) => {
+            state.status_toast = Some((err, now, true));
         }
     }
 }
