@@ -16,7 +16,9 @@ All notable changes to **VEXPL** are documented here.
 - Full IDE menu bar, updated In-App Help (`F1`), **62-action Hotkey Assigning Station (`Ctrl+K`)**, OS symbol fallback fonts (`seguisym.ttf` / `DejaVuSans.ttf`), and zero machine-specific paths.
 
 ### AI Agent Onboarding, MCP Mounts, Markdown & Secrets Vault
-- **Self-Service AI Agent Onboarding Bridge** (`http://127.0.0.1:47821`): Loopback HTTP/JSON server (`GET /health`, `GET /status`, `POST /register`, `POST /unregister`, `POST /event`, `POST /focus`), 1-click Copy Onboarding Prompt, `+ VEXPL_CONNECT.md`, and manual agent registration.
+- **2-Side Universal AI Onboarding & Automatic Harness Hooks** (`http://127.0.0.1:47821`): Side 1 Self-Onboarding (`+ Add to AGENTS.md`, `Copy Onboarding Prompt`, `+ VEXPL_CONNECT.md`, manual registration) + Side 2 Deterministic Hooks (Universal `vexpl-notify.ps1`/`.sh` script + 1-click Install/Remove for Antigravity, Claude Code, and Cursor).
+- **Live Agent-Following Code Editor, Live Diff & Expandable Full IDE (`⤢ IDE`)**: Tracks agent-touched files (`⚡ AGENT FILES`), live-reloads saves with color-coded `+`/`-` diff highlighting, protects unsaved manual edits, and expands into a full resizable line-numbered IDE window.
+- **Live Glow & Agent Color Legend**: Built into the bottom of the top Right Panel `■ 6-SIDED VOXEL GUIDE` widget (action glow colors + registered agent callsigns/colors).
 - **Native Windows MCP Mounting** (`Xopoko/mcpmount` + WinFsp 2.x): Mount remote HTTP or local stdio MCP servers to Windows drive letters (`M:`) or new NTFS folders with 1-click WinFsp/mcpmount install helpers, `[MCPMOUNT]` badges, `tools\*.exe` execution, and clean `mcpmount unmount <PID>`.
 - **Native Linux MCPFS & Virtual Folders** (`openai/mcpfs` FUSE 3 & `virtio-fs`, `fuse-overlayfs`, `bindfs`, `virtio-fs`, symlink collections) with `[MCPFS]` badges and `tools/*` execution.
 - **Dedicated AI Markdown Scanner & Split Editor (`■ Markdown`)**: Workspace-wide scanner prioritizing `[AGENT]` (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.cursorrules`), `[SKILL]`, and `[PROMPT]` files, plus a built-in Split/Edit/Preview Markdown editor.
