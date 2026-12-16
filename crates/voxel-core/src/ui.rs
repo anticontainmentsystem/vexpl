@@ -57,6 +57,24 @@ pub enum DrawerTab {
 }
 
 #[derive(Debug, Clone)]
+pub enum LiveDiffLine {
+    Context(usize, String),
+    Added(usize, String),
+    Removed(usize, String),
+}
+
+#[derive(Debug, Clone)]
+pub struct AgentTouchedFile {
+    pub path: PathBuf,
+    pub file_name: String,
+    pub callsign: String,
+    pub actor: String,
+    pub rgb: [u8; 3],
+    pub action_label: String,
+    pub time_str: String,
+}
+
+#[derive(Debug, Clone)]
 pub struct NotificationEntry {
     pub time_str: String,
     pub message: String,
@@ -119,6 +137,19 @@ pub struct UiState {
     pub editing_file_path: Option<PathBuf>,
     pub editing_file_content: String,
     pub editing_file_dirty: bool,
+    pub editor_follow_agent: bool,
+    pub show_ide_editor: bool,
+    /// 0 = Code editor, 1 = Live Diff view
+    pub editor_view_mode: u8,
+    pub editing_prev_content: String,
+    pub editing_live_diff: Vec<LiveDiffLine>,
+    pub editing_diff_stats: (usize, usize),
+    /// (badge e.g. "[AG] WRITE", rgb, time_str, timestamp)
+    pub editing_last_agent_badge: Option<(String, [u8; 3], String, f64)>,
+    /// Set when file changed on disk while user had unsaved manual edits (non-destructive reload prompt!)
+    pub editing_external_changed: Option<(String, [u8; 3])>,
+    /// Strictly files touched by AI agents (MRU up to 10) for Live IDE tabs
+    pub agent_touched_files: Vec<AgentTouchedFile>,
     pub renaming_file: Option<String>,
     pub rename_input: String,
     pub confirm_delete_file: Option<PathBuf>,
@@ -365,6 +396,15 @@ impl UiState {
             editing_file_path: None,
             editing_file_content: String::new(),
             editing_file_dirty: false,
+            editor_follow_agent: true,
+            show_ide_editor: false,
+            editor_view_mode: 0,
+            editing_prev_content: String::new(),
+            editing_live_diff: Vec::new(),
+            editing_diff_stats: (0, 0),
+            editing_last_agent_badge: None,
+            editing_external_changed: None,
+            agent_touched_files: Vec::new(),
             renaming_file: None,
             rename_input: String::new(),
             confirm_delete_file: None,
@@ -1175,6 +1215,81 @@ pub fn render_hud_system(
         }
     }
 
+    // Drain live file events for the Inline / IDE Editor (tracks ONLY agent-touched files, plus live-reloads open files)
+    while let Some(fev) = state.recent_agent_file_events.pop_front() {
+        let ev_norm = normalize_path_cmp(&fev.path);
+        if fev.is_agent && fev.path.is_file() {
+            ui.agent_touched_files
+                .retain(|f| normalize_path_cmp(&f.path) != ev_norm);
+            ui.agent_touched_files.insert(
+                0,
+                AgentTouchedFile {
+                    path: fev.path.clone(),
+                    file_name: fev.file_name.clone(),
+                    callsign: fev.callsign.clone(),
+                    actor: fev.actor.clone(),
+                    rgb: fev.rgb,
+                    action_label: fev.action_label.clone(),
+                    time_str: fev.time_str.clone(),
+                },
+            );
+            ui.agent_touched_files.truncate(10);
+        }
+
+        let is_currently_open = ui
+            .editing_file_path
+            .as_ref()
+            .map_or(false, |p| normalize_path_cmp(p) == ev_norm);
+        let panel_or_ide_visible =
+            ui.show_ide_editor || ui.editing_file_path.is_some() || (ui.drawer_open && ui.drawer_tab == DrawerTab::Files);
+        let should_follow_new = fev.is_agent
+            && ui.editor_follow_agent
+            && panel_or_ide_visible
+            && !is_currently_open
+            && !ui.editing_file_dirty;
+
+        if (is_currently_open || should_follow_new) && fev.path.is_file() {
+            let meta_ok = fs::metadata(&fev.path)
+                .map(|m| m.len() <= 512 * 1024)
+                .unwrap_or(false);
+            if meta_ok {
+                if let Ok(fresh_text) = fs::read_to_string(&fev.path) {
+                    let badge = format!("[{}] {}", fev.callsign, fev.action_label);
+                    if is_currently_open && ui.editing_file_dirty {
+                        if fresh_text != ui.editing_file_content {
+                            ui.editing_external_changed = Some((badge, fev.rgb));
+                        }
+                    } else if is_currently_open {
+                        if fresh_text != ui.editing_file_content {
+                            let (add_n, rem_n, dlines) =
+                                compute_live_diff(&ui.editing_file_content, &fresh_text);
+                            ui.editing_prev_content =
+                                std::mem::replace(&mut ui.editing_file_content, fresh_text);
+                            ui.editing_diff_stats = (add_n, rem_n);
+                            ui.editing_live_diff = dlines;
+                            ui.editing_external_changed = None;
+                            ui.editing_last_agent_badge =
+                                Some((badge, fev.rgb, fev.time_str.clone(), now));
+                        } else if fev.is_agent {
+                            ui.editing_last_agent_badge =
+                                Some((badge, fev.rgb, fev.time_str.clone(), now));
+                        }
+                    } else if should_follow_new {
+                        ui.editing_file_path = Some(fev.path.clone());
+                        ui.editing_prev_content = fresh_text.clone();
+                        ui.editing_file_content = fresh_text;
+                        ui.editing_file_dirty = false;
+                        ui.editing_live_diff.clear();
+                        ui.editing_diff_stats = (0, 0);
+                        ui.editing_external_changed = None;
+                        ui.editing_last_agent_badge =
+                            Some((badge, fev.rgb, fev.time_str.clone(), now));
+                    }
+                }
+            }
+        }
+    }
+
     // Track whether egui owns pointer/keyboard.
     let modal_open = ui.show_onboarding
         || ui.show_set_root_modal
@@ -1185,6 +1300,7 @@ pub fn render_hud_system(
         || ui.show_cache_manager
         || ui.show_exit_cache_prompt
         || ui.show_watchdog_manager
+        || ui.show_ide_editor
         || ui.md_editor_path.is_some()
         || ui.show_help_controls
         || ui.show_about_modal;
@@ -3842,15 +3958,133 @@ pub fn render_hud_system(
                         }
 
                         // Built-in Inline Quick Editor (when editing a file!)
+                        // Agent-Touched Files Strip (shows ONLY files AI agents are actively working on!)
+                        if !ui.agent_touched_files.is_empty() {
+                            let strip_w = (full_panel_w - 28.0).max(180.0);
+                            egui::Frame::NONE
+                                .fill(c32(9, 15, 27, 224))
+                                .stroke(egui::Stroke::new(1.0_f32, c32(192, 132, 252, 115)))
+                                .corner_radius(egui::CornerRadius::ZERO)
+                                .inner_margin(egui::Margin::symmetric(8, 5))
+                                .show(panel, |af| {
+                                    af.set_width(strip_w);
+                                    af.set_max_width(strip_w);
+                                    af.horizontal(|h| {
+                                        h.label(
+                                            egui::RichText::new(format!(
+                                                "⚡ AGENT FILES ({})",
+                                                ui.agent_touched_files.len()
+                                            ))
+                                            .monospace()
+                                            .strong()
+                                            .size(9.4)
+                                            .color(c32(192, 132, 252, 255)),
+                                        );
+                                        h.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |r| {
+                                                if r.small_button("⤢ IDE")
+                                                    .on_hover_text("Open Full Live IDE Editor Window")
+                                                    .clicked()
+                                                {
+                                                    if ui.editing_file_path.is_none() {
+                                                        if let Some(first) = ui.agent_touched_files.first() {
+                                                            if let Ok(txt) = fs::read_to_string(&first.path) {
+                                                                ui.editing_file_path = Some(first.path.clone());
+                                                                ui.editing_prev_content = txt.clone();
+                                                                ui.editing_file_content = txt;
+                                                                ui.editing_file_dirty = false;
+                                                            }
+                                                        }
+                                                    }
+                                                    ui.show_ide_editor = true;
+                                                }
+                                                r.checkbox(&mut ui.editor_follow_agent, "Live")
+                                                    .on_hover_text("Auto-load & live-update files as AI agents touch them");
+                                            },
+                                        );
+                                    });
+                                    af.add_space(2.0);
+                                    let mut open_agent_file: Option<AgentTouchedFile> = None;
+                                    af.horizontal_wrapped(|r| {
+                                        r.spacing_mut().item_spacing = egui::vec2(4.0, 3.0);
+                                        for item in ui.agent_touched_files.iter().take(6) {
+                                            let active_sel = ui
+                                                .editing_file_path
+                                                .as_ref()
+                                                .map_or(false, |p| {
+                                                    normalize_path_cmp(p) == normalize_path_cmp(&item.path)
+                                                });
+                                            let lbl = egui::RichText::new(format!(
+                                                "● [{}] {}",
+                                                item.callsign,
+                                                truncate_str(&item.file_name, 14)
+                                            ))
+                                            .monospace()
+                                            .size(9.4)
+                                            .color(if active_sel {
+                                                c32(255, 255, 255, 255)
+                                            } else {
+                                                rgb32(item.rgb)
+                                            });
+                                            if r.selectable_label(active_sel, lbl)
+                                                .on_hover_text(format!(
+                                                    "[{}] {} · {} ({})",
+                                                    item.callsign,
+                                                    item.action_label,
+                                                    item.path.display(),
+                                                    item.time_str
+                                                ))
+                                                .clicked()
+                                            {
+                                                open_agent_file = Some(item.clone());
+                                            }
+                                        }
+                                    });
+                                    if let Some(af_item) = open_agent_file {
+                                        if let Ok(txt) = fs::read_to_string(&af_item.path) {
+                                            ui.editing_file_path = Some(af_item.path.clone());
+                                            ui.editing_prev_content = txt.clone();
+                                            ui.editing_file_content = txt;
+                                            ui.editing_file_dirty = false;
+                                            ui.editing_live_diff.clear();
+                                            ui.editing_diff_stats = (0, 0);
+                                            ui.editing_external_changed = None;
+                                            ui.editing_last_agent_badge = Some((
+                                                format!("[{}] {}", af_item.callsign, af_item.action_label),
+                                                af_item.rgb,
+                                                af_item.time_str,
+                                                now,
+                                            ));
+                                        }
+                                    }
+                                });
+                            panel.add_space(6.0);
+                        }
+
+                        // Inline live code editor (when docked in Left Panel — click ⤢ IDE to expand to full IDE window!)
+                        if !ui.show_ide_editor {
                         if let Some(edit_path) = ui.editing_file_path.clone() {
                             let fname = edit_path
                                 .file_name()
                                 .map(|n| n.to_string_lossy().to_string())
                                 .unwrap_or_else(|| edit_path.to_string_lossy().to_string());
                             let ed_w = (full_panel_w - 28.0).max(180.0);
+                            let live_flash = ui
+                                .editing_last_agent_badge
+                                .as_ref()
+                                .map_or(false, |(_, _, _, ts)| (now - *ts) < 4.0);
+                            let ed_stroke_col = if live_flash {
+                                ui.editing_last_agent_badge
+                                    .as_ref()
+                                    .map(|(_, rgb, _, _)| c32(rgb[0], rgb[1], rgb[2], 235))
+                                    .unwrap_or_else(|| c32(127, 227, 181, 220))
+                            } else {
+                                c32(129, 140, 248, 175)
+                            };
                             egui::Frame::NONE
                                 .fill(c32(8, 13, 25, 235))
-                                .stroke(egui::Stroke::new(1.2_f32, c32(129, 140, 248, 180)))
+                                .stroke(egui::Stroke::new(1.2_f32, ed_stroke_col))
                                 .corner_radius(egui::CornerRadius::ZERO)
                                 .inner_margin(egui::Margin::same(8))
                                 .show(panel, |ed| {
@@ -3858,12 +4092,12 @@ pub fn render_hud_system(
                                     ed.set_max_width(ed_w);
                                     ed.horizontal(|h| {
                                         let dirty = if ui.editing_file_dirty { " *" } else { "" };
-                                        let short_fn = truncate_str(&fname, 18);
+                                        let short_fn = truncate_str(&fname, 15);
                                         h.label(
-                                            egui::RichText::new(format!("■ EDIT: {short_fn}{dirty}"))
+                                            egui::RichText::new(format!("■ {short_fn}{dirty}"))
                                                 .monospace()
                                                 .strong()
-                                                .size(10.5)
+                                                .size(10.4)
                                                 .color(c32(165, 180, 252, 255)),
                                         )
                                         .on_hover_text(edit_path.display().to_string());
@@ -3874,6 +4108,13 @@ pub fn render_hud_system(
                                                     ui.editing_file_path = None;
                                                     ui.editing_file_content.clear();
                                                     ui.editing_file_dirty = false;
+                                                    ui.editing_external_changed = None;
+                                                }
+                                                if r.small_button("⤢ IDE")
+                                                    .on_hover_text("Expand into large IDE-style live editor window")
+                                                    .clicked()
+                                                {
+                                                    ui.show_ide_editor = true;
                                                 }
                                                 if r.small_button("↗ Ext")
                                                     .on_hover_text("Open in external editor")
@@ -3889,6 +4130,9 @@ pub fn render_hud_system(
                                                     match fs::write(&edit_path, &ui.editing_file_content) {
                                                         Ok(_) => {
                                                             ui.editing_file_dirty = false;
+                                                            ui.editing_prev_content =
+                                                                ui.editing_file_content.clone();
+                                                            ui.editing_external_changed = None;
                                                             state.status_toast = Some((
                                                                 format!("Saved {fname}"),
                                                                 now,
@@ -3908,25 +4152,98 @@ pub fn render_hud_system(
                                             },
                                         );
                                     });
-                                    ed.add_space(4.0);
-                                    egui::ScrollArea::both()
-                                        .id_salt("inline_file_editor_scroll")
-                                        .max_width(ed_w - 4.0)
-                                        .max_height(190.0)
-                                        .auto_shrink([false, false])
-                                        .show(ed, |sc| {
-                                            let resp = sc.add(
-                                                egui::TextEdit::multiline(&mut ui.editing_file_content)
+                                    // Live status & [Code | Diff] bar
+                                    ed.horizontal_wrapped(|bar| {
+                                        if bar
+                                            .selectable_label(ui.editor_view_mode == 0, "Code")
+                                            .clicked()
+                                        {
+                                            ui.editor_view_mode = 0;
+                                        }
+                                        let diff_lbl = if ui.editing_diff_stats.0 > 0
+                                            || ui.editing_diff_stats.1 > 0
+                                        {
+                                            format!(
+                                                "Diff (+{} -{})",
+                                                ui.editing_diff_stats.0, ui.editing_diff_stats.1
+                                            )
+                                        } else {
+                                            "Diff".to_string()
+                                        };
+                                        if bar
+                                            .selectable_label(ui.editor_view_mode == 1, diff_lbl)
+                                            .clicked()
+                                        {
+                                            ui.editor_view_mode = 1;
+                                        }
+                                        if let Some((ref badge, rgb, ref tstr, _)) =
+                                            ui.editing_last_agent_badge
+                                        {
+                                            bar.label(
+                                                egui::RichText::new(format!("● {badge} {tstr}"))
+                                                    .monospace()
+                                                    .size(9.0)
+                                                    .color(rgb32(rgb)),
+                                            );
+                                        }
+                                    });
+                                    if let Some((ref who, rgb)) = ui.editing_external_changed.clone() {
+                                        ed.horizontal_wrapped(|warn| {
+                                            warn.label(
+                                                egui::RichText::new(format!("⚠ Updated by {who}"))
+                                                    .monospace()
+                                                    .size(9.5)
+                                                    .color(rgb32(rgb)),
+                                            );
+                                            if warn.small_button("↻ Reload").clicked() {
+                                                if let Ok(fresh) = fs::read_to_string(&edit_path) {
+                                                    let (a, r, dl) = compute_live_diff(
+                                                        &ui.editing_file_content,
+                                                        &fresh,
+                                                    );
+                                                    ui.editing_prev_content =
+                                                        std::mem::replace(&mut ui.editing_file_content, fresh);
+                                                    ui.editing_diff_stats = (a, r);
+                                                    ui.editing_live_diff = dl;
+                                                    ui.editing_file_dirty = false;
+                                                    ui.editing_external_changed = None;
+                                                }
+                                            }
+                                        });
+                                    }
+                                    ed.add_space(3.0);
+                                    if ui.editor_view_mode == 1 {
+                                        egui::ScrollArea::both()
+                                            .id_salt("inline_file_diff_scroll")
+                                            .max_width(ed_w - 4.0)
+                                            .max_height(190.0)
+                                            .auto_shrink([false, false])
+                                            .show(ed, |sc| {
+                                                render_live_diff_lines(sc, &ui.editing_live_diff);
+                                            });
+                                    } else {
+                                        egui::ScrollArea::both()
+                                            .id_salt("inline_file_editor_scroll")
+                                            .max_width(ed_w - 4.0)
+                                            .max_height(190.0)
+                                            .auto_shrink([false, false])
+                                            .show(ed, |sc| {
+                                                let resp = sc.add(
+                                                    egui::TextEdit::multiline(
+                                                        &mut ui.editing_file_content,
+                                                    )
                                                     .code_editor()
                                                     .desired_width((ed_w - 18.0).max(140.0))
                                                     .desired_rows(10),
-                                            );
-                                            if resp.changed() {
-                                                ui.editing_file_dirty = true;
-                                            }
-                                        });
+                                                );
+                                                if resp.changed() {
+                                                    ui.editing_file_dirty = true;
+                                                }
+                                            });
+                                    }
                                 });
                             panel.add_space(6.0);
+                        }
                         }
 
                         // Inline RustyFiles Convert bar (when triggered on a file)
@@ -11047,6 +11364,399 @@ fn render_modals(
         }
     }
 
+    // ■ Expandable Full IDE-Style Live Editor Window (Agent-Touched Sidebar + Live Reload + [Code | Live Diff])
+    if ui.show_ide_editor {
+        let mut open = ui.show_ide_editor;
+        let mut dock_back = false;
+        let cur_fname = ui
+            .editing_file_path
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| "No File Open".to_string());
+        let dirty_mark = if ui.editing_file_dirty { " *" } else { "" };
+
+        egui::Window::new(format!("■ VEXPL LIVE IDE · {cur_fname}{dirty_mark}"))
+            .id(egui::Id::new("vexpl_full_ide_editor_window"))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_size([1060.0, 660.0])
+            .min_size([680.0, 420.0])
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |w| {
+                // Top IDE Toolbar
+                w.horizontal_wrapped(|bar| {
+                    bar.checkbox(&mut ui.editor_follow_agent, "⚡ Follow Agent Edits")
+                        .on_hover_text(
+                            "Automatically switch to and live-reload files as AI agents edit/create/read them",
+                        );
+                    bar.separator();
+                    if bar
+                        .selectable_label(ui.editor_view_mode == 0, "■ Code")
+                        .clicked()
+                    {
+                        ui.editor_view_mode = 0;
+                    }
+                    let diff_lbl = if ui.editing_diff_stats.0 > 0 || ui.editing_diff_stats.1 > 0 {
+                        format!(
+                            "⇄ Live Diff (+{} / -{})",
+                            ui.editing_diff_stats.0, ui.editing_diff_stats.1
+                        )
+                    } else {
+                        "⇄ Live Diff".to_string()
+                    };
+                    if bar
+                        .selectable_label(ui.editor_view_mode == 1, diff_lbl)
+                        .clicked()
+                    {
+                        ui.editor_view_mode = 1;
+                    }
+                    if let Some((ref badge, rgb, ref tstr, _)) = ui.editing_last_agent_badge {
+                        bar.separator();
+                        bar.label(
+                            egui::RichText::new(format!("● {badge} · {tstr}"))
+                                .monospace()
+                                .strong()
+                                .size(10.0)
+                                .color(rgb32(rgb)),
+                        );
+                    }
+                    bar.with_layout(egui::Layout::right_to_left(egui::Align::Center), |r| {
+                        if r.small_button("⤡ Dock")
+                            .on_hover_text("Dock back into the Left Side Panel")
+                            .clicked()
+                        {
+                            dock_back = true;
+                        }
+                        if let Some(ref ep) = ui.editing_file_path.clone() {
+                            if r.small_button("↗ External")
+                                .on_hover_text("Open in external IDE / editor")
+                                .clicked()
+                            {
+                                if let Err(err) = platform.0.open_file_in_editor(ep) {
+                                    state.status_toast = Some((err, now, true));
+                                }
+                            }
+                            if r.small_button("↻ Reload")
+                                .on_hover_text("Reload latest file contents from disk")
+                                .clicked()
+                            {
+                                if let Ok(fresh) = fs::read_to_string(ep) {
+                                    let (a, rem, dl) =
+                                        compute_live_diff(&ui.editing_file_content, &fresh);
+                                    ui.editing_prev_content =
+                                        std::mem::replace(&mut ui.editing_file_content, fresh);
+                                    ui.editing_diff_stats = (a, rem);
+                                    ui.editing_live_diff = dl;
+                                    ui.editing_file_dirty = false;
+                                    ui.editing_external_changed = None;
+                                }
+                            }
+                            let ctrl_s = ctx.input(|i| {
+                                i.modifiers.ctrl && i.key_pressed(egui::Key::S)
+                            });
+                            if r.button(
+                                egui::RichText::new(if ui.editing_file_dirty {
+                                    "Save * (Ctrl+S)"
+                                } else {
+                                    "Save (Ctrl+S)"
+                                })
+                                .strong()
+                                .size(10.5),
+                            )
+                            .clicked()
+                                || ctrl_s
+                            {
+                                match fs::write(ep, &ui.editing_file_content) {
+                                    Ok(_) => {
+                                        ui.editing_file_dirty = false;
+                                        ui.editing_prev_content = ui.editing_file_content.clone();
+                                        ui.editing_external_changed = None;
+                                        state.status_toast = Some((
+                                            format!("Saved {cur_fname}"),
+                                            now,
+                                            false,
+                                        ));
+                                        let _ = fs_cmd.0.send(WatcherCommand::Rescan {
+                                            include_system: state.include_system,
+                                            include_symlinks: state.include_symlinks,
+                                        });
+                                    }
+                                    Err(e) => {
+                                        state.status_toast =
+                                            Some((format!("Save failed: {e}"), now, true));
+                                    }
+                                }
+                            }
+                        }
+                    });
+                });
+
+                if let Some(ref ep) = ui.editing_file_path {
+                    w.label(
+                        egui::RichText::new(format!(
+                            "{}  ·  {} lines",
+                            ep.display(),
+                            ui.editing_file_content.lines().count()
+                        ))
+                        .monospace()
+                        .size(9.5)
+                        .color(c32(148, 163, 184, 255)),
+                    );
+                }
+
+                if let Some((ref who, rgb)) = ui.editing_external_changed.clone() {
+                    w.add_space(3.0);
+                    egui::Frame::NONE
+                        .fill(c32(55, 36, 12, 220))
+                        .stroke(egui::Stroke::new(1.0_f32, rgb32(rgb)))
+                        .corner_radius(egui::CornerRadius::ZERO)
+                        .inner_margin(egui::Margin::symmetric(8, 4))
+                        .show(w, |warn| {
+                            warn.horizontal(|h| {
+                                h.label(
+                                    egui::RichText::new(format!(
+                                        "⚠ File updated on disk by {who} while you have unsaved edits."
+                                    ))
+                                    .size(10.5)
+                                    .color(c32(254, 243, 199, 255)),
+                                );
+                                if let Some(ref ep) = ui.editing_file_path.clone() {
+                                    if h.small_button("↻ Reload & View Diff").clicked() {
+                                        if let Ok(fresh) = fs::read_to_string(ep) {
+                                            let (a, rem, dl) =
+                                                compute_live_diff(&ui.editing_file_content, &fresh);
+                                            ui.editing_prev_content = std::mem::replace(
+                                                &mut ui.editing_file_content,
+                                                fresh,
+                                            );
+                                            ui.editing_diff_stats = (a, rem);
+                                            ui.editing_live_diff = dl;
+                                            ui.editing_file_dirty = false;
+                                            ui.editing_external_changed = None;
+                                            ui.editor_view_mode = 1;
+                                        }
+                                    }
+                                }
+                                if h.small_button("Keep Mine").clicked() {
+                                    ui.editing_external_changed = None;
+                                }
+                            });
+                        });
+                }
+
+                w.separator();
+                let avail_w = w.available_width();
+                let body_h = (w.available_height() - 6.0).max(260.0);
+                let sidebar_w = 228.0_f32.min(avail_w * 0.28);
+                let main_w = (avail_w - sidebar_w - 18.0).max(320.0);
+
+                w.horizontal_top(|cols| {
+                    // Left IDE Sidebar: Strictly Agent-Touched Files + Current Folder Files
+                    cols.vertical(|sb| {
+                        sb.set_width(sidebar_w);
+                        sb.set_max_width(sidebar_w);
+                        egui::ScrollArea::vertical()
+                            .id_salt("ide_sidebar_scroll")
+                            .max_height(body_h)
+                            .auto_shrink([false, false])
+                            .show(sb, |sc| {
+                                sc.label(
+                                    egui::RichText::new(format!(
+                                        "⚡ AGENT-TOUCHED ({})",
+                                        ui.agent_touched_files.len()
+                                    ))
+                                    .monospace()
+                                    .strong()
+                                    .size(9.6)
+                                    .color(c32(192, 132, 252, 255)),
+                                );
+                                sc.add_space(3.0);
+                                let mut pick_path: Option<(PathBuf, Option<(String, [u8; 3], String)>)> =
+                                    None;
+                                if ui.agent_touched_files.is_empty() {
+                                    sc.label(
+                                        egui::RichText::new(
+                                            "No agent file edits yet — files touched by connected agents appear here automatically.",
+                                        )
+                                        .size(9.5)
+                                        .color(c32(100, 116, 139, 255)),
+                                    );
+                                } else {
+                                    for item in &ui.agent_touched_files {
+                                        let is_sel = ui
+                                            .editing_file_path
+                                            .as_ref()
+                                            .map_or(false, |p| {
+                                                normalize_path_cmp(p)
+                                                    == normalize_path_cmp(&item.path)
+                                            });
+                                        let lbl = egui::RichText::new(format!(
+                                            "● [{}] {} · {}",
+                                            item.callsign,
+                                            truncate_str(&item.file_name, 16),
+                                            item.action_label
+                                        ))
+                                        .monospace()
+                                        .size(9.6)
+                                        .color(if is_sel {
+                                            c32(255, 255, 255, 255)
+                                        } else {
+                                            rgb32(item.rgb)
+                                        });
+                                        if sc
+                                            .selectable_label(is_sel, lbl)
+                                            .on_hover_text(format!(
+                                                "{} ({})",
+                                                item.path.display(),
+                                                item.time_str
+                                            ))
+                                            .clicked()
+                                        {
+                                            pick_path = Some((
+                                                item.path.clone(),
+                                                Some((
+                                                    format!("[{}] {}", item.callsign, item.action_label),
+                                                    item.rgb,
+                                                    item.time_str.clone(),
+                                                )),
+                                            ));
+                                        }
+                                    }
+                                }
+
+                                sc.add_space(8.0);
+                                sc.separator();
+                                sc.label(
+                                    egui::RichText::new(format!(
+                                        "■ FOLDER FILES ({})",
+                                        ui.direct_files.len()
+                                    ))
+                                    .monospace()
+                                    .strong()
+                                    .size(9.6)
+                                    .color(c32(56, 189, 248, 255)),
+                                );
+                                sc.add_space(3.0);
+                                let active_dir_for_ide = state
+                                    .tree
+                                    .as_ref()
+                                    .and_then(|t| t.nodes.get(state.active_id))
+                                    .map(|n| n.full_path.clone())
+                                    .unwrap_or_default();
+                                for f in ui.direct_files.iter().take(40) {
+                                    let fpath = active_dir_for_ide.join(&f.name);
+                                    let is_sel = ui
+                                        .editing_file_path
+                                        .as_ref()
+                                        .map_or(false, |p| {
+                                            normalize_path_cmp(p) == normalize_path_cmp(&fpath)
+                                        });
+                                    let lbl = egui::RichText::new(truncate_str(&f.name, 26))
+                                        .monospace()
+                                        .size(9.8)
+                                        .color(if is_sel {
+                                            c32(248, 250, 252, 255)
+                                        } else {
+                                            c32(203, 213, 225, 255)
+                                        });
+                                    if sc.selectable_label(is_sel, lbl).clicked() {
+                                        pick_path = Some((fpath, None));
+                                    }
+                                }
+
+                                if let Some((pp, badge_opt)) = pick_path {
+                                    match fs::read_to_string(&pp) {
+                                        Ok(txt) => {
+                                            ui.editing_file_path = Some(pp);
+                                            ui.editing_prev_content = txt.clone();
+                                            ui.editing_file_content = txt;
+                                            ui.editing_file_dirty = false;
+                                            ui.editing_live_diff.clear();
+                                            ui.editing_diff_stats = (0, 0);
+                                            ui.editing_external_changed = None;
+                                            if let Some((b, rgb, ts)) = badge_opt {
+                                                ui.editing_last_agent_badge = Some((b, rgb, ts, now));
+                                            }
+                                        }
+                                        Err(e) => {
+                                            state.status_toast = Some((
+                                                format!("Cannot open as text: {e}"),
+                                                now,
+                                                true,
+                                            ));
+                                        }
+                                    }
+                                }
+                            });
+                    });
+
+                    cols.separator();
+
+                    // Right Main IDE Editor / Live Diff Surface
+                    cols.vertical(|main| {
+                        main.set_width(main_w);
+                        main.set_max_width(main_w);
+                        if ui.editing_file_path.is_none() {
+                            main.add_space(24.0);
+                            main.label(
+                                egui::RichText::new(
+                                    "Pick a file from the sidebar, or wait for an AI agent to edit a file while ⚡ Follow Agent Edits is ON.",
+                                )
+                                .size(11.5)
+                                .color(c32(148, 163, 184, 255)),
+                            );
+                        } else if ui.editor_view_mode == 1 {
+                            egui::ScrollArea::both()
+                                .id_salt("ide_main_diff_scroll")
+                                .max_width(main_w)
+                                .max_height(body_h)
+                                .auto_shrink([false, false])
+                                .show(main, |sc| {
+                                    render_live_diff_lines(sc, &ui.editing_live_diff);
+                                });
+                        } else {
+                            let line_count = ui.editing_file_content.lines().count().max(1);
+                            let gutter_text: String = (1..=line_count)
+                                .map(|n| format!("{n:>4}"))
+                                .collect::<Vec<_>>()
+                                .join("\n");
+                            egui::ScrollArea::both()
+                                .id_salt("ide_main_code_scroll")
+                                .max_width(main_w)
+                                .max_height(body_h)
+                                .auto_shrink([false, false])
+                                .show(main, |sc| {
+                                    sc.horizontal_top(|ed_row| {
+                                        ed_row.add(
+                                            egui::Label::new(
+                                                egui::RichText::new(gutter_text)
+                                                    .monospace()
+                                                    .size(12.0)
+                                                    .color(c32(100, 116, 139, 185)),
+                                            )
+                                            .selectable(false),
+                                        );
+                                        ed_row.separator();
+                                        let resp = ed_row.add(
+                                            egui::TextEdit::multiline(&mut ui.editing_file_content)
+                                                .code_editor()
+                                                .desired_width((main_w - 64.0).max(260.0))
+                                                .desired_rows(36),
+                                        );
+                                        if resp.changed() {
+                                            ui.editing_file_dirty = true;
+                                        }
+                                    });
+                                });
+                        }
+                    });
+                });
+            });
+        ui.show_ide_editor = open && !dock_back;
+    }
+
     // ⚙ Opt-In Tree Snapshot Cache Manager (OFF by default · Tidy & User-Controlled)
     if ui.show_cache_manager {
         let mut open = ui.show_cache_manager;
@@ -13403,4 +14113,169 @@ fn render_minimap_canvas_and_footer(
                             }
                         });
                     });
+}
+
+/// Fast pure-Rust line diff for Live Agent Editor (returns added_count, removed_count, and hunk lines with context).
+fn compute_live_diff(old: &str, new: &str) -> (usize, usize, Vec<LiveDiffLine>) {
+    let old_lines: Vec<&str> = old.lines().collect();
+    let new_lines: Vec<&str> = new.lines().collect();
+
+    let mut prefix = 0usize;
+    while prefix < old_lines.len()
+        && prefix < new_lines.len()
+        && old_lines[prefix] == new_lines[prefix]
+    {
+        prefix += 1;
+    }
+
+    let mut suffix = 0usize;
+    while suffix + prefix < old_lines.len()
+        && suffix + prefix < new_lines.len()
+        && old_lines[old_lines.len() - 1 - suffix] == new_lines[new_lines.len() - 1 - suffix]
+    {
+        suffix += 1;
+    }
+
+    let old_mid_end = old_lines.len().saturating_sub(suffix);
+    let new_mid_end = new_lines.len().saturating_sub(suffix);
+
+    let mut out = Vec::new();
+    let mut added = 0usize;
+    let mut removed = 0usize;
+
+    let ctx_before = prefix.saturating_sub(3);
+    for idx in ctx_before..prefix {
+        out.push(LiveDiffLine::Context(idx + 1, old_lines[idx].to_string()));
+    }
+
+    let mut i = prefix;
+    let mut j = prefix;
+    while i < old_mid_end || j < new_mid_end {
+        if i < old_mid_end && j < new_mid_end && old_lines[i] == new_lines[j] {
+            out.push(LiveDiffLine::Context(j + 1, new_lines[j].to_string()));
+            i += 1;
+            j += 1;
+            continue;
+        }
+        // Look ahead up to 16 lines to resync cleanly on insertions/deletions
+        let mut resync_new = None;
+        if i < old_mid_end {
+            for k in (j + 1)..(j + 17).min(new_mid_end) {
+                if old_lines[i] == new_lines[k] {
+                    resync_new = Some(k);
+                    break;
+                }
+            }
+        }
+        let mut resync_old = None;
+        if j < new_mid_end {
+            for k in (i + 1)..(i + 17).min(old_mid_end) {
+                if old_lines[k] == new_lines[j] {
+                    resync_old = Some(k);
+                    break;
+                }
+            }
+        }
+
+        match (resync_new, resync_old) {
+            (Some(kn), Some(ko)) if (kn - j) <= (ko - i) => {
+                while j < kn {
+                    out.push(LiveDiffLine::Added(j + 1, new_lines[j].to_string()));
+                    added += 1;
+                    j += 1;
+                }
+            }
+            (Some(kn), None) => {
+                while j < kn {
+                    out.push(LiveDiffLine::Added(j + 1, new_lines[j].to_string()));
+                    added += 1;
+                    j += 1;
+                }
+            }
+            (_, Some(ko)) => {
+                while i < ko {
+                    out.push(LiveDiffLine::Removed(i + 1, old_lines[i].to_string()));
+                    removed += 1;
+                    i += 1;
+                }
+            }
+            (None, None) => {
+                if i < old_mid_end {
+                    out.push(LiveDiffLine::Removed(i + 1, old_lines[i].to_string()));
+                    removed += 1;
+                    i += 1;
+                }
+                if j < new_mid_end {
+                    out.push(LiveDiffLine::Added(j + 1, new_lines[j].to_string()));
+                    added += 1;
+                    j += 1;
+                }
+            }
+        }
+        if out.len() > 600 {
+            break;
+        }
+    }
+
+    let ctx_after_end = (new_mid_end + 3).min(new_lines.len());
+    for idx in new_mid_end..ctx_after_end {
+        out.push(LiveDiffLine::Context(idx + 1, new_lines[idx].to_string()));
+    }
+
+    (added, removed, out)
+}
+
+fn render_live_diff_lines(ui: &mut egui::Ui, lines: &[LiveDiffLine]) {
+    if lines.is_empty() {
+        ui.label(
+            egui::RichText::new(
+                "No live diff yet — waiting for the next save/edit on this file by an agent.",
+            )
+            .monospace()
+            .size(10.5)
+            .color(c32(148, 163, 184, 255)),
+        );
+        return;
+    }
+    ui.spacing_mut().item_spacing.y = 1.5;
+    for line in lines {
+        match line {
+            LiveDiffLine::Added(ln, text) => {
+                egui::Frame::NONE
+                    .fill(c32(16, 72, 52, 165))
+                    .corner_radius(egui::CornerRadius::ZERO)
+                    .inner_margin(egui::Margin::symmetric(4, 1))
+                    .show(ui, |r| {
+                        r.label(
+                            egui::RichText::new(format!("{ln:>4} + {text}"))
+                                .monospace()
+                                .size(11.0)
+                                .color(c32(167, 243, 208, 255)),
+                        );
+                    });
+            }
+            LiveDiffLine::Removed(ln, text) => {
+                egui::Frame::NONE
+                    .fill(c32(95, 22, 32, 165))
+                    .corner_radius(egui::CornerRadius::ZERO)
+                    .inner_margin(egui::Margin::symmetric(4, 1))
+                    .show(ui, |r| {
+                        r.label(
+                            egui::RichText::new(format!("{ln:>4} - {text}"))
+                                .monospace()
+                                .size(11.0)
+                                .color(c32(254, 202, 202, 255)),
+                        );
+                    });
+            }
+            LiveDiffLine::Context(ln, text) => {
+                ui.label(
+                    egui::RichText::new(format!("{ln:>4}   {text}"))
+                        .monospace()
+                        .size(10.8)
+                        .color(c32(148, 163, 184, 215)),
+                );
+            }
+        }
+    }
 }

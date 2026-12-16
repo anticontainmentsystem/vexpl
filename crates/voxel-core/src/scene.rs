@@ -162,6 +162,19 @@ pub struct OutOfRootActivity {
 }
 
 #[derive(Debug, Clone)]
+pub struct AgentFileActivity {
+    pub path: PathBuf,
+    pub file_name: String,
+    pub actor: String,
+    pub callsign: String,
+    pub rgb: [u8; 3],
+    pub action_label: String,
+    pub kind: ActivityKind,
+    pub is_agent: bool,
+    pub time_str: String,
+}
+
+#[derive(Debug, Clone)]
 pub struct ProjectedVoxelCallout {
     pub node_id: NodeId,
     pub node_name: String,
@@ -532,6 +545,8 @@ pub struct VoxelWorldState {
     pub active_callouts: Vec<ActiveVoxelCallout>,
     pub projected_callouts: Vec<ProjectedVoxelCallout>,
     pub out_of_root_events: Vec<OutOfRootActivity>,
+    /// Live file events for the Inline/IDE Live Editor (strictly tracks agent-touched files + live reloads open files)
+    pub recent_agent_file_events: VecDeque<AgentFileActivity>,
     /// Multi-agent active voxel positions for Pan Minimap radar: agent_key -> (node_id, callsign, rgb, remaining_secs)
     pub active_agent_nodes: HashMap<String, (NodeId, String, [u8; 3], f32)>,
     pub follow_ai_camera: bool,
@@ -602,6 +617,7 @@ impl Default for VoxelWorldState {
             active_callouts: Vec::new(),
             projected_callouts: Vec::new(),
             out_of_root_events: Vec::new(),
+            recent_agent_file_events: VecDeque::new(),
             active_agent_nodes: HashMap::new(),
             follow_ai_camera: true,
             auto_turn_face: true,
@@ -976,6 +992,24 @@ impl VoxelWorldState {
                     face: target_face,
                 },
             ));
+
+            // Stream file-level activity to the Live Inline / IDE Editor (strictly files, never directories)
+            if path.is_file() || kind == ActivityKind::Removed {
+                self.recent_agent_file_events.push_back(AgentFileActivity {
+                    path: path.to_path_buf(),
+                    file_name: file_label.clone(),
+                    actor: actor_short.clone(),
+                    callsign: callsign.clone(),
+                    rgb: final_rgb,
+                    action_label: kind.label().to_string(),
+                    kind,
+                    is_agent,
+                    time_str: Local::now().format("%H:%M:%S").to_string(),
+                });
+                while self.recent_agent_file_events.len() > 32 {
+                    self.recent_agent_file_events.pop_front();
+                }
+            }
 
             // Optional Follow-AI / Live-Activity Camera (never hijacks while user is dragging or panning!)
             // Only follow raw OS Disk FS events when `tid` is the EXACT folder containing the touched file
