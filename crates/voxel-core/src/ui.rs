@@ -5776,7 +5776,7 @@ pub fn render_hud_system(
                                                 c32(52, 211, 153, 180),
                                             ));
                                             if h.add(tw_btn)
-                                                .on_hover_text("Keep VEXPL and RustyFiles synchronized in both directions")
+                                                .on_hover_text("Keep VEXPL and RustyFiles synchronized in both directions (note: VEXPL → RustyFiles opens a new tab in RustyFiles until RustyFiles adds same-tab navigation)")
                                                 .clicked()
                                             {
                                                 let next = !two_way_active;
@@ -5829,25 +5829,32 @@ pub fn render_hud_system(
                                         if card
                                             .checkbox(
                                                 &mut ui.sync_vexpl_to_rf,
-                                                "→ Sync VEXPL to RustyFiles (VEXPL → RustyFiles)",
+                                                "→ Sync VEXPL to RustyFiles (opens a new tab)",
                                             )
-                                            .on_hover_text("When you navigate in VEXPL (and RustyFiles is running), updates RustyFiles after a brief settle pause")
+                                            .on_hover_text("Sends focused VEXPL folder to RustyFiles after a brief settle pause. RustyFiles currently opens external folder jumps in a new tab (upstream feature request #2622).")
                                             .changed()
                                         {
                                             ui.last_vexpl_synced_path =
                                                 Some(active_node.full_path.clone());
                                             ui.pending_vexpl_push = None;
                                             let msg = if ui.sync_vexpl_to_rf {
-                                                "⚡ Sync VEXPL → RustyFiles enabled"
+                                                "⚡ Sync VEXPL → RustyFiles enabled (opens new tab per jump)"
                                             } else {
                                                 "Sync VEXPL → RustyFiles paused"
                                             };
                                             state.status_toast =
                                                 Some((msg.to_string(), now, false));
                                         }
+                                        card.label(
+                                            egui::RichText::new(
+                                                "   Note: RustyFiles opens each pushed folder in a new tab (waiting on RustyFiles same-tab API).",
+                                            )
+                                            .size(9.5)
+                                            .color(c32(148, 163, 184, 220)),
+                                        );
                                         card.checkbox(
                                             &mut ui.follow_rf_auto_root,
-                                            "Auto-switch root when RustyFiles leaves workspace (skips drive roots)",
+                                            "Temp-switch view when RustyFiles leaves root (never overwrites saved root)",
                                         );
                                         card.separator();
                                         card.horizontal(|h| {
