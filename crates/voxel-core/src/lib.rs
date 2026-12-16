@@ -101,6 +101,23 @@ fn parse_cli_boot(args: impl IntoIterator<Item = String>) -> CliBootOptions {
 
 pub fn run_app(platform: Arc<dyn PlatformAdapter>) {
     let cfg_dir = platform.config_dir();
+
+    // Install a universal crash logger so any unexpected panic on any user's PC writes `<config_dir>/crash.log`
+    {
+        let crash_dir = cfg_dir.clone();
+        let prev_hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            let _ = std::fs::create_dir_all(&crash_dir);
+            let ts = chrono::Local::now().format("%Y-%m-%d %H:%M:%S");
+            let report = format!(
+                "[{ts}] VEXPL v{} panic: {info}\n",
+                env!("CARGO_PKG_VERSION")
+            );
+            let _ = std::fs::write(crash_dir.join("crash.log"), report);
+            prev_hook(info);
+        }));
+    }
+
     let cli = parse_cli_boot(std::env::args().skip(1));
 
     // Emergency pre-boot CLI recovery flags (run before Bevy/GPU init so even broken config/crashes recover!)
@@ -199,9 +216,10 @@ pub fn run_app(platform: Arc<dyn PlatformAdapter>) {
         ),
     };
 
-    // On Linux/WSLg (typically 1.0x DPI), start at 1596x890 so the physical window matches Windows (1280x720 @ 1.25x)
-    // without triggering an XWayland/Vulkan post-startup swapchain resize!
-    let initial_res: (f32, f32) = if cfg!(target_os = "linux") {
+    // Start cleanly at 1280x720 on all native Windows & Linux desktops (safe even on 1366x768 laptops!).
+    // Under WSLg specifically, start at 1596x890 @ 1.0x so it matches Windows 1280x720 @ 1.25x without swapchain churn.
+    let is_wsl = cfg!(target_os = "linux") && std::env::var_os("WSL_DISTRO_NAME").is_some();
+    let initial_res: (f32, f32) = if is_wsl {
         (1596.0, 890.0)
     } else {
         (1280.0, 720.0)

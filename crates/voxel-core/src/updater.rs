@@ -123,18 +123,67 @@ fn curl_fetch_string(url: &str) -> Result<String, String> {
     {
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
-    let out = cmd
-        .output()
-        .map_err(|e| format!("Could not launch curl to check updates: {e}"))?;
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        return Err(if err.is_empty() {
-            format!("Update check failed (status {})", out.status)
-        } else {
-            format!("Update check failed: {err}")
-        });
+    if let Ok(out) = cmd.output() {
+        if out.status.success() {
+            return String::from_utf8(out.stdout)
+                .map_err(|e| format!("Invalid UTF-8 from GitHub API: {e}"));
+        }
     }
-    String::from_utf8(out.stdout).map_err(|e| format!("Invalid UTF-8 from GitHub API: {e}"))
+
+    // Fallback for machines without `curl` (clean Ubuntu/Zorin/Debian with `wget`/`python3`, or older Windows 10)
+    #[cfg(windows)]
+    {
+        let esc = url.replace('\'', "''");
+        let ps = format!(
+            "[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; \
+             (Invoke-WebRequest -UseBasicParsing -TimeoutSec 12 -Headers @{{'User-Agent'='VEXPL-Updater';'Accept'='application/vnd.github+json'}} -Uri '{esc}').Content"
+        );
+        let out = Command::new("powershell.exe")
+            .args(["-NoProfile", "-Command", &ps])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .map_err(|e| format!("Update check failed (curl & PowerShell unavailable): {e}"))?;
+        if out.status.success() {
+            return String::from_utf8(out.stdout)
+                .map_err(|e| format!("Invalid UTF-8 from GitHub API: {e}"));
+        }
+        Err(format!(
+            "Update check failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ))
+    }
+    #[cfg(not(windows))]
+    {
+        if let Ok(out) = Command::new("wget")
+            .args([
+                "-qO-",
+                "--timeout=12",
+                "--header=User-Agent: VEXPL-Updater",
+                "--header=Accept: application/vnd.github+json",
+                url,
+            ])
+            .output()
+        {
+            if out.status.success() {
+                return String::from_utf8(out.stdout)
+                    .map_err(|e| format!("Invalid UTF-8 from GitHub API: {e}"));
+            }
+        }
+        if let Ok(out) = Command::new("python3")
+            .args([
+                "-c",
+                "import sys, urllib.request; req = urllib.request.Request(sys.argv[1], headers={'User-Agent':'VEXPL-Updater','Accept':'application/vnd.github+json'}); print(urllib.request.urlopen(req, timeout=12).read().decode('utf-8'))",
+                url,
+            ])
+            .output()
+        {
+            if out.status.success() {
+                return String::from_utf8(out.stdout)
+                    .map_err(|e| format!("Invalid UTF-8 from GitHub API: {e}"));
+            }
+        }
+        Err("Update check failed (could not reach GitHub via curl, wget, or python3).".to_string())
+    }
 }
 
 fn curl_download_file(url: &str, dest: &Path) -> Result<(), String> {
@@ -157,18 +206,65 @@ fn curl_download_file(url: &str, dest: &Path) -> Result<(), String> {
     {
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
-    let out = cmd
-        .output()
-        .map_err(|e| format!("Could not launch curl downloader: {e}"))?;
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        return Err(if err.is_empty() {
-            format!("Download failed (status {})", out.status)
-        } else {
-            format!("Download failed: {err}")
-        });
+    if let Ok(out) = cmd.output() {
+        if out.status.success() {
+            return Ok(());
+        }
     }
-    Ok(())
+
+    #[cfg(windows)]
+    {
+        let u_esc = url.replace('\'', "''");
+        let d_esc = dest.to_string_lossy().replace('\'', "''");
+        let ps = format!(
+            "[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; \
+             Invoke-WebRequest -UseBasicParsing -TimeoutSec 180 -Headers @{{'User-Agent'='VEXPL-Updater'}} -Uri '{u_esc}' -OutFile '{d_esc}'"
+        );
+        let out = Command::new("powershell.exe")
+            .args(["-NoProfile", "-Command", &ps])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .map_err(|e| format!("Download failed (curl & PowerShell unavailable): {e}"))?;
+        if out.status.success() {
+            return Ok(());
+        }
+        Err(format!(
+            "Download failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ))
+    }
+    #[cfg(not(windows))]
+    {
+        if let Ok(out) = Command::new("wget")
+            .args([
+                "-q",
+                "--timeout=180",
+                "--header=User-Agent: VEXPL-Updater",
+                "-O",
+                &dest.to_string_lossy(),
+                url,
+            ])
+            .output()
+        {
+            if out.status.success() {
+                return Ok(());
+            }
+        }
+        if let Ok(out) = Command::new("python3")
+            .args([
+                "-c",
+                "import sys, urllib.request; req = urllib.request.Request(sys.argv[1], headers={'User-Agent':'VEXPL-Updater'}); open(sys.argv[2], 'wb').write(urllib.request.urlopen(req, timeout=180).read())",
+                url,
+                &dest.to_string_lossy(),
+            ])
+            .output()
+        {
+            if out.status.success() {
+                return Ok(());
+            }
+        }
+        Err("Download failed (could not download via curl, wget, or python3).".to_string())
+    }
 }
 
 /// Computes lowercase SHA-256 hex of a local file using native OS tools (PowerShell on Windows / sha256sum on Linux).

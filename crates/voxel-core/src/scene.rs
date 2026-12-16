@@ -1339,8 +1339,8 @@ pub fn rebuild_voxel_scene_system(
         }
     }
     // Order outward from active voxel
-    left_chain.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap()); // -3.55, -6.60, ...
-    right_chain.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap()); // +3.55, +6.60, ...
+    left_chain.sort_by(|a, b| b.1.total_cmp(&a.1)); // -3.55, -6.60, ...
+    right_chain.sort_by(|a, b| a.1.total_cmp(&b.1)); // +3.55, +6.60, ...
 
     let pipe_cyan = Color::srgb(0.22, 0.74, 0.97);
     let pipe_indigo = Color::srgb(0.51, 0.55, 0.97);
@@ -1603,14 +1603,14 @@ pub fn rebuild_voxel_scene_system(
             .copied()
             .filter(|&(_, x)| x < -0.01)
             .collect();
-        left_kids.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap()); // closest to 0 first
+        left_kids.sort_by(|a, b| b.1.total_cmp(&a.1)); // closest to 0 first
 
         let mut right_kids: Vec<(NodeId, f32)> = child_xs
             .iter()
             .copied()
             .filter(|&(_, x)| x > 0.01)
             .collect();
-        right_kids.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap()); // closest to 0 first
+        right_kids.sort_by(|a, b| a.1.total_cmp(&b.1)); // closest to 0 first
 
         // Horizontal bus left side
         let mut prev_x = 0.0f32;

@@ -50,7 +50,17 @@ impl FontPack {
     ) -> Self {
         let load = |candidates: &[&str]| -> Option<Font> {
             for p in candidates {
-                if let Ok(bytes) = fs::read(p) {
+                // Support %WINDIR% expansion for Windows installs not on C:\Windows
+                let resolved = if let Some(rest) = p.strip_prefix(r"C:\Windows\") {
+                    if let Ok(windir) = std::env::var("WINDIR") {
+                        format!("{windir}\\{rest}")
+                    } else {
+                        (*p).to_string()
+                    }
+                } else {
+                    (*p).to_string()
+                };
+                if let Ok(bytes) = fs::read(&resolved) {
                     if let Ok(font) = Font::from_bytes(bytes, FontSettings::default()) {
                         return Some(font);
                     }
@@ -59,13 +69,58 @@ impl FontPack {
             None
         };
 
-        let sans = load(sans_cands)
-            .or_else(|| load(mono_cands))
-            .expect("Could not load a system sans-serif font; install standard DejaVu/Liberation/Segoe fonts");
+        // On Linux (Fedora/Arch/NixOS/Alpine/Zorin/etc.), ask fontconfig if hardcoded paths missed
+        #[cfg(not(windows))]
+        let fc_load = |pattern: &str| -> Option<Font> {
+            let out = std::process::Command::new("fc-match")
+                .args(["-f", "%{file}", pattern])
+                .output()
+                .ok()?;
+            if !out.status.success() {
+                return None;
+            }
+            let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if path.is_empty() {
+                return None;
+            }
+            let bytes = fs::read(&path).ok()?;
+            Font::from_bytes(bytes, FontSettings::default()).ok()
+        };
+        #[cfg(windows)]
+        let fc_load = |_pattern: &str| -> Option<Font> { None };
 
-        let sans_bold = load(sans_bold_cands).unwrap_or_else(|| sans.clone());
-        let mono = load(mono_cands).unwrap_or_else(|| sans.clone());
-        let mono_bold = load(mono_bold_cands).unwrap_or_else(|| mono.clone());
+        // Guaranteed zero-panic last-resort fallback using egui's already-embedded open-source fonts!
+        let embedded_fallback = |want_mono: bool| -> Font {
+            let defs = bevy_egui::egui::FontDefinitions::default();
+            let preferred = if want_mono {
+                "Hack"
+            } else {
+                "Ubuntu-Light"
+            };
+            let bytes = defs
+                .font_data
+                .get(preferred)
+                .or_else(|| defs.font_data.values().next())
+                .map(|d| d.font.as_ref())
+                .expect("egui default embedded fonts unavailable");
+            Font::from_bytes(bytes, FontSettings::default())
+                .expect("embedded fallback font failed to parse")
+        };
+
+        let sans = load(sans_cands)
+            .or_else(|| fc_load("sans-serif"))
+            .or_else(|| load(mono_cands))
+            .unwrap_or_else(|| embedded_fallback(false));
+
+        let sans_bold = load(sans_bold_cands)
+            .or_else(|| fc_load("sans-serif:bold"))
+            .unwrap_or_else(|| sans.clone());
+        let mono = load(mono_cands)
+            .or_else(|| fc_load("monospace"))
+            .unwrap_or_else(|| embedded_fallback(true));
+        let mono_bold = load(mono_bold_cands)
+            .or_else(|| fc_load("monospace:bold"))
+            .unwrap_or_else(|| mono.clone());
 
         Self {
             sans,

@@ -41,8 +41,8 @@ Section: utils
 Priority: optional
 Architecture: amd64
 Installed-Size: ${INSTALLED_KB}
-Depends: libc6, libgcc-s1, libx11-6, libasound2 | libasound2t64, libudev1, openssl
-Recommends: fuse3, fonts-dejavu-core
+Depends: libc6, libgcc-s1 | libgcc1, openssl
+Recommends: fuse3, fonts-dejavu-core, curl
 Maintainer: VEXPL Contributors <https://github.com/anticontainmentsystem/vexpl>
 Homepage: https://github.com/anticontainmentsystem/vexpl
 Description: 3D Voxel File Explorer & Live AI/Agent Visual Cockpit
@@ -52,5 +52,5 @@ Description: 3D Voxel File Explorer & Live AI/Agent Visual Cockpit
 EOF
 
 OUT_DEB="$OUT_DIR/vexpl_${VERSION}_amd64.deb"
-dpkg-deb --build --root-owner-group "$STAGE" "$OUT_DEB"
+dpkg-deb -Zxz --build --root-owner-group "$STAGE" "$OUT_DEB"
 echo "Built Debian package: $OUT_DEB"
