@@ -502,7 +502,7 @@ impl UiState {
             rustyfiles_addon_installed: platform.is_installed_as_rustyfiles_addon(),
             follow_rustyfiles: false,
             sync_vexpl_to_rf: false,
-            follow_rf_auto_root: true,
+            follow_rf_auto_root: false,
             last_rf_poll_time: -10.0,
             last_rf_seen_path: None,
             last_vexpl_synced_path: None,
@@ -962,6 +962,7 @@ pub fn render_hud_system(
     // Live "Follow RustyFiles" camera sync (RustyFiles -> VEXPL, polls every 0.25s with anti-loop suppression)
     if ui.follow_rustyfiles
         && ui.rustyfiles_exe.is_some()
+        && state.tree.is_some()
         && now >= ui.suppress_rf_pull_until
         && (now - ui.last_rf_poll_time) > 0.25
     {
@@ -1013,6 +1014,7 @@ pub fn render_hud_system(
                             &mut state,
                             &fs_cmd,
                             now,
+                            false,
                         );
                         ui.push_notification(
                             format!(
@@ -2311,7 +2313,7 @@ pub fn render_hud_system(
             now,
         ) {
             if confirmed {
-                apply_new_root(new_root, &platform, &mut ui, &mut state, &fs_cmd, now);
+                apply_new_root(new_root, &platform, &mut ui, &mut state, &fs_cmd, now, true);
             } else {
                 request_set_root(new_root, &platform, &mut ui, &mut state, &fs_cmd, now);
             }
@@ -8375,7 +8377,7 @@ pub fn render_hud_system(
         now,
     ) {
         if confirmed {
-            apply_new_root(new_root, &platform, &mut ui, &mut state, &fs_cmd, now);
+            apply_new_root(new_root, &platform, &mut ui, &mut state, &fs_cmd, now, true);
         } else {
             pending_set_root = Some(new_root);
         }
@@ -8930,7 +8932,7 @@ fn request_set_root(
         ui.pending_warn_root = Some(new_root);
         return;
     }
-    apply_new_root(new_root, platform, ui, state, fs_cmd, now);
+    apply_new_root(new_root, platform, ui, state, fs_cmd, now, true);
 }
 
 fn apply_new_root(
@@ -8940,11 +8942,12 @@ fn apply_new_root(
     state: &mut VoxelWorldState,
     fs_cmd: &FsCommandSender,
     now: f64,
+    persist_as_default: bool,
 ) {
     ui.record_recent_root(&new_root);
     ui.show_onboarding = false;
     let cfg_dir = platform.0.config_dir();
-    if ui.onboarding_remember_root {
+    if persist_as_default && ui.onboarding_remember_root {
         let cfg = AppSettings {
             saved_root: Some(new_root.clone()),
             recent_roots: ui.recent_roots.clone(),
