@@ -3939,10 +3939,16 @@ pub(super) fn render_modals(
                 }
 
                 // Top status headline inside hero
+                let is_ahead = ui.update_info.as_ref().is_some_and(|i| {
+                    crate::updater::parse_semver(crate::updater::CURRENT_VERSION)
+                        > crate::updater::parse_semver(&i.version)
+                });
                 let headline = if ui.update_checking {
                     "SCANNING GITHUB RELEASES…"
                 } else if is_newer {
                     "✦ NEW VEXPL RELEASE UNLOCKED ✦"
+                } else if is_ahead {
+                    "■ RUNNING NEWER BUILD THAN PUBLIC RELEASE"
                 } else if ui.update_info.is_some() {
                     "■ UP TO DATE · RUNNING LATEST BUILD"
                 } else {
@@ -4087,10 +4093,11 @@ pub(super) fn render_modals(
                     w.add_space(5.0);
                 }
 
-                // 2. Prominent Centered Primary Action CTA (right below Hero Banner — NEVER hidden or clipped!)
+                // 2. Prominent Centered Primary Action CTA (right below Hero Banner — NEVER hidden or clipped, never downgrades!)
                 if !ui.update_checking && !ui.update_downloading && ui.update_downloaded.is_none() {
                     if let Some(ref info) = ui.update_info.clone() {
                         if let Some(ref asset) = info.recommended_asset {
+                            if !is_ahead {
                             let mb = (asset.size as f64) / (1024.0 * 1024.0);
                             let cta_lbl = if info.is_newer {
                                 format!(
@@ -4129,6 +4136,7 @@ pub(super) fn render_modals(
                                 trigger_download = true;
                             }
                             w.add_space(6.0);
+                            }
                         } else if info.is_newer {
                             egui::Frame::NONE
                                 .fill(c32(55, 36, 12, 220))
