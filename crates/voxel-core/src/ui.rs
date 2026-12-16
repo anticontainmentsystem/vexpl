@@ -1,6 +1,9 @@
 use crate::agent_bridge::{
-    load_registered_agents, onboarding_prompt_text, save_registered_agents,
-    write_vexpl_connect_doc, AgentBridgeEvent, RegisteredAgent,
+    has_vexpl_agents_md_block, install_harness_hook, install_universal_hook_script,
+    install_vexpl_agents_md_block, is_harness_hook_installed, load_registered_agents,
+    onboarding_prompt_text, remove_harness_hook, remove_vexpl_agents_md_block,
+    save_registered_agents, universal_hook_one_liner, universal_hook_script_path,
+    write_vexpl_connect_doc, AgentBridgeEvent, HarnessTarget, HookOptions, RegisteredAgent,
 };
 use crate::archives::copy_dir_recursive;
 use crate::cache::{
@@ -213,6 +216,9 @@ pub struct UiState {
     pub manual_agent_kind: String,
     pub manual_agent_cmd: String,
     pub manual_agent_desc: String,
+    /// Side 1 / Side 2 onboarding scope & hook options
+    pub hook_scope_root: bool,
+    pub hook_opts: HookOptions,
     pub git_cache_folder: PathBuf,
     pub git_info: Option<GitRepoInfo>,
     pub git_scan_tx: Sender<(PathBuf, Option<GitRepoInfo>)>,
@@ -463,6 +469,8 @@ impl UiState {
             manual_agent_kind: "coding-agent".to_string(),
             manual_agent_cmd: String::new(),
             manual_agent_desc: String::new(),
+            hook_scope_root: true,
+            hook_opts: HookOptions::default(),
             git_cache_folder: PathBuf::new(),
             git_info: None,
             git_scan_tx,
@@ -6649,19 +6657,57 @@ pub fn render_hud_system(
                                                 },
                                             );
                                         });
+                                        card.add_space(3.0);
+                                        let target_scope_dir = if ui.hook_scope_root {
+                                            tree.root_path.clone()
+                                        } else {
+                                            active_node.full_path.clone()
+                                        };
+                                        card.horizontal_wrapped(|h| {
+                                            h.label(
+                                                egui::RichText::new("Scope:")
+                                                    .monospace()
+                                                    .size(9.5)
+                                                    .color(c32(148, 163, 184, 255)),
+                                            );
+                                            if h.selectable_label(ui.hook_scope_root, "Workspace Root")
+                                                .clicked()
+                                            {
+                                                ui.hook_scope_root = true;
+                                            }
+                                            if h.selectable_label(!ui.hook_scope_root, "Focused Voxel")
+                                                .clicked()
+                                            {
+                                                ui.hook_scope_root = false;
+                                            }
+                                        });
+                                        card.separator();
+
+                                        // ---- SIDE 1: AGENT SELF-ONBOARDING (ANY HARNESS) ----
                                         card.label(
                                             egui::RichText::new(
-                                                "Let AI agents onboard & register themselves with VEXPL via localhost HTTP (POST /register, /event, /focus, GET /status) — no passive guessing.",
+                                                "SIDE 1 · AGENT SELF-ONBOARDING (ANY HARNESS)",
                                             )
-                                            .size(10.0)
+                                            .monospace()
+                                            .strong()
+                                            .size(9.6)
+                                            .color(c32(192, 132, 252, 255)),
+                                        );
+                                        card.label(
+                                            egui::RichText::new(
+                                                "Works with OpenCode, Goose, OpenClaw, Codex, Claude Code, Antigravity & any future AI — agents read AGENTS.md or your pasted prompt and register via localhost HTTP.",
+                                            )
+                                            .size(9.6)
                                             .color(c32(148, 163, 184, 255)),
                                         );
-                                        card.add_space(5.0);
+                                        card.add_space(4.0);
+                                        let agents_md_installed =
+                                            has_vexpl_agents_md_block(&target_scope_dir);
                                         card.horizontal_wrapped(|h| {
                                             let copy_btn = egui::Button::new(
                                                 egui::RichText::new("▸ Copy Onboarding Prompt")
                                                     .strong()
-                                                    .size(10.2)
+                                                    .size(10.0)
                                                     .color(c32(248, 250, 252, 255)),
                                             )
                                             .fill(c32(192, 132, 252, 62))
@@ -6671,7 +6717,7 @@ pub fn render_hud_system(
                                             ));
                                             if h.add(copy_btn)
                                                 .on_hover_text(
-                                                    "Paste into any AI (Claude Code, Codex, Antigravity, Cursor, Gemini, etc.) so it registers itself & streams live 3D activity into VEXPL",
+                                                    "Paste into any AI chat so it immediately registers with VEXPL and streams live 3D activity",
                                                 )
                                                 .clicked()
                                             {
@@ -6681,26 +6727,97 @@ pub fn render_hud_system(
                                                 ));
                                                 state.status_toast = Some((
                                                     format!(
-                                                        "Copied AI onboarding prompt (bridge http://127.0.0.1:{bridge_port})"
+                                                        "Copied AI onboarding prompt (http://127.0.0.1:{bridge_port})"
                                                     ),
                                                     now,
                                                     false,
                                                 ));
                                             }
-                                            if h.small_button("+ VEXPL_CONNECT.md")
+                                            if agents_md_installed {
+                                                if h.small_button("↻ Update AGENTS.md")
+                                                    .on_hover_text("Refresh VEXPL section inside AGENTS.md")
+                                                    .clicked()
+                                                {
+                                                    match install_vexpl_agents_md_block(
+                                                        &target_scope_dir,
+                                                        bridge_port,
+                                                        &cfg_dir,
+                                                    ) {
+                                                        Ok(p) => {
+                                                            state.status_toast = Some((
+                                                                format!("Updated {}", p.display()),
+                                                                now,
+                                                                false,
+                                                            ));
+                                                            trigger_rescan = true;
+                                                        }
+                                                        Err(e) => {
+                                                            state.status_toast = Some((e, now, true))
+                                                        }
+                                                    }
+                                                }
+                                                if h.small_button("Remove AGENTS.md Block")
+                                                    .on_hover_text("Removes only VEXPL's marked block; preserves your other AGENTS.md content")
+                                                    .clicked()
+                                                {
+                                                    match remove_vexpl_agents_md_block(
+                                                        &target_scope_dir,
+                                                    ) {
+                                                        Ok(msg) => {
+                                                            state.status_toast =
+                                                                Some((msg, now, false));
+                                                            trigger_rescan = true;
+                                                        }
+                                                        Err(e) => {
+                                                            state.status_toast = Some((e, now, true))
+                                                        }
+                                                    }
+                                                }
+                                            } else if h
+                                                .small_button("+ Add to AGENTS.md")
                                                 .on_hover_text(
-                                                    "Drop VEXPL_CONNECT.md into this voxel so any AI opened here knows how to register with VEXPL",
+                                                    "Adds a cleanly marked VEXPL onboarding block to AGENTS.md (OpenCode, Goose, OpenClaw, Codex, Cline, etc.)",
                                                 )
                                                 .clicked()
                                             {
-                                                match write_vexpl_connect_doc(
-                                                    &active_node.full_path,
+                                                match install_vexpl_agents_md_block(
+                                                    &target_scope_dir,
                                                     bridge_port,
                                                     &cfg_dir,
                                                 ) {
                                                     Ok(p) => {
                                                         state.record_activity(
-                                                            &active_node.full_path,
+                                                            &p,
+                                                            ActivityKind::Modified,
+                                                            "Added VEXPL block to AGENTS.md"
+                                                                .to_string(),
+                                                        );
+                                                        state.status_toast = Some((
+                                                            format!("Added VEXPL block to {}", p.display()),
+                                                            now,
+                                                            false,
+                                                        ));
+                                                        trigger_rescan = true;
+                                                    }
+                                                    Err(e) => {
+                                                        state.status_toast = Some((e, now, true))
+                                                    }
+                                                }
+                                            }
+                                            if h.small_button("+ VEXPL_CONNECT.md")
+                                                .on_hover_text(
+                                                    "Drop VEXPL_CONNECT.md into selected scope so any AI opened there knows how to connect",
+                                                )
+                                                .clicked()
+                                            {
+                                                match write_vexpl_connect_doc(
+                                                    &target_scope_dir,
+                                                    bridge_port,
+                                                    &cfg_dir,
+                                                ) {
+                                                    Ok(p) => {
+                                                        state.record_activity(
+                                                            &p,
                                                             ActivityKind::Created,
                                                             "Created VEXPL_CONNECT.md".to_string(),
                                                         );
@@ -6725,6 +6842,221 @@ pub fn render_hud_system(
                                                     !ui.show_manual_agent_form;
                                             }
                                         });
+
+                                        card.add_space(6.0);
+                                        card.separator();
+
+                                        // ---- SIDE 2: AUTOMATIC HARNESS HOOKS (DETERMINISTIC) ----
+                                        card.label(
+                                            egui::RichText::new(
+                                                "SIDE 2 · AUTOMATIC HARNESS HOOKS (DETERMINISTIC)",
+                                            )
+                                            .monospace()
+                                            .strong()
+                                            .size(9.6)
+                                            .color(c32(127, 227, 181, 255)),
+                                        );
+                                        card.label(
+                                            egui::RichText::new(
+                                                "The harness itself auto-registers & streams reads/writes — zero LLM memory needed. (OS Watcher always catches disk edits even with zero hooks.)",
+                                            )
+                                            .size(9.5)
+                                            .color(c32(148, 163, 184, 255)),
+                                        );
+                                        card.add_space(3.0);
+                                        card.horizontal_wrapped(|h| {
+                                            h.checkbox(&mut ui.hook_opts.stream_reads, "Reads");
+                                            h.checkbox(
+                                                &mut ui.hook_opts.stream_writes,
+                                                "Writes/Creates/Deletes",
+                                            );
+                                            h.checkbox(
+                                                &mut ui.hook_opts.extract_shell_paths,
+                                                "Shell Paths",
+                                            );
+                                        });
+                                        card.add_space(3.0);
+                                        let script_exists =
+                                            universal_hook_script_path(&cfg_dir).is_file();
+                                        card.horizontal_wrapped(|h| {
+                                            let scr_lbl = if script_exists {
+                                                "↻ Update Universal Script"
+                                            } else {
+                                                "+ Install Universal Script"
+                                            };
+                                            if h.small_button(scr_lbl)
+                                                .on_hover_text(
+                                                    "Writes vexpl-notify script (supports both 1-line CLI args and JSON hook stdin)",
+                                                )
+                                                .clicked()
+                                            {
+                                                match install_universal_hook_script(
+                                                    &cfg_dir,
+                                                    bridge_port,
+                                                    ui.hook_opts,
+                                                ) {
+                                                    Ok(p) => {
+                                                        state.status_toast = Some((
+                                                            format!("Installed {}", p.display()),
+                                                            now,
+                                                            false,
+                                                        ));
+                                                    }
+                                                    Err(e) => {
+                                                        state.status_toast = Some((e, now, true))
+                                                    }
+                                                }
+                                            }
+                                            if h.small_button("Copy 1-Line Command")
+                                                .on_hover_text(
+                                                    "Drop into ANY custom/future harness hook: vexpl-notify <agent> <action> <path>",
+                                                )
+                                                .clicked()
+                                            {
+                                                let _ = install_universal_hook_script(
+                                                    &cfg_dir,
+                                                    bridge_port,
+                                                    ui.hook_opts,
+                                                );
+                                                ctx.copy_text(universal_hook_one_liner(&cfg_dir));
+                                                state.status_toast = Some((
+                                                    "Copied universal 1-line hook command".into(),
+                                                    now,
+                                                    false,
+                                                ));
+                                            }
+                                        });
+                                        card.add_space(3.0);
+                                        for harness in [
+                                            HarnessTarget::Antigravity,
+                                            HarnessTarget::ClaudeCode,
+                                            HarnessTarget::Cursor,
+                                        ] {
+                                            let installed = is_harness_hook_installed(
+                                                &target_scope_dir,
+                                                harness,
+                                            );
+                                            card.horizontal(|h| {
+                                                h.label(
+                                                    egui::RichText::new(if installed {
+                                                        "●"
+                                                    } else {
+                                                        "○"
+                                                    })
+                                                    .size(9.5)
+                                                    .color(if installed {
+                                                        c32(52, 211, 153, 255)
+                                                    } else {
+                                                        c32(100, 116, 139, 255)
+                                                    }),
+                                                );
+                                                h.label(
+                                                    egui::RichText::new(harness.label())
+                                                        .strong()
+                                                        .size(10.2)
+                                                        .color(c32(226, 232, 240, 255)),
+                                                );
+                                                h.label(
+                                                    egui::RichText::new(harness.rel_config_path())
+                                                        .monospace()
+                                                        .size(9.2)
+                                                        .color(c32(148, 163, 184, 255)),
+                                                );
+                                                h.with_layout(
+                                                    egui::Layout::right_to_left(
+                                                        egui::Align::Center,
+                                                    ),
+                                                    |r| {
+                                                        if installed {
+                                                            if r.small_button("Remove")
+                                                                .on_hover_text(
+                                                                    "Cleanly remove VEXPL hook (restores backup if original settings existed)",
+                                                                )
+                                                                .clicked()
+                                                            {
+                                                                match remove_harness_hook(
+                                                                    &target_scope_dir,
+                                                                    harness,
+                                                                ) {
+                                                                    Ok(msg) => {
+                                                                        state.status_toast = Some((
+                                                                            msg, now, false,
+                                                                        ));
+                                                                        trigger_rescan = true;
+                                                                    }
+                                                                    Err(e) => {
+                                                                        state.status_toast = Some((
+                                                                            e, now, true,
+                                                                        ));
+                                                                    }
+                                                                }
+                                                            }
+                                                            if r.small_button("↻")
+                                                                .on_hover_text(
+                                                                    "Update hook with current options",
+                                                                )
+                                                                .clicked()
+                                                            {
+                                                                match install_harness_hook(
+                                                                    &target_scope_dir,
+                                                                    &cfg_dir,
+                                                                    bridge_port,
+                                                                    ui.hook_opts,
+                                                                    harness,
+                                                                ) {
+                                                                    Ok(p) => {
+                                                                        state.status_toast = Some((
+                                                                            format!(
+                                                                                "Updated {}",
+                                                                                p.display()
+                                                                            ),
+                                                                            now,
+                                                                            false,
+                                                                        ));
+                                                                    }
+                                                                    Err(e) => {
+                                                                        state.status_toast = Some((
+                                                                            e, now, true,
+                                                                        ));
+                                                                    }
+                                                                }
+                                                            }
+                                                        } else if r
+                                                            .small_button("+ Install")
+                                                            .on_hover_text(format!(
+                                                                "Install VEXPL hook into {}",
+                                                                harness.rel_config_path()
+                                                            ))
+                                                            .clicked()
+                                                        {
+                                                            match install_harness_hook(
+                                                                &target_scope_dir,
+                                                                &cfg_dir,
+                                                                bridge_port,
+                                                                ui.hook_opts,
+                                                                harness,
+                                                            ) {
+                                                                Ok(p) => {
+                                                                    state.status_toast = Some((
+                                                                        format!(
+                                                                            "Installed {}",
+                                                                            p.display()
+                                                                        ),
+                                                                        now,
+                                                                        false,
+                                                                    ));
+                                                                    trigger_rescan = true;
+                                                                }
+                                                                Err(e) => {
+                                                                    state.status_toast =
+                                                                        Some((e, now, true));
+                                                                }
+                                                            }
+                                                        }
+                                                    },
+                                                );
+                                            });
+                                        }
 
                                         if ui.show_manual_agent_form {
                                             card.add_space(6.0);
@@ -8488,15 +8820,6 @@ pub fn render_hud_system(
                                 }
                                 if r.small_button("Clear").clicked() {
                                     state.telemetry_lines.clear();
-                                    state.telemetry_counters = Default::default();
-                                }
-                                if r.small_button(if state.telemetry_paused {
-                                    "▶ Resume"
-                                } else {
-                                    "⏸ Pause"
-                                })
-                                .clicked()
-                                {
                                     state.telemetry_paused = !state.telemetry_paused;
                                 }
                             });

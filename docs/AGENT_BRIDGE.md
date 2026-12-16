@@ -5,8 +5,20 @@ Rather than passively guessing AI tools from `PATH`, VEXPL exposes a zero-depend
 ## Address & Discovery
 
 - Default bind address: `http://127.0.0.1:47821` (loopback only — never exposed to the LAN).
-- If multiple VEXPL instances run side-by-side (e.g., Windows + Linux WSLg), additional instances automatically bind to the next available port in `47822..47831`. The active port is always displayed in the **`⚡ AI & MCP`** tab.
-- Click **`▸ Copy Onboarding Prompt`** in VEXPL to copy a self-contained instruction block you can paste into any AI, or click **`+ VEXPL_CONNECT.md`** to drop an onboarding guide directly into the focused folder.
+- If multiple VEXPL instances run side-by-side (e.g., Windows + Linux WSLg), additional instances automatically bind to the next available port in `47822..47831`. The active port is always displayed in the **`⚡ AI & MCP`** tab (`Ctrl+Shift+A`).
+
+## 2-Side Universal Onboarding (Inside `⚡ AI & MCP`)
+
+VEXPL organizes onboarding into **two clear sides** (scoped to either your **Workspace Root** or **Focused Voxel**):
+
+- **Side 1 · Agent Self-Onboarding (Any Harness):** Works with OpenCode, Goose, OpenClaw, Codex, Claude Code, Antigravity, Cursor, and any future harness.
+  - **`▸ Copy Onboarding Prompt`** — paste directly into any AI chat.
+  - **`+ Add to AGENTS.md` / `Remove AGENTS.md Block`** — inserts a cleanly marked `<!-- VEXPL-ONBOARDING-START -->` block (removing strips only VEXPL's section).
+  - **`+ VEXPL_CONNECT.md`** — drops a standalone onboarding guide into the selected folder.
+- **Side 2 · Automatic Harness Hooks (Deterministic — Zero LLM Memory Needed):**
+  - Filter checkboxes for `Reads`, `Writes/Creates/Deletes`, and `Shell Paths`.
+  - **Universal Notifier Script** (`<config_dir>/hooks/vexpl-notify.ps1` on Windows / `vexpl-notify.sh` on Linux) — works both as a 1-line CLI command (`vexpl-notify <agent> <action> <path>`) for any custom harness and as a JSON stdin hook.
+  - **1-Click Native Install / Remove** for **Antigravity** (`.agents/hooks.json`), **Claude Code** (`.claude/settings.json`), and **Cursor** (`.cursor/hooks.json`) — safely backing up and preserving existing user settings.
 
 ---
 
