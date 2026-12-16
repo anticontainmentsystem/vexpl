@@ -3844,9 +3844,13 @@ pub(super) fn render_modals(
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .fixed_size([560.0, 440.0])
+            .fixed_size([580.0, 446.0])
             .show(ctx, |w| {
-                // 1. Animated Holographic Celebration / Status Hero Banner
+                let inner_w = w.available_width().max(480.0).floor();
+                w.set_width(inner_w);
+                w.set_max_width(inner_w);
+
+                // 1. Animated Holographic Celebration / Status Hero Banner (100% centered & clipped!)
                 let is_newer = ui.update_info.as_ref().is_some_and(|i| i.is_newer);
                 let latest_ver = ui
                     .update_info
@@ -3854,8 +3858,8 @@ pub(super) fn render_modals(
                     .map(|i| i.version.clone())
                     .unwrap_or_else(|| crate::updater::CURRENT_VERSION.to_string());
                 let (hero_rect, _) =
-                    w.allocate_exact_size(egui::vec2(536.0, 96.0), egui::Sense::hover());
-                let p = w.painter();
+                    w.allocate_exact_size(egui::vec2(inner_w, 98.0), egui::Sense::hover());
+                let p = w.painter_at(hero_rect);
 
                 // Dark holographic glass plate
                 let hero_bg = if is_newer {
@@ -3951,14 +3955,18 @@ pub(super) fn render_modals(
                     if is_newer { gold } else { mint },
                 );
 
-                // Optical pipe connecting CURRENT version -> LATEST version with animated glowing orb!
+                // Optical pipe connecting CURRENT version -> LATEST version (100% symmetric around center!)
+                let hero_cx = hero_rect.center().x;
+                let box_w = ((inner_w - 110.0) * 0.5).clamp(165.0, 204.0).floor();
+                let pipe_gap = 64.0_f32;
+                let box_offset = (pipe_gap * 0.5) + (box_w * 0.5);
                 let cur_box = egui::Rect::from_center_size(
-                    egui::pos2(hero_rect.left() + 128.0, hero_rect.top() + 60.0),
-                    egui::vec2(170.0, 34.0),
+                    egui::pos2(hero_cx - box_offset, hero_rect.top() + 62.0),
+                    egui::vec2(box_w, 34.0),
                 );
                 let new_box = egui::Rect::from_center_size(
-                    egui::pos2(hero_rect.right() - 128.0, hero_rect.top() + 60.0),
-                    egui::vec2(170.0, 34.0),
+                    egui::pos2(hero_cx + box_offset, hero_rect.top() + 62.0),
+                    egui::vec2(box_w, 34.0),
                 );
                 p.rect_filled(cur_box, egui::CornerRadius::ZERO, c32(15, 23, 42, 235));
                 p.rect_stroke(
@@ -4032,8 +4040,8 @@ pub(super) fn render_modals(
                 // Animated holographic scan/download beam when active
                 if ui.update_checking || ui.update_downloading {
                     let (bar_r, _) =
-                        w.allocate_exact_size(egui::vec2(536.0, 10.0), egui::Sense::hover());
-                    let bp = w.painter();
+                        w.allocate_exact_size(egui::vec2(inner_w, 10.0), egui::Sense::hover());
+                    let bp = w.painter_at(bar_r);
                     bp.rect_filled(bar_r, egui::CornerRadius::ZERO, c32(14, 26, 40, 235));
                     let beam_w = 130.0_f32;
                     let u = (t * 0.95) % 1.0;
@@ -4190,11 +4198,14 @@ pub(super) fn render_modals(
                         .corner_radius(egui::CornerRadius::ZERO)
                         .inner_margin(egui::Margin::same(8))
                         .show(w, |box_ui| {
+                            box_ui.set_width((inner_w - 18.0).max(240.0));
                             egui::ScrollArea::vertical()
                                 .id_salt("update_notes_scroll")
+                                .max_width((inner_w - 22.0).max(240.0))
                                 .max_height(155.0)
                                 .auto_shrink([false, false])
                                 .show(box_ui, |sc| {
+                                    sc.set_width((inner_w - 34.0).max(220.0));
                                     let notes = if info.notes.trim().is_empty() {
                                         "No release notes attached."
                                     } else {
@@ -4206,26 +4217,35 @@ pub(super) fn render_modals(
                                             sc.add_space(3.0);
                                         } else if tr.starts_with("## ") || tr.starts_with("### ") {
                                             let clean = tr.trim_start_matches('#').trim();
-                                            sc.label(
-                                                egui::RichText::new(clean)
-                                                    .monospace()
-                                                    .strong()
-                                                    .size(10.5)
-                                                    .color(cyan),
+                                            sc.add(
+                                                egui::Label::new(
+                                                    egui::RichText::new(clean)
+                                                        .monospace()
+                                                        .strong()
+                                                        .size(10.5)
+                                                        .color(cyan),
+                                                )
+                                                .wrap(),
                                             );
                                         } else if let Some(b) =
                                             tr.strip_prefix("- ").or_else(|| tr.strip_prefix("* "))
                                         {
-                                            sc.label(
-                                                egui::RichText::new(format!("▪ {b}"))
-                                                    .size(10.3)
-                                                    .color(c32(226, 232, 240, 255)),
+                                            sc.add(
+                                                egui::Label::new(
+                                                    egui::RichText::new(format!("▪ {b}"))
+                                                        .size(10.3)
+                                                        .color(c32(226, 232, 240, 255)),
+                                                )
+                                                .wrap(),
                                             );
                                         } else {
-                                            sc.label(
-                                                egui::RichText::new(tr)
-                                                    .size(10.2)
-                                                    .color(c32(148, 163, 184, 245)),
+                                            sc.add(
+                                                egui::Label::new(
+                                                    egui::RichText::new(tr)
+                                                        .size(10.2)
+                                                        .color(c32(148, 163, 184, 245)),
+                                                )
+                                                .wrap(),
                                             );
                                         }
                                     }

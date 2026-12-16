@@ -2,6 +2,13 @@
 
 All notable changes to **VEXPL** are documented here.
 
+## `v0.4.2-beta` — Centered Update Center & Universal OS Hardening
+
+- **Centered & Clipped Holographic Update Center**: Locked modal width (`580px`), symmetric `INSTALLED ──✦──▶ LATEST` version cards, cleanly clipped light-sheen sweep, and wrapped release notes so nothing drifts off-center at any DPI.
+- **Universal OS Hardening ("Any Computer on Earth")**: Zero-panic embedded font fallback + Linux `fontconfig` (`fc-match`) + Windows `%WINDIR%`, zero-console Windows release subsystem, safe `1280×720` native Linux startup sizing, `curl`/`wget`/`python3`/PowerShell updater fallbacks, `<config_dir>/crash.log` panic hook, and minimal-dependency `-Zxz` `.deb` packaging.
+
+---
+
 ## `v0.4.1-beta` — Fancy Update Center & Universal Linux Compatibility
 
 - **✦ Fancy Holographic VEXPL Update Center (`Help → ✦ Check for Updates…`)**:
