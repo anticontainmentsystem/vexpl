@@ -195,22 +195,25 @@ pub(super) fn render_minimap_canvas_and_footer(
                     let view_h = 2.0 * state.camera_z * (fov_rad * 0.5).tan();
                     let view_w = view_h * state.viewport_aspect;
 
-                    let mut min_x = -8.0_f32;
-                    let mut max_x = 8.0_f32;
-                    let mut min_y = -6.0_f32;
-                    let mut max_y = 6.0_f32;
+                    let mut min_x = -5.5_f32;
+                    let mut max_x = 5.5_f32;
+                    let mut min_y = -4.5_f32;
+                    let mut max_y = 4.5_f32;
 
                     for n in &state.minimap_nodes {
-                        let hs = n.size * 0.5 + 1.5;
+                        let hs = n.size * 0.5 + 1.2;
                         min_x = min_x.min(n.pos.x - hs);
                         max_x = max_x.max(n.pos.x + hs);
                         min_y = min_y.min(n.pos.y - hs);
                         max_y = max_y.max(n.pos.y + hs);
                     }
-                    min_x = min_x.min(state.camera_pan.x - view_w * 0.55);
-                    max_x = max_x.max(state.camera_pan.x + view_w * 0.55);
-                    min_y = min_y.min(state.camera_pan.y - view_h * 0.55);
-                    max_y = max_y.max(state.camera_pan.y + view_h * 0.55);
+                    // Include the camera center (plus a compact margin) without blowing out the map scale
+                    let cam_margin_x = (view_w * 0.28).min(5.0);
+                    let cam_margin_y = (view_h * 0.28).min(4.0);
+                    min_x = min_x.min(state.camera_pan.x - cam_margin_x);
+                    max_x = max_x.max(state.camera_pan.x + cam_margin_x);
+                    min_y = min_y.min(state.camera_pan.y - cam_margin_y);
+                    max_y = max_y.max(state.camera_pan.y + cam_margin_y);
 
                     let span_x = (max_x - min_x).max(6.0);
                     let span_y = (max_y - min_y).max(6.0);
@@ -284,40 +287,70 @@ pub(super) fn render_minimap_canvas_and_footer(
                         );
                     }
 
-                    // 2. Draw all voxel nodes as info-rich mini voxel cubes (Name + Size + File Count)
+                    // 2. Draw all voxel nodes as readable mini voxel cubes (per-node sizing so dense rows
+                    // never shrink the active/parent/spacious nodes into blank squares!)
                     let hover_pos = resp.hover_pos();
                     let mut hovered_node_label: Option<String> = None;
+                    let mut hovered_tooltip: Option<(
+                        String,
+                        bool,
+                        bool,
+                        u64,
+                        u64,
+                        [u8; 3],
+                        Vec<(String, [u8; 3])>,
+                    )> = None;
                     let mut double_clicked_node: Option<NodeId> = None;
 
-                    // Compute nearest horizontal/vertical center spacing so cubes expand to a readable
-                    // mini-card size without overlapping neighboring cubes!
-                    let mut min_dx_px = 76.0_f32;
-                    let mut min_dy_px = 52.0_f32;
-                    for (i, a) in state.minimap_nodes.iter().enumerate() {
-                        let pa = world_to_map(a.pos.x, a.pos.y);
-                        for b in state.minimap_nodes.iter().skip(i + 1) {
-                            let pb = world_to_map(b.pos.x, b.pos.y);
-                            let dx = (pa.x - pb.x).abs();
-                            let dy = (pa.y - pb.y).abs();
-                            if dy < 16.0 && dx > 1.0 {
-                                min_dx_px = min_dx_px.min(dx);
+                    let node_pts: Vec<egui::Pos2> = state
+                        .minimap_nodes
+                        .iter()
+                        .map(|n| world_to_map(n.pos.x, n.pos.y))
+                        .collect();
+
+                    for (idx, n) in state.minimap_nodes.iter().enumerate() {
+                        let c = node_pts[idx];
+                        // Compute THIS node's own clearance to its closest horizontal & vertical neighbor
+                        let mut local_dx = 76.0_f32;
+                        let mut local_dy = 50.0_f32;
+                        for (j, other_pt) in node_pts.iter().enumerate() {
+                            if j == idx {
+                                continue;
                             }
-                            if dx < 28.0 && dy > 1.0 {
-                                min_dy_px = min_dy_px.min(dy);
+                            let dx = (c.x - other_pt.x).abs();
+                            let dy = (c.y - other_pt.y).abs();
+                            if dy < 22.0 && dx > 1.0 {
+                                local_dx = local_dx.min(dx);
+                            }
+                            if dx < 38.0 && dy > 1.0 {
+                                local_dy = local_dy.min(dy);
                             }
                         }
-                    }
-                    let max_tile_w = (min_dx_px - 4.0).clamp(14.0, 68.0);
-                    let max_tile_h = (min_dy_px - 4.0).clamp(14.0, 44.0);
+                        let max_tile_w = if n.is_active {
+                            (local_dx - 3.0).clamp(42.0, 76.0)
+                        } else {
+                            (local_dx - 3.0).clamp(15.0, 68.0)
+                        };
+                        let max_tile_h = if n.is_active {
+                            (local_dy - 3.0).clamp(28.0, 44.0)
+                        } else {
+                            (local_dy - 3.0).clamp(15.0, 40.0)
+                        };
 
-                    for n in &state.minimap_nodes {
-                        let c = world_to_map(n.pos.x, n.pos.y);
-                        let raw_side = (n.size * scale).max(12.0);
-                        let target_w = if n.is_active { 62.0 } else { 54.0 };
-                        let target_h = if n.is_active { 38.0 } else { 34.0 };
+                        let raw_side = (n.size * scale).max(14.0);
+                        let target_w = if n.is_active { 66.0 } else { 54.0 };
+                        let target_h = if n.is_active { 38.0 } else { 32.0 };
                         let tile_w = raw_side.max(target_w).min(max_tile_w);
                         let tile_h = raw_side.max(target_h).min(max_tile_h);
                         let nrect = egui::Rect::from_center_size(c, egui::vec2(tile_w, tile_h));
+
+                        // Gather any active agents on this node
+                        let mut node_agents: Vec<(String, [u8; 3])> = Vec::new();
+                        for (nid, callsign, argb, _rem) in state.active_agent_nodes.values() {
+                            if *nid == n.node_id {
+                                node_agents.push((callsign.clone(), *argb));
+                            }
+                        }
 
                         let is_hovered = hover_pos
                             .map(|hp| nrect.expand(3.0).contains(hp))
@@ -325,22 +358,31 @@ pub(super) fn render_minimap_canvas_and_footer(
                         if is_hovered {
                             hovered_node_label = Some(format!(
                                 "{} · {}f · {} (2× click focus)",
-                                truncate_str(&n.name, 14),
+                                truncate_str(&n.name, 16),
                                 format_number(n.total_file_count),
                                 format_bytes(n.total_bytes),
+                            ));
+                            hovered_tooltip = Some((
+                                n.name.clone(),
+                                n.is_active,
+                                n.is_archive,
+                                n.total_file_count,
+                                n.total_bytes,
+                                n.rgb,
+                                node_agents.clone(),
                             ));
                             if resp.double_clicked() && !n.is_active {
                                 double_clicked_node = Some(n.node_id);
                             }
                         }
 
-                        // Dark voxel cube interior + colored top accent strip + glowing border
+                        // Dark voxel cube interior + colored top accent strip + crisp border
                         let bg = if n.is_active {
                             c32(12, 42, 68, 245)
                         } else if is_hovered {
-                            c32(22, 34, 58, 245)
+                            c32(22, 34, 58, 248)
                         } else {
-                            c32(11, 18, 34, 240)
+                            c32(11, 18, 34, 242)
                         };
                         let accent_col = if n.is_active {
                             c32(56, 189, 248, 255)
@@ -348,7 +390,7 @@ pub(super) fn render_minimap_canvas_and_footer(
                             c32(n.rgb[0], n.rgb[1], n.rgb[2], 235)
                         };
                         painter.rect_filled(nrect, egui::CornerRadius::ZERO, bg);
-                        if tile_h >= 18.0 {
+                        if tile_h >= 16.0 {
                             let cap = egui::Rect::from_min_max(
                                 nrect.left_top(),
                                 egui::pos2(nrect.right(), nrect.top() + 2.5),
@@ -376,95 +418,168 @@ pub(super) fn render_minimap_canvas_and_footer(
                                 egui::StrokeKind::Outside,
                             );
                         }
-                        // Live Activity Heat Radar + Multi-Agent Callsign Badges on Pan Minimap!
+                        // Live Activity Heat Radar + clean Agent Indicator Dots (full agent name shows on hover!)
                         if let Some(&(heat, hrgb)) = state.node_heat.get(&n.node_id) {
-                            let expand_px = 2.0 + (1.0 - heat) * 6.0;
+                            let expand_px = 2.0 + (1.0 - heat) * 5.0;
                             let alpha = (heat * 240.0).clamp(30.0, 240.0) as u8;
                             painter.rect_stroke(
                                 nrect.expand(expand_px),
                                 egui::CornerRadius::ZERO,
-                                egui::Stroke::new(1.6_f32, c32(hrgb[0], hrgb[1], hrgb[2], alpha)),
+                                egui::Stroke::new(1.5_f32, c32(hrgb[0], hrgb[1], hrgb[2], alpha)),
                                 egui::StrokeKind::Outside,
                             );
                         }
-                        let mut badge_x = nrect.right() - 2.0;
-                        for (nid, callsign, argb, _rem) in state.active_agent_nodes.values() {
-                            if *nid == n.node_id {
-                                let brect = egui::Rect::from_min_max(
-                                    egui::pos2(badge_x - 16.0, nrect.top() - 7.0),
-                                    egui::pos2(badge_x, nrect.top() + 3.0),
-                                );
-                                painter.rect_filled(
-                                    brect,
-                                    egui::CornerRadius::ZERO,
-                                    c32(argb[0], argb[1], argb[2], 240),
-                                );
-                                painter.text(
-                                    brect.center(),
-                                    egui::Align2::CENTER_CENTER,
-                                    callsign,
-                                    egui::FontId::monospace(7.5),
-                                    c32(8, 12, 20, 255),
-                                );
-                                badge_x -= 18.0;
-                            }
+                        let mut dot_x = nrect.right() - 4.0;
+                        for (_callsign, argb) in &node_agents {
+                            let drect = egui::Rect::from_center_size(
+                                egui::pos2(dot_x, nrect.top() + 1.0),
+                                egui::vec2(5.5, 5.5),
+                            );
+                            painter.rect_filled(
+                                drect,
+                                egui::CornerRadius::ZERO,
+                                c32(argb[0], argb[1], argb[2], 250),
+                            );
+                            painter.rect_stroke(
+                                drect,
+                                egui::CornerRadius::ZERO,
+                                egui::Stroke::new(1.0_f32, c32(6, 10, 20, 245)),
+                                egui::StrokeKind::Outside,
+                            );
+                            dot_x -= 7.5;
                         }
 
-                        // Render Name (with [ZIP] for compressed folders), Size, and File Count directly inside the voxel cube!
+                        // Render Name, Size, and File Count directly inside every tile (scaling down gracefully
+                        // so even dense rows show a readable short folder tag instead of blank squares)
                         let clip_painter = painter.with_clip_rect(nrect.shrink(1.5));
-                        let max_chars = ((tile_w - 4.0) / 4.8).floor().max(3.0) as usize;
+                        let max_chars = ((tile_w - 4.0) / 4.9).floor().max(2.0) as usize;
                         let disp_cube_name = if n.is_archive {
                             format!("[ZIP]{}", n.name)
                         } else {
                             n.name.clone()
                         };
-                        if tile_h >= 30.0 && tile_w >= 34.0 {
+                        if tile_h >= 28.0 && tile_w >= 34.0 {
                             let name_txt = truncate_str(&disp_cube_name, max_chars);
                             let size_txt = format_bytes(n.total_bytes);
-                            let files_txt = format!("{} files", format_number(n.total_file_count));
+                            let files_txt = format!("{}f", format_number(n.total_file_count));
                             clip_painter.text(
-                                egui::pos2(nrect.center().x, nrect.top() + 4.0),
+                                egui::pos2(nrect.center().x, nrect.top() + 3.5),
                                 egui::Align2::CENTER_TOP,
                                 name_txt,
-                                egui::FontId::proportional(8.5),
+                                egui::FontId::proportional(8.8),
                                 c32(248, 250, 252, 255),
                             );
                             clip_painter.text(
-                                egui::pos2(nrect.center().x, nrect.center().y + 1.0),
+                                egui::pos2(nrect.center().x, nrect.center().y + 1.5),
                                 egui::Align2::CENTER_CENTER,
                                 size_txt,
-                                egui::FontId::monospace(7.5),
+                                egui::FontId::monospace(7.8),
                                 accent_col,
                             );
                             clip_painter.text(
-                                egui::pos2(nrect.center().x, nrect.bottom() - 2.0),
+                                egui::pos2(nrect.center().x, nrect.bottom() - 1.5),
                                 egui::Align2::CENTER_BOTTOM,
                                 truncate_str(&files_txt, max_chars + 2),
-                                egui::FontId::monospace(7.0),
+                                egui::FontId::monospace(7.2),
                                 c32(148, 163, 184, 255),
                             );
-                        } else if tile_h >= 20.0 && tile_w >= 26.0 {
+                        } else if tile_h >= 19.0 && tile_w >= 22.0 {
                             let name_txt = truncate_str(&disp_cube_name, max_chars);
-                            let meta_txt = format!(
-                                "{}·{}f",
-                                format_bytes(n.total_bytes).replace(' ', ""),
-                                format_number(n.total_file_count)
-                            );
+                            let meta_txt = format_bytes(n.total_bytes).replace(' ', "");
                             clip_painter.text(
                                 egui::pos2(nrect.center().x, nrect.top() + 3.0),
                                 egui::Align2::CENTER_TOP,
                                 name_txt,
-                                egui::FontId::proportional(7.5),
+                                egui::FontId::proportional(8.0),
                                 c32(248, 250, 252, 255),
                             );
                             clip_painter.text(
-                                egui::pos2(nrect.center().x, nrect.bottom() - 2.0),
+                                egui::pos2(nrect.center().x, nrect.bottom() - 1.5),
                                 egui::Align2::CENTER_BOTTOM,
                                 truncate_str(&meta_txt, max_chars + 2),
-                                egui::FontId::monospace(6.8),
+                                egui::FontId::monospace(7.0),
                                 accent_col,
                             );
+                        } else if tile_h >= 13.0 && tile_w >= 14.0 {
+                            let short_tag = truncate_str(&n.name, max_chars.clamp(2, 4));
+                            clip_painter.text(
+                                nrect.center(),
+                                egui::Align2::CENTER_CENTER,
+                                short_tag,
+                                egui::FontId::monospace(7.5),
+                                c32(241, 245, 249, 250),
+                            );
                         }
+                    }
+
+                    // Crisp floating hover tooltip card right next to the cursor for any minimap node!
+                    if let Some((name, is_active, is_archive, file_cnt, bytes, nrgb, agents)) =
+                        hovered_tooltip
+                    {
+                        egui::show_tooltip_at_pointer(
+                            box_ui.ctx(),
+                            box_ui.layer_id(),
+                            egui::Id::new("minimap_node_hover_card"),
+                            |tip| {
+                                tip.set_max_width(240.0);
+                                tip.horizontal(|h| {
+                                    let badge_col = if is_active {
+                                        c32(56, 189, 248, 255)
+                                    } else {
+                                        c32(nrgb[0], nrgb[1], nrgb[2], 255)
+                                    };
+                                    h.label(
+                                        egui::RichText::new("■")
+                                            .monospace()
+                                            .size(10.0)
+                                            .color(badge_col),
+                                    );
+                                    let title = if is_archive {
+                                        format!("[ZIP] {name}")
+                                    } else {
+                                        name
+                                    };
+                                    h.label(
+                                        egui::RichText::new(title)
+                                            .strong()
+                                            .size(11.5)
+                                            .color(c32(248, 250, 252, 255)),
+                                    );
+                                });
+                                tip.label(
+                                    egui::RichText::new(format!(
+                                        "{}  ·  {} files",
+                                        format_bytes(bytes),
+                                        format_number(file_cnt)
+                                    ))
+                                    .monospace()
+                                    .size(10.5)
+                                    .color(c32(127, 227, 181, 255)),
+                                );
+                                if !agents.is_empty() {
+                                    tip.horizontal_wrapped(|ah| {
+                                        for (cs, argb) in &agents {
+                                            ah.label(
+                                                egui::RichText::new(format!("■ [{cs}] Active"))
+                                                    .monospace()
+                                                    .strong()
+                                                    .size(10.0)
+                                                    .color(c32(argb[0], argb[1], argb[2], 255)),
+                                            );
+                                        }
+                                    });
+                                }
+                                tip.label(
+                                    egui::RichText::new(if is_active {
+                                        "Currently focused voxel"
+                                    } else {
+                                        "Double-click to jump to folder"
+                                    })
+                                    .size(9.5)
+                                    .color(c32(148, 163, 184, 240)),
+                                );
+                            },
+                        );
                     }
 
                     // 3. Draw live Camera Viewport Rectangle + center reticle
