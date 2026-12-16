@@ -122,6 +122,7 @@ pub struct WorkspaceLayoutSettings {
     pub direct_only: bool,
     pub editor_follow_agent: bool,
     pub match_rf_accent: bool,
+    pub auto_check_updates: bool,
 }
 
 impl Default for WorkspaceLayoutSettings {
@@ -141,6 +142,7 @@ impl Default for WorkspaceLayoutSettings {
             direct_only: false,
             editor_follow_agent: true,
             match_rf_accent: false,
+            auto_check_updates: true,
         }
     }
 }
@@ -392,6 +394,10 @@ impl AppSettings {
                     let lower = val.to_ascii_lowercase();
                     settings.layout.match_rf_accent = matches!(lower.as_str(), "1" | "true" | "yes" | "on");
                 }
+                "auto_check_updates" => {
+                    let lower = val.to_ascii_lowercase();
+                    settings.layout.auto_check_updates = matches!(lower.as_str(), "1" | "true" | "yes" | "on");
+                }
                 _ => {}
             }
         }
@@ -481,6 +487,10 @@ impl AppSettings {
         out.push_str(&format!(
             "match_rf_accent = {}\n",
             self.layout.match_rf_accent
+        ));
+        out.push_str(&format!(
+            "auto_check_updates = {}\n",
+            self.layout.auto_check_updates
         ));
 
         // 1-step "Last Good Settings" history: preserve ONLY the single previous state before this change!

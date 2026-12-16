@@ -77,6 +77,60 @@ pub fn render_hud_system(
         AppSettings::clear_boot_sentinel(&platform.0.config_dir());
         ui.boot_sentinel_cleared = true;
     }
+    // Quiet single background update check 4s after launch (when auto_check_updates is enabled)
+    if ui.auto_check_updates && !ui.auto_update_check_done && now >= 4.0 {
+        ui.auto_update_check_done = true;
+        ui.trigger_update_check();
+    }
+    // Poll async GitHub Release update check & download channels
+    let update_check_msg = ui
+        .update_check_rx
+        .lock()
+        .ok()
+        .and_then(|rx| rx.try_recv().ok());
+    if let Some(res) = update_check_msg {
+        ui.update_checking = false;
+        match res {
+            crate::updater::UpdateCheckResult::Ready(info) => {
+                if info.is_newer {
+                    let msg = format!(
+                        "✦ New VEXPL update available: v{} (Help → Check for Updates…)",
+                        info.version
+                    );
+                    ui.push_notification(msg, false);
+                }
+                ui.update_info = Some(info);
+                ui.update_error = None;
+            }
+            crate::updater::UpdateCheckResult::Error(err) => {
+                // Only surface error if user explicitly opened the Update Center
+                if ui.show_update_modal {
+                    ui.update_error = Some(err);
+                }
+            }
+        }
+    }
+    let update_dl_msg = ui
+        .update_dl_rx
+        .lock()
+        .ok()
+        .and_then(|rx| rx.try_recv().ok());
+    if let Some(res) = update_dl_msg {
+        ui.update_downloading = false;
+        match res {
+            crate::updater::UpdateDownloadResult::Ready {
+                file_path,
+                sha256_verified,
+                sha256_hex,
+            } => {
+                ui.update_downloaded = Some((file_path, sha256_verified, sha256_hex));
+                ui.update_error = None;
+            }
+            crate::updater::UpdateDownloadResult::Error(err) => {
+                ui.update_error = Some(err);
+            }
+        }
+    }
     if !ui.style_applied {
         apply_studio_theme(ctx, if ui.match_rf_accent { ui.rf_accent_rgb } else { None });
         ui.style_applied = true;
@@ -557,7 +611,8 @@ pub fn render_hud_system(
         || ui.show_help_controls
         || ui.show_about_modal
         || ui.show_factory_reset_modal
-        || ui.show_startup_recovery_modal;
+        || ui.show_startup_recovery_modal
+        || ui.show_update_modal;
     state.ui_wants_pointer = ctx.is_pointer_over_area() || ctx.wants_pointer_input();
     state.ui_blocks_pan = modal_open || ctx.wants_pointer_input() || ctx.is_using_pointer();
     state.ui_wants_keyboard = ctx.wants_keyboard_input();
@@ -1660,11 +1715,45 @@ pub fn render_hud_system(
                         pending_actions.push(Action::FactoryResetVexpl);
                         m.close_menu();
                     }
+                    if m.button("✦ Check for Updates…").clicked() {
+                        ui.show_update_modal = true;
+                        ui.trigger_update_check();
+                        m.close_menu();
+                    }
                     if m.button("About VEXPL").clicked() {
                         ui.show_about_modal = true;
                         m.close_menu();
                     }
                 });
+
+                // Subtle animated glowing pill right beside Help ONLY when a newer GitHub Release exists!
+                if let Some(ref info) = ui.update_info {
+                    if info.is_newer {
+                        ctx.request_repaint();
+                        let pulse = 0.5 + 0.5 * ((now as f32) * 3.8).sin();
+                        let border_a = (150.0 + pulse * 105.0) as u8;
+                        let btn = egui::Button::new(
+                            egui::RichText::new(format!("✦ UPDATE v{}", info.version))
+                                .monospace()
+                                .strong()
+                                .size(10.0)
+                                .color(c32(127, 227, 181, 255)),
+                        )
+                        .fill(c32(14, 46, 38, 225))
+                        .stroke(egui::Stroke::new(1.2_f32, c32(127, 227, 181, border_a)))
+                        .corner_radius(egui::CornerRadius::ZERO);
+                        if mb
+                            .add(btn)
+                            .on_hover_text(format!(
+                                "New VEXPL release v{} available! Click to view changelog & install.",
+                                info.version
+                            ))
+                            .clicked()
+                        {
+                            ui.show_update_modal = true;
+                        }
+                    }
+                }
             });
         });
 

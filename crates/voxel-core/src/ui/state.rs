@@ -220,6 +220,20 @@ pub struct UiState {
     pub show_startup_recovery_modal: bool,
     pub startup_recovery_reason: String,
     pub boot_sentinel_cleared: bool,
+
+    // In-App GitHub Release Update Center (SHA-256 verified)
+    pub show_update_modal: bool,
+    pub auto_check_updates: bool,
+    pub auto_update_check_done: bool,
+    pub update_checking: bool,
+    pub update_info: Option<crate::updater::UpdateInfo>,
+    pub update_error: Option<String>,
+    pub update_downloading: bool,
+    pub update_downloaded: Option<(PathBuf, bool, String)>,
+    pub update_check_tx: Sender<crate::updater::UpdateCheckResult>,
+    pub update_check_rx: Mutex<Receiver<crate::updater::UpdateCheckResult>>,
+    pub update_dl_tx: Sender<crate::updater::UpdateDownloadResult>,
+    pub update_dl_rx: Mutex<Receiver<crate::updater::UpdateDownloadResult>>,
     pub hotkey_filter: String,
     pub hotkey_category: Option<HotkeyCategory>,
     pub show_file_rules_modal: bool,
@@ -340,6 +354,8 @@ impl UiState {
         let (async_msg_tx, async_msg_rx) = mpsc::channel();
         let (ai_scan_tx, ai_scan_rx) = mpsc::channel();
         let (git_scan_tx, git_scan_rx) = mpsc::channel();
+        let (update_check_tx, update_check_rx) = mpsc::channel();
+        let (update_dl_tx, update_dl_rx) = mpsc::channel();
         let def_root = platform.default_root();
         let cfg_dir = platform.config_dir();
         // Kick off a non-blocking background check of WinFsp/mcpmount/MCPFS/IDEs/MCP configs
@@ -489,6 +505,18 @@ impl UiState {
             show_startup_recovery_modal: false,
             startup_recovery_reason: String::new(),
             boot_sentinel_cleared: false,
+            show_update_modal: false,
+            auto_check_updates: saved_layout.auto_check_updates,
+            auto_update_check_done: false,
+            update_checking: false,
+            update_info: None,
+            update_error: None,
+            update_downloading: false,
+            update_downloaded: None,
+            update_check_tx,
+            update_check_rx: Mutex::new(update_check_rx),
+            update_dl_tx,
+            update_dl_rx: Mutex::new(update_dl_rx),
             hotkey_filter: String::new(),
             hotkey_category: None,
             show_file_rules_modal: false,
@@ -633,7 +661,47 @@ impl UiState {
             direct_only: self.last_persisted_layout.direct_only,
             editor_follow_agent: self.editor_follow_agent,
             match_rf_accent: self.match_rf_accent,
+            auto_check_updates: self.auto_check_updates,
         }
+    }
+
+    pub fn trigger_update_check(&mut self) {
+        if self.update_checking {
+            return;
+        }
+        self.update_checking = true;
+        self.update_error = None;
+        let tx = self.update_check_tx.clone();
+        std::thread::spawn(move || {
+            let res = crate::updater::check_for_updates_blocking();
+            let _ = tx.send(res);
+        });
+    }
+
+    pub fn trigger_update_download(&mut self, config_dir: PathBuf) {
+        if self.update_downloading {
+            return;
+        }
+        let Some(ref info) = self.update_info else {
+            return;
+        };
+        let Some(asset) = info.recommended_asset.clone() else {
+            self.update_error = Some("No matching installer asset found for this OS.".to_string());
+            return;
+        };
+        let checksums = info.checksums_asset.clone();
+        self.update_downloading = true;
+        self.update_error = None;
+        self.update_downloaded = None;
+        let tx = self.update_dl_tx.clone();
+        std::thread::spawn(move || {
+            let res = crate::updater::download_and_verify_update_blocking(
+                &config_dir,
+                &asset,
+                checksums.as_ref(),
+            );
+            let _ = tx.send(res);
+        });
     }
 
     pub fn current_layout_with_world(

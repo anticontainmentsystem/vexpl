@@ -3824,6 +3824,506 @@ pub(super) fn render_modals(
         }
     }
 
+    // ✦ FANCY VEXPL UPDATE CENTER (Windows Setup .exe + Linux .deb / .AppImage · SHA-256 Verified)
+    if ui.show_update_modal {
+        ctx.request_repaint();
+        let mut open = true;
+        let t = now as f32;
+        let cyan = c32(125, 211, 252, 255);
+        let mint = c32(127, 227, 181, 255);
+        let violet = c32(192, 132, 252, 255);
+        let gold = c32(251, 191, 36, 255);
+        let cfg_dir = platform.0.config_dir();
+
+        let mut trigger_check = false;
+        let mut trigger_download = false;
+        let mut launch_file: Option<PathBuf> = None;
+
+        egui::Window::new("✦ VEXPL Update Center")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .fixed_size([560.0, 440.0])
+            .show(ctx, |w| {
+                // 1. Animated Holographic Celebration / Status Hero Banner
+                let is_newer = ui.update_info.as_ref().is_some_and(|i| i.is_newer);
+                let latest_ver = ui
+                    .update_info
+                    .as_ref()
+                    .map(|i| i.version.clone())
+                    .unwrap_or_else(|| crate::updater::CURRENT_VERSION.to_string());
+                let (hero_rect, _) =
+                    w.allocate_exact_size(egui::vec2(536.0, 96.0), egui::Sense::hover());
+                let p = w.painter();
+
+                // Dark holographic glass plate
+                let hero_bg = if is_newer {
+                    c32(10, 26, 36, 245)
+                } else {
+                    c32(9, 16, 28, 240)
+                };
+                let hero_stroke = if is_newer {
+                    let pulse = 0.5 + 0.5 * (t * 4.0).sin();
+                    c32(127, 227, 181, (165.0 + pulse * 90.0) as u8)
+                } else {
+                    c32(56, 189, 248, 160)
+                };
+                p.rect_filled(hero_rect, egui::CornerRadius::ZERO, hero_bg);
+                p.rect_stroke(
+                    hero_rect,
+                    egui::CornerRadius::ZERO,
+                    egui::Stroke::new(1.4_f32, hero_stroke),
+                    egui::StrokeKind::Inside,
+                );
+
+                // Animated diagonal holographic sheen sweep across the hero banner
+                let sweep_u = (t * 0.32) % 1.4 - 0.2;
+                let sx = hero_rect.left() + hero_rect.width() * sweep_u;
+                p.line_segment(
+                    [
+                        egui::pos2(sx - 24.0, hero_rect.bottom()),
+                        egui::pos2(sx + 38.0, hero_rect.top()),
+                    ],
+                    egui::Stroke::new(
+                        18.0_f32,
+                        if is_newer {
+                            c32(127, 227, 181, 20)
+                        } else {
+                            c32(125, 211, 252, 14)
+                        },
+                    ),
+                );
+
+                // Crisp studio corner brackets
+                let b_len = 12.0_f32;
+                let b_col = if is_newer { gold } else { cyan };
+                let b_str = egui::Stroke::new(2.0_f32, b_col);
+                let (l, r, top, bot) = (
+                    hero_rect.left() + 3.0,
+                    hero_rect.right() - 3.0,
+                    hero_rect.top() + 3.0,
+                    hero_rect.bottom() - 3.0,
+                );
+                for (a, b, c) in [
+                    (egui::pos2(l, top + b_len), egui::pos2(l, top), egui::pos2(l + b_len, top)),
+                    (egui::pos2(r - b_len, top), egui::pos2(r, top), egui::pos2(r, top + b_len)),
+                    (egui::pos2(l, bot - b_len), egui::pos2(l, bot), egui::pos2(l + b_len, bot)),
+                    (egui::pos2(r - b_len, bot), egui::pos2(r, bot), egui::pos2(r, bot - b_len)),
+                ] {
+                    p.line_segment([a, b], b_str);
+                    p.line_segment([b, c], b_str);
+                }
+
+                // Celebration sparkle diamonds when a new release is unlocked!
+                if is_newer {
+                    for idx in 0..8 {
+                        let fi = idx as f32;
+                        let px = hero_rect.left() + 26.0 + ((fi * 71.0) % (hero_rect.width() - 52.0));
+                        let py = hero_rect.top() + 14.0 + ((fi * 29.0) % (hero_rect.height() - 28.0));
+                        let tw = (0.5 + 0.5 * (t * 4.2 + fi * 1.3).sin()).powf(2.0);
+                        let sz = 2.0 + tw * 3.5;
+                        let col = match idx % 3 {
+                            0 => c32(127, 227, 181, (80.0 + tw * 175.0) as u8),
+                            1 => c32(251, 191, 36, (80.0 + tw * 175.0) as u8),
+                            _ => c32(192, 132, 252, (80.0 + tw * 175.0) as u8),
+                        };
+                        p.line_segment([egui::pos2(px - sz, py), egui::pos2(px + sz, py)], egui::Stroke::new(1.3_f32, col));
+                        p.line_segment([egui::pos2(px, py - sz), egui::pos2(px, py + sz)], egui::Stroke::new(1.3_f32, col));
+                    }
+                }
+
+                // Top status headline inside hero
+                let headline = if ui.update_checking {
+                    "SCANNING GITHUB RELEASES…"
+                } else if is_newer {
+                    "✦ NEW VEXPL RELEASE UNLOCKED ✦"
+                } else if ui.update_info.is_some() {
+                    "■ UP TO DATE · RUNNING LATEST BUILD"
+                } else {
+                    "VEXPL RELEASE CHANNEL · WINDOWS & LINUX"
+                };
+                p.text(
+                    egui::pos2(hero_rect.center().x, hero_rect.top() + 20.0),
+                    egui::Align2::CENTER_CENTER,
+                    headline,
+                    egui::FontId::monospace(11.5),
+                    if is_newer { gold } else { mint },
+                );
+
+                // Optical pipe connecting CURRENT version -> LATEST version with animated glowing orb!
+                let cur_box = egui::Rect::from_center_size(
+                    egui::pos2(hero_rect.left() + 128.0, hero_rect.top() + 60.0),
+                    egui::vec2(170.0, 34.0),
+                );
+                let new_box = egui::Rect::from_center_size(
+                    egui::pos2(hero_rect.right() - 128.0, hero_rect.top() + 60.0),
+                    egui::vec2(170.0, 34.0),
+                );
+                p.rect_filled(cur_box, egui::CornerRadius::ZERO, c32(15, 23, 42, 235));
+                p.rect_stroke(
+                    cur_box,
+                    egui::CornerRadius::ZERO,
+                    egui::Stroke::new(1.0_f32, c32(100, 116, 139, 200)),
+                    egui::StrokeKind::Inside,
+                );
+                p.text(
+                    cur_box.center(),
+                    egui::Align2::CENTER_CENTER,
+                    format!("INSTALLED  v{}", crate::updater::CURRENT_VERSION),
+                    egui::FontId::monospace(10.5),
+                    c32(203, 213, 225, 255),
+                );
+
+                // Optical pipe segment between version boxes
+                let pipe_y = cur_box.center().y;
+                let pipe_l = cur_box.right() + 4.0;
+                let pipe_r = new_box.left() - 4.0;
+                p.line_segment(
+                    [egui::pos2(pipe_l, pipe_y), egui::pos2(pipe_r, pipe_y)],
+                    egui::Stroke::new(4.0_f32, c32(20, 56, 68, 220)),
+                );
+                p.line_segment(
+                    [egui::pos2(pipe_l, pipe_y), egui::pos2(pipe_r, pipe_y)],
+                    egui::Stroke::new(1.5_f32, if is_newer { mint } else { cyan }),
+                );
+                let orb_u = (t * 0.85) % 1.0;
+                let orb_x = pipe_l + (pipe_r - pipe_l) * orb_u;
+                p.circle_filled(
+                    egui::pos2(orb_x, pipe_y),
+                    5.5,
+                    if is_newer {
+                        c32(127, 227, 181, 90)
+                    } else {
+                        c32(125, 211, 252, 80)
+                    },
+                );
+                p.circle_filled(egui::pos2(orb_x, pipe_y), 2.8, if is_newer { mint } else { cyan });
+
+                p.rect_filled(
+                    new_box,
+                    egui::CornerRadius::ZERO,
+                    if is_newer {
+                        c32(14, 48, 38, 245)
+                    } else {
+                        c32(15, 28, 44, 235)
+                    },
+                );
+                p.rect_stroke(
+                    new_box,
+                    egui::CornerRadius::ZERO,
+                    egui::Stroke::new(1.3_f32, if is_newer { mint } else { cyan }),
+                    egui::StrokeKind::Inside,
+                );
+                p.text(
+                    new_box.center(),
+                    egui::Align2::CENTER_CENTER,
+                    if ui.update_checking {
+                        "CHECKING…".to_string()
+                    } else {
+                        format!("LATEST  v{latest_ver}")
+                    },
+                    egui::FontId::monospace(10.8),
+                    if is_newer { mint } else { cyan },
+                );
+
+                w.add_space(8.0);
+
+                // Animated holographic scan/download beam when active
+                if ui.update_checking || ui.update_downloading {
+                    let (bar_r, _) =
+                        w.allocate_exact_size(egui::vec2(536.0, 10.0), egui::Sense::hover());
+                    let bp = w.painter();
+                    bp.rect_filled(bar_r, egui::CornerRadius::ZERO, c32(14, 26, 40, 235));
+                    let beam_w = 130.0_f32;
+                    let u = (t * 0.95) % 1.0;
+                    let bx = bar_r.left() + (bar_r.width() + beam_w) * u - beam_w;
+                    let seg = egui::Rect::from_min_max(
+                        egui::pos2(bx.max(bar_r.left()), bar_r.top() + 2.0),
+                        egui::pos2((bx + beam_w).min(bar_r.right()), bar_r.bottom() - 2.0),
+                    );
+                    if seg.width() > 1.0 {
+                        bp.rect_filled(
+                            seg,
+                            egui::CornerRadius::ZERO,
+                            if ui.update_downloading { violet } else { cyan },
+                        );
+                    }
+                    w.label(
+                        egui::RichText::new(if ui.update_downloading {
+                            "Downloading installer & verifying cryptographic SHA-256 checksum…"
+                        } else {
+                            "Contacting GitHub Releases (read-only, zero telemetry)…"
+                        })
+                        .monospace()
+                        .size(9.8)
+                        .color(cyan),
+                    );
+                    w.add_space(4.0);
+                }
+
+                if let Some(ref err) = ui.update_error {
+                    egui::Frame::NONE
+                        .fill(c32(69, 10, 10, 220))
+                        .stroke(egui::Stroke::new(1.0_f32, c32(251, 113, 133, 210)))
+                        .corner_radius(egui::CornerRadius::ZERO)
+                        .inner_margin(egui::Margin::symmetric(8, 5))
+                        .show(w, |eb| {
+                            eb.label(
+                                egui::RichText::new(format!("⚠ {err}"))
+                                    .size(10.2)
+                                    .color(c32(254, 202, 202, 255)),
+                            );
+                        });
+                    w.add_space(5.0);
+                }
+
+                // 2. Cryptographic SHA-256 Verified Download Card (when downloaded!)
+                if let Some((ref dl_path, verified, ref sha_hex)) = ui.update_downloaded.clone() {
+                    let fname = dl_path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_default();
+                    let short_sha = if sha_hex.len() >= 16 {
+                        format!("{}…{}", &sha_hex[..8], &sha_hex[sha_hex.len() - 8..])
+                    } else {
+                        sha_hex.clone()
+                    };
+                    egui::Frame::NONE
+                        .fill(c32(12, 42, 34, 235))
+                        .stroke(egui::Stroke::new(1.2_f32, mint))
+                        .corner_radius(egui::CornerRadius::ZERO)
+                        .inner_margin(egui::Margin::symmetric(10, 7))
+                        .show(w, |vb| {
+                            vb.horizontal(|h| {
+                                h.label(
+                                    egui::RichText::new(if verified {
+                                        "■ SHA-256 VERIFIED"
+                                    } else {
+                                        "■ DOWNLOAD READY"
+                                    })
+                                    .monospace()
+                                    .strong()
+                                    .size(10.5)
+                                    .color(mint),
+                                );
+                                h.label(
+                                    egui::RichText::new(format!("· {fname}  ({short_sha})"))
+                                        .monospace()
+                                        .size(9.6)
+                                        .color(c32(203, 213, 225, 240)),
+                                )
+                                .on_hover_text(format!("Full SHA-256: {sha_hex}"));
+                            });
+                            vb.add_space(5.0);
+                            vb.horizontal_wrapped(|act| {
+                                let install_lbl = if cfg!(windows) {
+                                    "▸ Launch Verified Setup & Upgrade Now"
+                                } else if std::env::var_os("APPIMAGE").is_some() {
+                                    "▸ Upgrade AppImage & Relaunch"
+                                } else {
+                                    "▸ Open Terminal to Install .deb"
+                                };
+                                if act
+                                    .add(
+                                        egui::Button::new(
+                                            egui::RichText::new(install_lbl)
+                                                .strong()
+                                                .size(10.8)
+                                                .color(c32(10, 22, 18, 255)),
+                                        )
+                                        .fill(mint)
+                                        .corner_radius(egui::CornerRadius::ZERO),
+                                    )
+                                    .clicked()
+                                {
+                                    launch_file = Some(dl_path.clone());
+                                }
+                                if !cfg!(windows) {
+                                    if act.small_button("Copy apt command").clicked() {
+                                        let cmd_txt = format!(
+                                            "sudo apt install -y '{}'",
+                                            dl_path.display()
+                                        );
+                                        ctx.copy_text(cmd_txt);
+                                        state.status_toast = Some((
+                                            "Copied apt install command to clipboard".to_string(),
+                                            now,
+                                            false,
+                                        ));
+                                    }
+                                }
+                            });
+                        });
+                    w.add_space(6.0);
+                }
+
+                // 3. Styled Release Notes Terminal Feed
+                if let Some(ref info) = ui.update_info.clone() {
+                    w.horizontal(|h| {
+                        h.label(
+                            egui::RichText::new(format!("RELEASE NOTES · {}", info.tag_name))
+                                .monospace()
+                                .strong()
+                                .size(10.0)
+                                .color(cyan),
+                        );
+                        if let Some(ref asset) = info.recommended_asset {
+                            let mb = (asset.size as f64) / (1024.0 * 1024.0);
+                            h.with_layout(egui::Layout::right_to_left(egui::Align::Center), |r| {
+                                r.label(
+                                    egui::RichText::new(format!(
+                                        "{} ({:.1} MB)",
+                                        asset.name, mb
+                                    ))
+                                    .monospace()
+                                    .size(9.3)
+                                    .color(c32(148, 163, 184, 240)),
+                                );
+                            });
+                        }
+                    });
+                    w.add_space(3.0);
+                    egui::Frame::NONE
+                        .fill(c32(8, 13, 24, 235))
+                        .stroke(egui::Stroke::new(1.0_f32, c32(51, 65, 85, 200)))
+                        .corner_radius(egui::CornerRadius::ZERO)
+                        .inner_margin(egui::Margin::same(8))
+                        .show(w, |box_ui| {
+                            egui::ScrollArea::vertical()
+                                .id_salt("update_notes_scroll")
+                                .max_height(155.0)
+                                .auto_shrink([false, false])
+                                .show(box_ui, |sc| {
+                                    let notes = if info.notes.trim().is_empty() {
+                                        "No release notes attached."
+                                    } else {
+                                        info.notes.as_str()
+                                    };
+                                    for line in notes.lines().take(120) {
+                                        let tr = line.trim();
+                                        if tr.is_empty() {
+                                            sc.add_space(3.0);
+                                        } else if tr.starts_with("## ") || tr.starts_with("### ") {
+                                            let clean = tr.trim_start_matches('#').trim();
+                                            sc.label(
+                                                egui::RichText::new(clean)
+                                                    .monospace()
+                                                    .strong()
+                                                    .size(10.5)
+                                                    .color(cyan),
+                                            );
+                                        } else if let Some(b) =
+                                            tr.strip_prefix("- ").or_else(|| tr.strip_prefix("* "))
+                                        {
+                                            sc.label(
+                                                egui::RichText::new(format!("▪ {b}"))
+                                                    .size(10.3)
+                                                    .color(c32(226, 232, 240, 255)),
+                                            );
+                                        } else {
+                                            sc.label(
+                                                egui::RichText::new(tr)
+                                                    .size(10.2)
+                                                    .color(c32(148, 163, 184, 245)),
+                                            );
+                                        }
+                                    }
+                                });
+                        });
+                }
+
+                w.add_space(8.0);
+                w.separator();
+                w.add_space(4.0);
+
+                // 4. Footer Controls: Auto-check toggle + Download/Check/GitHub buttons
+                w.horizontal_wrapped(|foot| {
+                    if foot
+                        .checkbox(&mut ui.auto_check_updates, "Auto-check on startup")
+                        .on_hover_text(
+                            "Performs one lightweight read-only check against GitHub Releases after launch (saved in vexpl.conf)",
+                        )
+                        .changed()
+                    {
+                        ui.persist_full_state(&cfg_dir, state);
+                    }
+                    foot.with_layout(egui::Layout::right_to_left(egui::Align::Center), |r| {
+                        let has_asset = ui
+                            .update_info
+                            .as_ref()
+                            .and_then(|i| i.recommended_asset.as_ref())
+                            .is_some();
+                        if has_asset && !ui.update_downloading && ui.update_downloaded.is_none() {
+                            let dl_lbl = if is_newer {
+                                "✦ Download & Verify Update"
+                            } else {
+                                "↓ Re-Download Installer"
+                            };
+                            if r.add(
+                                egui::Button::new(
+                                    egui::RichText::new(dl_lbl)
+                                        .strong()
+                                        .size(10.5)
+                                        .color(if is_newer { mint } else { cyan }),
+                                )
+                                .fill(if is_newer {
+                                    c32(14, 48, 38, 240)
+                                } else {
+                                    c32(15, 28, 46, 235)
+                                })
+                                .stroke(egui::Stroke::new(
+                                    1.2_f32,
+                                    if is_newer { mint } else { cyan },
+                                ))
+                                .corner_radius(egui::CornerRadius::ZERO),
+                            )
+                            .clicked()
+                            {
+                                trigger_download = true;
+                            }
+                        }
+                        if r.add_enabled(!ui.update_checking, egui::Button::new("↻ Check Now"))
+                            .clicked()
+                        {
+                            trigger_check = true;
+                        }
+                        let web_url = ui
+                            .update_info
+                            .as_ref()
+                            .map(|i| i.html_url.clone())
+                            .unwrap_or_else(|| crate::updater::RELEASES_WEB_URL.to_string());
+                        if r.small_button("↗ GitHub").clicked() {
+                            ctx.open_url(egui::OpenUrl::new_tab(web_url));
+                        }
+                    });
+                });
+            });
+
+        if trigger_check {
+            ui.update_downloaded = None;
+            ui.trigger_update_check();
+        }
+        if trigger_download {
+            ui.trigger_update_download(cfg_dir);
+        }
+        if let Some(path) = launch_file {
+            match crate::updater::launch_downloaded_update(&path) {
+                Ok((msg, should_exit)) => {
+                    state.status_toast = Some((msg.clone(), now, false));
+                    ui.push_notification(msg, false);
+                    if should_exit {
+                        ui.request_app_exit = true;
+                    }
+                }
+                Err(err) => {
+                    ui.update_error = Some(err);
+                }
+            }
+        }
+        ui.show_update_modal = open;
+    }
+
     chosen_root
 }
 

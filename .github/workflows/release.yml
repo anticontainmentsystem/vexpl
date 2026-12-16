@@ -54,14 +54,19 @@ jobs:
           path: dist/*
 
   build-linux:
-    name: Linux (.deb + .AppImage)
+    name: Linux (.deb + .AppImage · Universal glibc 2.31)
     runs-on: ubuntu-latest
+    container:
+      image: ubuntu:20.04
     steps:
-      - uses: actions/checkout@v4
-      - name: Install Linux build & packaging dependencies
+      - name: Install Linux build & packaging dependencies (glibc 2.31 compat)
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libasound2-dev libudev-dev libx11-dev libxcursor-dev libxi-dev libxrandr-dev libwayland-dev libxkbcommon-dev pkg-config openssl dpkg-dev file curl
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates curl git build-essential \
+            libasound2-dev libudev-dev libx11-dev libxcursor-dev libxi-dev libxrandr-dev \
+            libwayland-dev libxkbcommon-dev pkg-config openssl dpkg-dev file
+      - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Determine version

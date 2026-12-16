@@ -493,6 +493,7 @@ pub(super) fn revert_settings_live(
             ui.left_panel_width = restored.layout.left_panel_width;
             ui.right_panel_width = restored.layout.right_panel_width;
             ui.editor_follow_agent = restored.layout.editor_follow_agent;
+            ui.auto_check_updates = restored.layout.auto_check_updates;
             if ui.match_rf_accent != restored.layout.match_rf_accent {
                 ui.match_rf_accent = restored.layout.match_rf_accent;
                 ui.style_applied = false;
@@ -556,6 +557,7 @@ pub(super) fn perform_factory_reset_live(
             ui.left_panel_width = def.layout.left_panel_width;
             ui.right_panel_width = def.layout.right_panel_width;
             ui.editor_follow_agent = def.layout.editor_follow_agent;
+            ui.auto_check_updates = def.layout.auto_check_updates;
             ui.match_rf_accent = def.layout.match_rf_accent;
             ui.style_applied = false;
             ui.right_widget_order = def.right_widget_order;

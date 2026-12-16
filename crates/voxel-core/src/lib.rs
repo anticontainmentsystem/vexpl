@@ -10,6 +10,7 @@ pub mod scene;
 pub mod settings;
 pub mod textures;
 pub mod ui;
+pub mod updater;
 pub mod vault;
 pub mod watchdog;
 

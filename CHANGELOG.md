@@ -2,6 +2,16 @@
 
 All notable changes to **VEXPL** are documented here.
 
+## `v0.4.1-beta` — Fancy Update Center & Universal Linux Compatibility
+
+- **✦ Fancy Holographic VEXPL Update Center (`Help → ✦ Check for Updates…`)**:
+  - Animated sharp-90° holographic hero banner with sweeping light sheen, optical-pipe energy orb gliding from `INSTALLED` → `LATEST`, celebratory diamond sparkles when a new release unlocks, and a subtle breathing **`✦ UPDATE vX.Y.Z`** pill in the menu bar only when an update is available.
+  - Cryptographic **SHA-256 verification** against `SHA256SUMS.txt` (`■ SHA-256 VERIFIED` emerald shield) before launching Windows `Setup.exe`, upgrading Linux `.AppImage` in place, or opening a terminal for Linux `.deb` installation.
+  - Persisted `auto_check_updates = true` in `vexpl.conf` (1 lightweight read-only check 4s after launch, zero telemetry).
+- **Universal Linux glibc 2.31 Build**: Linux `.deb` and `.AppImage` releases now compile inside `ubuntu:20.04` (glibc 2.31), eliminating `GLIBC_2.35`/`2.38`/`2.39` errors on Debian 11/12, Ubuntu 20.04/22.04, Linux Mint, Pop!_OS, and all newer distros.
+
+---
+
 ## `v0.4.0-beta` — Public Beta & Packaged Installers Milestone
 
 ### Live Agent IDE (`⤢ IDE`)
