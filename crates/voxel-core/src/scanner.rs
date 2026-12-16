@@ -294,6 +294,58 @@ impl ScannedTree {
         out
     }
 
+    /// Computes the shortest sequence of single-pipe hops (parent, sibling, or direct child)
+    /// from `from` to `to`, excluding `from` itself and ending at `to`.
+    pub fn shortest_path(&self, from: NodeId, to: NodeId) -> Vec<NodeId> {
+        if from == to || from >= self.nodes.len() || to >= self.nodes.len() {
+            return Vec::new();
+        }
+        // Direct sibling shortcut (single horizontal sibling pipe!)
+        if self.node(from).parent.is_some() && self.node(from).parent == self.node(to).parent {
+            return vec![to];
+        }
+        // Build root->from and root->to chains
+        let mut chain_from = vec![from];
+        chain_from.extend(self.ancestors(from));
+        chain_from.reverse();
+
+        let mut chain_to = vec![to];
+        chain_to.extend(self.ancestors(to));
+        chain_to.reverse();
+
+        let mut lca_idx = 0usize;
+        while lca_idx + 1 < chain_from.len()
+            && lca_idx + 1 < chain_to.len()
+            && chain_from[lca_idx + 1] == chain_to[lca_idx + 1]
+        {
+            lca_idx += 1;
+        }
+
+        let mut hops = Vec::new();
+        // Step down from `from` toward LCA; if we reach a sibling of chain_to[lca_idx+1], hop horizontally!
+        let down_steps = &chain_from[lca_idx + 1..];
+        let up_steps = &chain_to[lca_idx + 1..];
+
+        if !down_steps.is_empty() && !up_steps.is_empty() {
+            // Walk down until the child of LCA on `from`'s side, then hop horizontally to LCA's child on `to`'s side!
+            for &nid in down_steps.iter().rev().skip(1) {
+                hops.push(nid);
+            }
+            for &nid in up_steps {
+                hops.push(nid);
+            }
+        } else if !down_steps.is_empty() {
+            // `to` is an ancestor of `from` (direct downward pipe!)
+            hops.push(to);
+        } else {
+            // `to` is a descendant of `from`: climb up step by step!
+            for &nid in up_steps {
+                hops.push(nid);
+            }
+        }
+        hops
+    }
+
     pub fn search(&self, query: &str) -> (Vec<NodeId>, Vec<&IndexedFile>) {
         let q = query.trim().to_ascii_lowercase();
         if q.is_empty() {

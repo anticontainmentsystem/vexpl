@@ -77,6 +77,14 @@ pub struct VoxelEdgeVisual {
 }
 
 #[derive(Component)]
+pub struct VoxelFaceVisual {
+    pub node_id: NodeId,
+    pub face_kind: FaceKind,
+    pub is_active: bool,
+    pub material: Handle<StandardMaterial>,
+}
+
+#[derive(Component)]
 pub struct LivePipeFlowOrb {
     pub waypoints: Vec<Vec2>,
     pub seg_lengths: Vec<f32>,
@@ -311,6 +319,12 @@ impl PipeTravelAnim {
         }
     }
 
+    pub fn new_fast_hop(target_id: NodeId, raw_waypoints: Vec<Vec2>, start_pan: Vec2) -> Self {
+        let mut anim = Self::new(target_id, raw_waypoints, start_pan);
+        anim.duration = (0.20 + anim.total_length * 0.028).clamp(0.22, 0.42);
+        anim
+    }
+
     pub fn sample_xy(&self, t01: f32) -> Vec2 {
         if self.waypoints.is_empty() {
             return Vec2::ZERO;
@@ -497,6 +511,10 @@ pub struct VoxelWorldState {
     pub scan_files_seen: u64,
     pub scan_replay_cursor: usize,
     pub node_heat: HashMap<NodeId, (f32, [u8; 3])>,
+    /// Per-face illumination glow when a specific voxel side panel is being used: (node_id, face_kind) -> (heat 0..1, rgb)
+    pub face_heat: HashMap<(NodeId, FaceKind), (f32, [u8; 3])>,
+    /// Queued live file highlights to paint directly onto the 3D voxel face texture
+    pub pending_file_highlights: Vec<(NodeId, crate::textures::LiveFileHighlight)>,
     pub pending_pipe_pulses: Vec<PendingPipePulse>,
     pub activity_log: VecDeque<ActivityLogEntry>,
     pub telemetry_lines: VecDeque<TelemetryEntry>,
@@ -509,6 +527,10 @@ pub struct VoxelWorldState {
     pub active_agent_nodes: HashMap<String, (NodeId, String, [u8; 3], f32)>,
     pub follow_ai_camera: bool,
     pub auto_turn_face: bool,
+    /// Multi-hop pipe-riding queue for smooth Follow-AI travel up/down nested directories
+    pub follow_path_queue: VecDeque<NodeId>,
+    /// Queued post-arrival voxel face turn once multi-hop pipe travel finishes: (target_node_id, face)
+    pub pending_arrival_face: Option<(NodeId, FaceKind)>,
     /// Queued post-rebuild arrival comet pulse when Follow-AI shifts the scene/map to a deep folder: (target_node_id, rgb, is_read_outward)
     pub pending_arrival_pulse: Option<(NodeId, [u8; 3], bool)>,
     pub last_auto_follow_secs: f64,
@@ -561,6 +583,8 @@ impl Default for VoxelWorldState {
             scan_files_seen: 0,
             scan_replay_cursor: 0,
             node_heat: HashMap::new(),
+            face_heat: HashMap::new(),
+            pending_file_highlights: Vec::new(),
             pending_pipe_pulses: Vec::new(),
             activity_log: VecDeque::new(),
             telemetry_lines: VecDeque::new(),
@@ -570,8 +594,10 @@ impl Default for VoxelWorldState {
             projected_callouts: Vec::new(),
             out_of_root_events: Vec::new(),
             active_agent_nodes: HashMap::new(),
-            follow_ai_camera: false,
-            auto_turn_face: false,
+            follow_ai_camera: true,
+            auto_turn_face: true,
+            follow_path_queue: VecDeque::new(),
+            pending_arrival_face: None,
             pending_arrival_pulse: None,
             last_auto_follow_secs: 0.0,
             watchdog: crate::watchdog::WatchdogEngine::default(),
@@ -626,6 +652,8 @@ impl VoxelWorldState {
     }
 
     pub fn navigate_to(&mut self, target_id: NodeId) {
+        self.follow_path_queue.clear();
+        self.pending_arrival_face = None;
         if self.active_id == target_id && self.pipe_travel.is_none() {
             return;
         }
@@ -641,6 +669,65 @@ impl VoxelWorldState {
             // Instant jump (e.g. from search or distant breadcrumb)
             self.pipe_travel = None;
             self.set_active_immediate(target_id);
+        }
+    }
+
+    /// Smoothly rides the 90° pipes hop-by-hop up/down/across folders from the current voxel to `target_id`!
+    pub fn navigate_along_tree(&mut self, target_id: NodeId) {
+        self.follow_path_queue.clear();
+        if self.active_id == target_id && self.pipe_travel.is_none() {
+            return;
+        }
+        if let Some(waypoints) = self.route_map.get(&target_id).cloned() {
+            let start_pan = self.camera_pan;
+            self.pipe_travel = Some(PipeTravelAnim::new_fast_hop(target_id, waypoints, start_pan));
+            self.target_camera_pan = Vec2::ZERO;
+            self.is_panning = false;
+            self.last_pan_cursor = None;
+            self.voxel_drag = None;
+            self.rot_anim = None;
+            return;
+        }
+        let hops = self
+            .tree
+            .as_ref()
+            .map(|t| t.shortest_path(self.active_id, target_id))
+            .unwrap_or_default();
+        if hops.is_empty() {
+            self.pipe_travel = None;
+            self.set_active_immediate(target_id);
+            return;
+        }
+        // If very deep (>7 hops), jump to 3 hops before destination so user still sees the final 3 pipe glides!
+        if hops.len() > 7 {
+            let jump_idx = hops.len() - 4;
+            let jump_node = hops[jump_idx];
+            for &h in &hops[jump_idx + 1..] {
+                self.follow_path_queue.push_back(h);
+            }
+            self.pipe_travel = None;
+            self.set_active_immediate(jump_node);
+            return;
+        }
+        for h in hops {
+            self.follow_path_queue.push_back(h);
+        }
+        // Start first hop immediately if we're not mid-travel
+        if self.pipe_travel.is_none() {
+            if let Some(first_hop) = self.follow_path_queue.pop_front() {
+                if let Some(waypoints) = self.route_map.get(&first_hop).cloned() {
+                    let start_pan = self.camera_pan;
+                    self.pipe_travel =
+                        Some(PipeTravelAnim::new_fast_hop(first_hop, waypoints, start_pan));
+                    self.target_camera_pan = Vec2::ZERO;
+                    self.is_panning = false;
+                    self.last_pan_cursor = None;
+                    self.voxel_drag = None;
+                    self.rot_anim = None;
+                } else {
+                    self.set_active_immediate(first_hop);
+                }
+            }
         }
     }
 
@@ -856,11 +943,47 @@ impl VoxelWorldState {
                 self.active_callouts.remove(0);
             }
 
+            let target_face = match kind {
+                ActivityKind::Created => FaceKind::Left,
+                ActivityKind::Modified | ActivityKind::Read => FaceKind::Right,
+                ActivityKind::Removed | ActivityKind::Permission | ActivityKind::Rename => {
+                    FaceKind::Back
+                }
+                ActivityKind::Agent => FaceKind::Front,
+            };
+            // Light up the specific 3D voxel face panel AND highlight the exact touched file right on the voxel!
+            self.face_heat.insert((tid, target_face), (1.0, final_rgb));
+            let badge_str = if has_alert {
+                format!("[{}] {}", callsign, watchdog_alerts[0].kind.badge())
+            } else {
+                format!("[{}] {}", callsign, kind.label())
+            };
+            self.pending_file_highlights.push((
+                tid,
+                crate::textures::LiveFileHighlight {
+                    file_name: file_label.clone(),
+                    rgb: final_rgb,
+                    badge: badge_str,
+                    face: target_face,
+                },
+            ));
+
             // Optional Follow-AI / Live-Activity Camera (never hijacks while user is dragging or panning!)
-            // Follows registered AI agents immediately AND also follows raw OS kernel FS activity
-            // (with a 1.0s cooldown on raw FS bursts so compiler storms don't thrash the camera) —
-            // so even a "lazy" or unhooked agent that never calls VEXPL still gets tracked live!
+            // Only follow raw OS Disk FS events when `tid` is the EXACT folder containing the touched file
+            // (so unscanned/hidden subfolders like `.git` or `.agents` NEVER yank the camera back to root!)
+            let parent_norm = path
+                .parent()
+                .map(|p| p.to_string_lossy().replace('\\', "/").to_ascii_lowercase())
+                .unwrap_or_default();
+            let tfolder_norm = target_folder_path
+                .to_string_lossy()
+                .replace('\\', "/")
+                .to_ascii_lowercase();
+            let path_norm_exact = path.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
+            let is_exact_folder = parent_norm == tfolder_norm || path_norm_exact == tfolder_norm;
+
             let fs_follow_ready = !is_agent
+                && is_exact_folder
                 && matches!(
                     kind,
                     ActivityKind::Created
@@ -879,7 +1002,7 @@ impl VoxelWorldState {
             {
                 self.last_auto_follow_secs = now_secs;
                 self.pending_arrival_pulse = Some((tid, final_rgb, kind == ActivityKind::Read));
-                self.navigate_to(tid);
+                self.navigate_along_tree(tid);
                 did_auto_follow = true;
             }
 
@@ -888,16 +1011,12 @@ impl VoxelWorldState {
                 && self.voxel_drag.is_none()
                 && (tid == self.active_id || did_auto_follow)
             {
-                let target_face = match kind {
-                    ActivityKind::Created => FaceKind::Left,
-                    ActivityKind::Modified | ActivityKind::Read => FaceKind::Right,
-                    ActivityKind::Removed | ActivityKind::Permission | ActivityKind::Rename => {
-                        FaceKind::Back
-                    }
-                    ActivityKind::Agent => FaceKind::Front,
-                };
-                if self.active_face != target_face {
-                    self.snap_to_face(target_face, 0.30);
+                if did_auto_follow || self.pipe_travel.is_some() || !self.follow_path_queue.is_empty()
+                {
+                    // Defer spin until pipe travel finishes arriving at `tid` so `set_active_immediate` never wipes it!
+                    self.pending_arrival_face = Some((tid, target_face));
+                } else if self.active_face != target_face {
+                    self.snap_to_face(target_face, 0.34);
                 }
             }
         } else if is_agent {
@@ -1673,34 +1792,62 @@ pub fn rebuild_voxel_scene_system(
         }
     }
 
-    // 5. Replay post-rebuild arrival comet pulse when Follow-AI shifted the scene & Pan Minimap to a deeper folder
-    if let Some((arrival_id, arrival_rgb, is_read)) = state.pending_arrival_pulse.take() {
-        if arrival_id == active_id {
-            state.node_heat.insert(active_id, (1.0, arrival_rgb));
-            let incoming_wps = tree
-                .node(active_id)
-                .parent
-                .and_then(|pid| state.route_map.get(&pid).cloned())
-                .map(|mut pts| {
-                    // route_map[parent] goes active(0,0) -> parent(0,y); reverse so write/create arrives FROM parent INTO active!
-                    if !is_read {
-                        pts.reverse();
-                    }
-                    pts
-                });
-            if let Some(wps) = incoming_wps {
-                for (delay_off, scale_m, glow_m) in [
-                    (0.02_f32, 1.22_f32, 5.6_f32),
-                    (0.075_f32, 0.80_f32, 3.4_f32),
-                    (0.13_f32, 0.50_f32, 1.8_f32),
-                ] {
-                    state.pending_pipe_pulses.push(PendingPipePulse {
-                        waypoints: wps.clone(),
-                        rgb: arrival_rgb,
-                        delay: delay_off,
-                        scale_mult: scale_m,
-                        glow_mult: glow_m,
+    // 5. Continue multi-hop Follow-AI pipe ride, OR replay arrival comet pulse + functional voxel face turn!
+    if !state.follow_path_queue.is_empty() && state.pipe_travel.is_none() {
+        while let Some(next_hop) = state.follow_path_queue.pop_front() {
+            if next_hop == active_id {
+                continue;
+            }
+            if let Some(wps) = state.route_map.get(&next_hop).cloned() {
+                let start_pan = state.camera_pan;
+                state.pipe_travel = Some(PipeTravelAnim::new_fast_hop(next_hop, wps, start_pan));
+                state.target_camera_pan = Vec2::ZERO;
+                state.rot_anim = None;
+                break;
+            } else {
+                // Fallback if tree changed mid-flight: jump straight to next_hop
+                state.set_active_immediate(next_hop);
+                break;
+            }
+        }
+    } else {
+        if let Some((arrival_id, arrival_rgb, is_read)) = state.pending_arrival_pulse {
+            if arrival_id == active_id {
+                state.pending_arrival_pulse = None;
+                state.node_heat.insert(active_id, (1.0, arrival_rgb));
+                let incoming_wps = tree
+                    .node(active_id)
+                    .parent
+                    .and_then(|pid| state.route_map.get(&pid).cloned())
+                    .map(|mut pts| {
+                        // route_map[parent] goes active(0,0) -> parent(0,y); reverse so write/create arrives FROM parent INTO active!
+                        if !is_read {
+                            pts.reverse();
+                        }
+                        pts
                     });
+                if let Some(wps) = incoming_wps {
+                    for (delay_off, scale_m, glow_m) in [
+                        (0.02_f32, 1.22_f32, 5.6_f32),
+                        (0.075_f32, 0.80_f32, 3.4_f32),
+                        (0.13_f32, 0.50_f32, 1.8_f32),
+                    ] {
+                        state.pending_pipe_pulses.push(PendingPipePulse {
+                            waypoints: wps.clone(),
+                            rgb: arrival_rgb,
+                            delay: delay_off,
+                            scale_mult: scale_m,
+                            glow_mult: glow_m,
+                        });
+                    }
+                }
+            }
+        }
+        if let Some((face_target_id, target_face)) = state.pending_arrival_face {
+            if face_target_id == active_id {
+                state.pending_arrival_face = None;
+                if state.auto_turn_face && state.active_face != target_face {
+                    state.snap_to_face(target_face, 0.36);
                 }
             }
         }
@@ -1817,8 +1964,14 @@ fn spawn_voxel(
                     });
                     body.spawn((
                         Mesh3d(face_mesh.clone()),
-                        MeshMaterial3d(mat),
+                        MeshMaterial3d(mat.clone()),
                         Transform::from_translation(offset).with_rotation(rot),
+                        VoxelFaceVisual {
+                            node_id,
+                            face_kind,
+                            is_active,
+                            material: mat,
+                        },
                     ));
                 }
 
@@ -2254,6 +2407,8 @@ pub fn pointer_pick_and_click_system(
     update_edge_highlights(&edges, &mut materials, state.active_id, highlight_id);
 
     if mouse_buttons.just_pressed(MouseButton::Left) {
+        state.follow_path_queue.clear();
+        state.pending_arrival_face = None;
         match hit.kind {
             HitKind::ActiveVoxel => {
                 state.rot_anim = None;
@@ -2888,15 +3043,19 @@ pub fn onboarding_hero_system(
 /// Spawns & animates live HDR comet-tail data pulses gliding inside the 90° translucent glass pipes,
 /// pulses heated voxel edges smoothly, and projects active 3D voxel callouts into screen coordinates.
 #[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)]
 pub fn animate_live_pipe_flow_system(
     mut commands: Commands,
     time: Res<Time>,
     mut state: ResMut<VoxelWorldState>,
+    mut tex_cache: ResMut<VoxelTextureCache>,
     mut orbs_q: Query<(Entity, &mut LivePipeFlowOrb, &mut Transform)>,
     edges_q: Query<&VoxelEdgeVisual>,
+    faces_q: Query<&VoxelFaceVisual>,
     cam_q: Query<(&Camera, &GlobalTransform), With<MainCamera>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    mut images: ResMut<Assets<Image>>,
 ) {
     let dt = time.delta_secs();
     let t = time.elapsed_secs();
@@ -3005,6 +3164,70 @@ pub fn animate_live_pipe_flow_system(
         }
         for nid in cooled_nodes {
             state.node_heat.remove(&nid);
+        }
+    }
+
+    // 3b. Refresh 3D voxel face textures in-place when a live file highlight arrives (zero scene flicker!)
+    if !state.pending_file_highlights.is_empty() {
+        let updates = std::mem::take(&mut state.pending_file_highlights);
+        let direct_only = state.direct_only;
+        if let Some(tree) = state.tree.clone() {
+            let mut touched_nodes: Vec<NodeId> = Vec::new();
+            for (nid, hl) in updates {
+                if nid < tree.nodes.len() {
+                    tex_cache.set_file_highlight(nid, hl, &mut images);
+                    if !touched_nodes.contains(&nid) {
+                        touched_nodes.push(nid);
+                    }
+                }
+            }
+            for fv in faces_q.iter() {
+                if touched_nodes.contains(&fv.node_id)
+                    && matches!(fv.face_kind, FaceKind::Left | FaceKind::Right | FaceKind::Back)
+                {
+                    let new_tex = tex_cache.get_face_texture(
+                        &tree,
+                        fv.node_id,
+                        fv.face_kind,
+                        fv.is_active,
+                        direct_only,
+                        &mut images,
+                    );
+                    if let Some(mat) = materials.get_mut(&fv.material) {
+                        mat.base_color_texture = Some(new_tex);
+                    }
+                }
+            }
+        }
+    }
+
+    // 3c. Illuminate active 3D voxel side panels (face_heat) so the side being used visibly lights up!
+    if !state.face_heat.is_empty() {
+        let mut cooled_faces: Vec<(NodeId, FaceKind)> = Vec::new();
+        for (&key, (heat, _)) in state.face_heat.iter_mut() {
+            *heat = (*heat - dt * 0.22).max(0.0);
+            if *heat <= 0.005 {
+                cooled_faces.push(key);
+            }
+        }
+        for fv in faces_q.iter() {
+            if let Some(&(heat, rgb)) = state.face_heat.get(&(fv.node_id, fv.face_kind)) {
+                if let Some(mat) = materials.get_mut(&fv.material) {
+                    if heat <= 0.01 {
+                        mat.base_color = Color::WHITE;
+                    } else {
+                        let pulse = 0.78 + 0.22 * (t * 6.5).sin().abs();
+                        let boost = heat * 0.58 * pulse;
+                        let r = 1.0 + (rgb[0] as f32 / 255.0) * boost;
+                        let g = 1.0 + (rgb[1] as f32 / 255.0) * boost;
+                        let b = 1.0 + (rgb[2] as f32 / 255.0) * boost;
+                        mat.base_color = Color::srgb(r, g, b);
+                    }
+                }
+            }
+        }
+        for key in cooled_faces {
+            state.face_heat.remove(&key);
         }
     }
 

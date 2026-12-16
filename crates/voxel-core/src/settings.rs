@@ -116,6 +116,10 @@ pub struct AppSettings {
     pub cache_exit_policy: CacheExitPolicy,
     /// Persisted order of widgets in the Right-Side Panel (Guide is default top).
     pub right_widget_order: Vec<RightWidgetKind>,
+    /// Follow live AI & disk activity across folders automatically (ON by default, persisted).
+    pub follow_ai_camera: bool,
+    /// Auto-turn the focused voxel to its matching functional face on edit/create/delete/read (ON by default, persisted).
+    pub auto_turn_face: bool,
 }
 
 impl Default for AppSettings {
@@ -127,6 +131,8 @@ impl Default for AppSettings {
             cache_dir: None,
             cache_exit_policy: CacheExitPolicy::Ask,
             right_widget_order: RightWidgetKind::default_order(),
+            follow_ai_camera: true,
+            auto_turn_face: true,
         }
     }
 }
@@ -197,6 +203,14 @@ impl AppSettings {
                 "right_widget_order" => {
                     settings.right_widget_order = RightWidgetKind::parse_order(val);
                 }
+                "follow_ai_camera" => {
+                    let lower = val.to_ascii_lowercase();
+                    settings.follow_ai_camera = matches!(lower.as_str(), "1" | "true" | "yes" | "on");
+                }
+                "auto_turn_face" => {
+                    let lower = val.to_ascii_lowercase();
+                    settings.auto_turn_face = matches!(lower.as_str(), "1" | "true" | "yes" | "on");
+                }
                 _ => {}
             }
         }
@@ -237,6 +251,14 @@ impl AppSettings {
         out.push_str(&format!(
             "right_widget_order = {}\n",
             RightWidgetKind::format_order(&self.right_widget_order)
+        ));
+        out.push_str(&format!(
+            "follow_ai_camera = {}\n",
+            if self.follow_ai_camera { "true" } else { "false" }
+        ));
+        out.push_str(&format!(
+            "auto_turn_face = {}\n",
+            if self.auto_turn_face { "true" } else { "false" }
         ));
         fs::write(Self::file_path(config_dir), out)
             .map_err(|e| format!("Could not save VEXPL settings: {e}"))

@@ -76,12 +76,21 @@ impl FontPack {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct LiveFileHighlight {
+    pub file_name: String,
+    pub rgb: [u8; 3],
+    pub badge: String,
+    pub face: FaceKind,
+}
+
 #[derive(Resource)]
 pub struct VoxelTextureCache {
     fonts: FontPack,
     map: HashMap<CacheKey, Handle<Image>>,
     order: VecDeque<CacheKey>,
     max_entries: usize,
+    pub active_file_highlights: HashMap<NodeId, LiveFileHighlight>,
 }
 
 impl VoxelTextureCache {
@@ -92,6 +101,7 @@ impl VoxelTextureCache {
             map: HashMap::new(),
             order: VecDeque::new(),
             max_entries: 220,
+            active_file_highlights: HashMap::new(),
         }
     }
     pub fn clear(&mut self, images: &mut Assets<Image>) {
@@ -99,6 +109,26 @@ impl VoxelTextureCache {
             images.remove(&h);
         }
         self.order.clear();
+    }
+
+    pub fn set_file_highlight(
+        &mut self,
+        node_id: NodeId,
+        highlight: LiveFileHighlight,
+        images: &mut Assets<Image>,
+    ) {
+        self.active_file_highlights.insert(node_id, highlight);
+        let stale: Vec<CacheKey> = self
+            .map
+            .keys()
+            .filter(|k| k.node_id == node_id)
+            .cloned()
+            .collect();
+        for k in stale {
+            if let Some(h) = self.map.remove(&k) {
+                images.remove(&h);
+            }
+        }
     }
 
     pub fn get_face_texture(
@@ -134,18 +164,20 @@ impl VoxelTextureCache {
         let node = tree.node(node_id);
         let accent = node.accent_rgb(direct_only);
 
+        let hl = self.active_file_highlights.get(&node_id).cloned();
+
         match face {
             FaceKind::Front => {
                 draw_front_face(&mut pix, &self.fonts, node, accent, active, direct_only);
             }
             FaceKind::Back => {
-                draw_back_face(&mut pix, &self.fonts, tree, node, accent, active);
+                draw_back_face(&mut pix, &self.fonts, tree, node, accent, active, hl.as_ref());
             }
             FaceKind::Left => {
-                draw_side_face(&mut pix, &self.fonts, tree, node, true, accent, active);
+                draw_side_face(&mut pix, &self.fonts, tree, node, true, accent, active, hl.as_ref());
             }
             FaceKind::Right => {
-                draw_side_face(&mut pix, &self.fonts, tree, node, false, accent, active);
+                draw_side_face(&mut pix, &self.fonts, tree, node, false, accent, active, hl.as_ref());
             }
             FaceKind::Top => {
                 draw_top_face(&mut pix, &self.fonts, tree, node, accent, active);
@@ -1082,20 +1114,49 @@ fn draw_back_face(
     node: &FolderNode,
     accent: [u8; 3],
     active: bool,
+    live_hl: Option<&LiveFileHighlight>,
 ) {
     let back_accent = [0xf5, 0x9e, 0x0b];
-    draw_panel_frame(pix, accent, active, Some(back_accent));
+    let frame_accent = live_hl
+        .filter(|h| h.face == FaceKind::Back)
+        .map(|h| h.rgb)
+        .unwrap_or(back_accent);
+    draw_panel_frame(pix, accent, active, Some(frame_accent));
     let s = pix.width() as f32;
     let pad = s * 0.065;
     let full_w = s - pad * 2.0;
 
+    let fname = truncate_str(&node.name, 16).to_uppercase();
     draw_eyebrow(
         pix,
         fonts,
-        "BACK · SIZE & SPECS",
-        if node.parent.is_some() { "SUBFOLDER" } else { "ROOT FOLDER" },
-        back_accent,
+        &format!("{fname} · BACK · SPECS"),
+        if let Some(hl) = live_hl.filter(|h| h.face == FaceKind::Back) {
+            &hl.badge
+        } else if node.parent.is_some() {
+            "SUBFOLDER"
+        } else {
+            "ROOT FOLDER"
+        },
+        frame_accent,
     );
+    if let Some(hl) = live_hl.filter(|h| h.face == FaceKind::Back) {
+        let by = s * 0.905;
+        let bh = s * 0.056;
+        fill_rrect(pix, pad, by, full_w, bh, 0.0, rgb_a(hl.rgb, 56));
+        stroke_rrect(pix, pad, by, full_w, bh, 0.0, 2.0, rgb_a(hl.rgb, 240));
+        draw_text(
+            pix,
+            &fonts.mono_bold,
+            s * 0.021,
+            &format!("● {} · {}", hl.badge, truncate_str(&hl.file_name, 26)),
+            pad + s * 0.020,
+            by + s * 0.015,
+            Align::Left,
+            [248, 250, 252],
+            255,
+        );
+    }
 
     // Hero size card
     let hero_y = s * 0.125;
@@ -1432,12 +1493,17 @@ fn draw_side_face(
     is_left: bool,
     accent: [u8; 3],
     active: bool,
+    live_hl: Option<&LiveFileHighlight>,
 ) {
-    let side_accent = if is_left {
+    let base_side_accent = if is_left {
         [0xa3, 0xe6, 0x35] // Electric lime for CREATE & PASTE (distinct from Top's luminous mint!)
     } else {
         [0xe2, 0xe8, 0xf0] // Crisp ice-platinum for OPEN & EDIT (VEXPL brand white, distinct from Violet/Cyan)
     };
+    let face_match = live_hl.filter(|h| {
+        (is_left && h.face == FaceKind::Left) || (!is_left && h.face == FaceKind::Right)
+    });
+    let side_accent = face_match.map(|h| h.rgb).unwrap_or(base_side_accent);
     draw_panel_frame(pix, accent, active, Some(side_accent));
     let s = pix.width() as f32;
     let pad = s * 0.065;
@@ -1451,14 +1517,16 @@ fn draw_side_face(
         siblings.get(idx + 1).copied()
     };
 
+    let fname = truncate_str(&node.name, 16).to_uppercase();
+    let side_eyebrow = if is_left {
+        format!("{fname} · LEFT · CREATE")
+    } else {
+        format!("{fname} · RIGHT · EDIT")
+    };
     draw_eyebrow(
         pix,
         fonts,
-        if is_left {
-            "<- LEFT · CREATE & SIBLINGS"
-        } else {
-            "RIGHT · OPEN & EDIT ->"
-        },
+        &side_eyebrow,
         &format!("SIB {} / {}", idx + 1, siblings.len()),
         side_accent,
     );
@@ -1564,6 +1632,23 @@ fn draw_side_face(
             );
             cy += card_h + gap;
         }
+        if let Some(hl) = live_hl.filter(|h| h.face == FaceKind::Left) {
+            let by = s * 0.605;
+            let bh = s * 0.062;
+            fill_rrect(pix, pad, by, full_w, bh, 0.0, rgb_a(hl.rgb, 64));
+            stroke_rrect(pix, pad, by, full_w, bh, 0.0, 2.2, rgb_a(hl.rgb, 245));
+            draw_text(
+                pix,
+                &fonts.mono_bold,
+                s * 0.022,
+                &format!("● {} · {}", hl.badge, truncate_str(&hl.file_name, 24)),
+                pad + s * 0.022,
+                by + s * 0.017,
+                Align::Left,
+                [248, 250, 252],
+                255,
+            );
+        }
     } else {
         // ---- RIGHT FACE: OPEN, EDIT & PREVIEW FILES ----
         draw_text(
@@ -1634,23 +1719,41 @@ fn draw_side_face(
             );
         }
 
-        // Direct files preview box
+        // Direct files preview box (illuminates the exact live-touched file in agent/action color!)
         let list_y = s * 0.468;
-        let list_h = s * 0.184;
-        fill_rrect(pix, pad, list_y, full_w, list_h, s * 0.018, rgba(15, 23, 42, 210));
-        stroke_rrect(pix, pad, list_y, full_w, list_h, s * 0.018, 1.4, rgba(148, 163, 184, 52));
+        let list_h = s * 0.194;
+        fill_rrect(pix, pad, list_y, full_w, list_h, 0.0, rgba(15, 23, 42, 218));
+        stroke_rrect(
+            pix,
+            pad,
+            list_y,
+            full_w,
+            list_h,
+            0.0,
+            if live_hl.is_some() { 2.2 } else { 1.4 },
+            if let Some(hl) = live_hl {
+                rgb_a(hl.rgb, 230)
+            } else {
+                rgba(148, 163, 184, 52)
+            },
+        );
+        let list_hdr = if let Some(hl) = live_hl {
+            format!("● LIVE ACTIVE FILE · {}", hl.badge)
+        } else {
+            "READY TO OPEN / EDIT (LEFT OPS PANEL)".to_string()
+        };
         draw_text(
             pix,
             &fonts.mono_bold,
             s * 0.020,
-            "READY TO OPEN / EDIT (LEFT OPS PANEL)",
+            &list_hdr,
             pad + s * 0.022,
             list_y + s * 0.016,
             Align::Left,
-            side_accent,
+            live_hl.map(|h| h.rgb).unwrap_or(side_accent),
             255,
         );
-        if node.top_direct_files.is_empty() {
+        if node.top_direct_files.is_empty() && live_hl.is_none() {
             draw_text(
                 pix,
                 &fonts.mono,
@@ -1663,8 +1766,71 @@ fn draw_side_face(
                 255,
             );
         } else {
-            for (idx_f, sf) in node.top_direct_files.iter().take(3).enumerate() {
-                let fy = list_y + s * 0.052 + idx_f as f32 * s * 0.040;
+            // Pin live-touched file to row 0 with a glowing bar, followed by up to 2 other top direct files
+            let mut rows_drawn = 0usize;
+            if let Some(hl) = live_hl {
+                let fy = list_y + s * 0.050;
+                let row_h = s * 0.042;
+                fill_rrect(
+                    pix,
+                    pad + s * 0.014,
+                    fy - s * 0.005,
+                    full_w - s * 0.028,
+                    row_h,
+                    0.0,
+                    rgb_a(hl.rgb, 72),
+                );
+                stroke_rrect(
+                    pix,
+                    pad + s * 0.014,
+                    fy - s * 0.005,
+                    full_w - s * 0.028,
+                    row_h,
+                    0.0,
+                    2.0,
+                    rgb_a(hl.rgb, 245),
+                );
+                fill_circle(
+                    pix,
+                    pad + s * 0.032,
+                    fy + s * 0.015,
+                    s * 0.009,
+                    rgb_a(hl.rgb, 255),
+                );
+                draw_text(
+                    pix,
+                    &fonts.sans_bold,
+                    s * 0.025,
+                    &truncate_str(&hl.file_name, 20),
+                    pad + s * 0.052,
+                    fy + s * 0.002,
+                    Align::Left,
+                    [255, 255, 255],
+                    255,
+                );
+                draw_text(
+                    pix,
+                    &fonts.mono_bold,
+                    s * 0.019,
+                    &truncate_str(&hl.badge, 12),
+                    pad + full_w - s * 0.024,
+                    fy + s * 0.005,
+                    Align::Right,
+                    hl.rgb,
+                    255,
+                );
+                rows_drawn = 1;
+            }
+            for sf in node.top_direct_files.iter() {
+                if rows_drawn >= 3 {
+                    break;
+                }
+                if let Some(hl) = live_hl {
+                    if sf.name.eq_ignore_ascii_case(&hl.file_name) {
+                        continue;
+                    }
+                }
+                let fy = list_y + s * 0.054 + rows_drawn as f32 * s * 0.042;
                 fill_circle(pix, pad + s * 0.028, fy + s * 0.013, s * 0.007, rgb_a(sf.category.rgb(), 255));
                 draw_text(
                     pix,
@@ -1688,6 +1854,7 @@ fn draw_side_face(
                     [148, 163, 184],
                     255,
                 );
+                rows_drawn += 1;
             }
         }
     }
@@ -1823,10 +1990,11 @@ fn draw_top_face(
     let pad = s * 0.065;
     let full_w = s - pad * 2.0;
 
+    let fname = truncate_str(&node.name, 16).to_uppercase();
     draw_eyebrow(
         pix,
         fonts,
-        "TOP · SUBTREE HIERARCHY",
+        &format!("{fname} · TOP · SUBTREE"),
         &format!("DEPTH +{} · {} DIRS", node.max_sub_depth, format_number(node.total_dir_count)),
         top_accent,
     );
@@ -2069,10 +2237,11 @@ fn draw_bottom_face(
     let parent = node.parent.map(|pid| tree.node(pid));
     let root = tree.root();
 
+    let fname = truncate_str(&node.name, 16).to_uppercase();
     draw_eyebrow(
         pix,
         fonts,
-        "BOTTOM · ANCHOR & PARENT",
+        &format!("{fname} · BOTTOM · ANCHOR"),
         &format!("DEPTH {} · {}", node.depth, if parent.is_some() { "SUBNODE" } else { "ROOT" }),
         bot_accent,
     );

@@ -11,8 +11,8 @@ use std::time::Duration;
 use voxel_core::classifier::map_mime_str;
 use voxel_core::integrations::{detect_mcpmount_binary, detect_winfsp_installed};
 use voxel_core::platform::{
-    FerryPeer, FolderProperties, PlatformAdapter, RustyFilesRecentFolder, SymlinkInspection,
-    TerminalKind, VirtualFolderSpec, VirtualMountEntry,
+    FerryPeer, FolderProperties, PlatformAdapter, RustyFilesLiveState, RustyFilesRecentFolder,
+    SymlinkInspection, TerminalKind, VirtualFolderSpec, VirtualMountEntry,
 };
 use voxel_core::scanner::Category;
 use winreg::enums::{HKEY_CLASSES_ROOT, HKEY_CURRENT_USER};
@@ -383,6 +383,10 @@ impl PlatformAdapter for WindowsPlatform {
 
     fn rustyfiles_active_folder(&self) -> Option<PathBuf> {
         detect_rustyfiles_active_folder()
+    }
+
+    fn rustyfiles_live_state(&self) -> RustyFilesLiveState {
+        read_rustyfiles_live_state(self.is_rustyfiles_running())
     }
 
     fn is_rustyfiles_running(&self) -> bool {
@@ -1532,6 +1536,222 @@ fn detect_rustyfiles_active_folder() -> Option<PathBuf> {
         .into_iter()
         .next()
         .map(|r| normalize_win_path(&r.path))
+}
+
+fn unescape_json_str(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            match chars.next() {
+                Some('\\') => out.push('\\'),
+                Some('"') => out.push('"'),
+                Some('/') => out.push('/'),
+                Some('n') => out.push('\n'),
+                Some('r') => out.push('\r'),
+                Some('t') => out.push('\t'),
+                Some(other) => out.push(other),
+                None => break,
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+/// Extracts all JSON string values for a given `"key":"..."` pair (lightweight zero-dep parser).
+fn extract_json_string_values(json: &str, key: &str) -> Vec<String> {
+    let needle = format!("\"{key}\"");
+    let mut out = Vec::new();
+    let mut pos = 0usize;
+    while let Some(found) = json[pos..].find(&needle) {
+        let after_key = pos + found + needle.len();
+        let rest = &json[after_key..];
+        let trimmed = rest.trim_start();
+        if let Some(after_colon) = trimmed.strip_prefix(':') {
+            let val_part = after_colon.trim_start();
+            if let Some(after_q) = val_part.strip_prefix('"') {
+                let mut escaped = false;
+                let mut end_idx = None;
+                for (i, ch) in after_q.char_indices() {
+                    if escaped {
+                        escaped = false;
+                    } else if ch == '\\' {
+                        escaped = true;
+                    } else if ch == '"' {
+                        end_idx = Some(i);
+                        break;
+                    }
+                }
+                if let Some(end) = end_idx {
+                    out.push(unescape_json_str(&after_q[..end]));
+                }
+            }
+        }
+        pos = after_key;
+    }
+    out
+}
+
+fn parse_session_panes_from_toml(raw: &str) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut in_panes = false;
+    let mut buf = String::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if !in_panes {
+            if let Some(rest) = trimmed.strip_prefix("session_panes") {
+                if let Some(eq) = rest.trim_start().strip_prefix('=') {
+                    in_panes = true;
+                    buf.push_str(eq);
+                    if eq.contains(']') {
+                        break;
+                    }
+                }
+            }
+        } else {
+            buf.push(' ');
+            buf.push_str(trimmed);
+            if trimmed.contains(']') {
+                break;
+            }
+        }
+    }
+    let mut chars = buf.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\'' || c == '"' {
+            let q = c;
+            let mut s = String::new();
+            while let Some(ch) = chars.next() {
+                if q == '"' && ch == '\\' {
+                    if let Some(esc) = chars.next() {
+                        s.push(esc);
+                    }
+                } else if ch == q {
+                    break;
+                } else {
+                    s.push(ch);
+                }
+            }
+            if !s.is_empty() {
+                let pb = normalize_win_path(Path::new(&s));
+                if pb.is_dir() {
+                    out.push(pb);
+                }
+            }
+        }
+    }
+    out
+}
+
+fn read_rustyfiles_live_state(is_running: bool) -> RustyFilesLiveState {
+    let mut state = RustyFilesLiveState::default();
+
+    let raw_toml = std::env::var("APPDATA")
+        .ok()
+        .map(|r| PathBuf::from(r).join("rustyfiles").join("settings.toml"))
+        .and_then(|p| fs::read_to_string(p).ok());
+
+    let state_api_enabled = raw_toml.as_deref().map_or(false, |raw| {
+        raw.lines().any(|l| {
+            let t = l.trim();
+            t.starts_with("state_api")
+                && t.split_once('=')
+                    .map_or(false, |(_, v)| v.trim().eq_ignore_ascii_case("true"))
+        })
+    });
+
+    // 1. Live `rustyfiles --state` JSON when user opted in via RustyFiles Settings > Advanced > "Let scripts read the open folders"
+    if is_running && state_api_enabled {
+        if let Some(exe) = find_rustyfiles_exe() {
+            if let Ok(out) = Command::new(&exe)
+                .arg("--state")
+                .creation_flags(CREATE_NO_WINDOW)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .output()
+            {
+                if out.status.success() {
+                    let json = String::from_utf8_lossy(&out.stdout);
+                    if !json.contains("\"error\"") && json.contains("\"version\"") {
+                        state.state_api_live = true;
+                        let mut paths: Vec<PathBuf> = Vec::new();
+                        for key in ["folder", "path", "left", "right", "secondary"] {
+                            for raw_p in extract_json_string_values(&json, key) {
+                                let pb = normalize_win_path(Path::new(&raw_p));
+                                if pb.is_dir()
+                                    && !paths
+                                        .iter()
+                                        .any(|e| e.as_os_str().eq_ignore_ascii_case(pb.as_os_str()))
+                                {
+                                    paths.push(pb);
+                                }
+                            }
+                        }
+                        if let Some(first) = paths.first().cloned() {
+                            state.left_pane = Some(first);
+                        }
+                        if let Some(right_explicit) = extract_json_string_values(&json, "right")
+                            .into_iter()
+                            .chain(extract_json_string_values(&json, "secondary"))
+                            .chain(extract_json_string_values(&json, "other_pane"))
+                            .map(|s| normalize_win_path(Path::new(&s)))
+                            .find(|p| p.is_dir())
+                        {
+                            state.right_pane = Some(right_explicit);
+                        } else if paths.len() >= 2 && json.contains("\"panes\"") {
+                            state.right_pane = Some(paths[1].clone());
+                        }
+                        if json.contains("\"active_pane\":1")
+                            || json.contains("\"active_pane\":\"right\"")
+                            || json.contains("\"focused_pane\":1")
+                            || json.contains("\"focused_pane\":\"right\"")
+                        {
+                            state.active_pane = 1;
+                        }
+                        state.tabs = paths;
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Fallback / supplement from RustyFiles `settings.toml` (`session_tabs`, `session_active`, `session_panes`)
+    if let Some(ref raw) = raw_toml {
+        let (active_idx, tabs) = parse_session_from_toml(raw);
+        let panes = parse_session_panes_from_toml(raw);
+        if state.left_pane.is_none() {
+            if !tabs.is_empty() {
+                let idx = active_idx.min(tabs.len() - 1);
+                state.left_pane = tabs[idx].clone();
+            }
+        }
+        if state.right_pane.is_none() {
+            if let Some(second) = panes.iter().find(|p| {
+                state
+                    .left_pane
+                    .as_ref()
+                    .map_or(true, |l| !l.as_os_str().eq_ignore_ascii_case(p.as_os_str()))
+            }) {
+                state.right_pane = Some(second.clone());
+            }
+        }
+        if state.tabs.is_empty() {
+            for t in tabs.into_iter().flatten() {
+                if t.is_dir()
+                    && !state
+                        .tabs
+                        .iter()
+                        .any(|e| e.as_os_str().eq_ignore_ascii_case(t.as_os_str()))
+                {
+                    state.tabs.push(t);
+                }
+            }
+        }
+    }
+
+    state
 }
 
 fn read_rustyfiles_accent_color() -> Option<[u8; 3]> {

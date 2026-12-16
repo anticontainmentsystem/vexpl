@@ -28,6 +28,17 @@ pub struct VirtualMountEntry {
     pub badge: String,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct RustyFilesLiveState {
+    /// True when RustyFiles `Settings > Advanced > "Let scripts read the open folders"` is ON and `--state` returned live JSON
+    pub state_api_live: bool,
+    pub left_pane: Option<PathBuf>,
+    pub right_pane: Option<PathBuf>,
+    /// 0 = left/single pane active, 1 = right pane active
+    pub active_pane: u8,
+    pub tabs: Vec<PathBuf>,
+}
+
 #[derive(Debug, Clone)]
 pub struct RustyFilesRecentFolder {
     pub path: PathBuf,
@@ -166,6 +177,9 @@ pub trait PlatformAdapter: Send + Sync + 'static {
     }
     fn rustyfiles_active_folder(&self) -> Option<PathBuf> {
         None
+    }
+    fn rustyfiles_live_state(&self) -> RustyFilesLiveState {
+        RustyFilesLiveState::default()
     }
     fn is_rustyfiles_running(&self) -> bool {
         false

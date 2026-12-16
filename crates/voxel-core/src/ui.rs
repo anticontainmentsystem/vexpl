@@ -23,8 +23,8 @@ use crate::vault::{
     shield_gitignore, vault_dir, FolderSecretAudit, SecretEntry, SecretGroup, ALL_SECRET_GROUPS,
 };
 use crate::platform::{
-    FerryPeer, FolderProperties, PlatformAdapter, PlatformHandle, RustyFilesRecentFolder,
-    TerminalKind, VirtualFolderSpec, VirtualMountEntry,
+    FerryPeer, FolderProperties, PlatformAdapter, PlatformHandle, RustyFilesLiveState,
+    RustyFilesRecentFolder, TerminalKind, VirtualFolderSpec, VirtualMountEntry,
 };
 use crate::scanner::{
     format_bytes, format_datetime, format_number, list_direct_files, nat_cmp, truncate_str,
@@ -271,6 +271,10 @@ pub struct UiState {
     pub rf_accent_rgb: Option<[u8; 3]>,
     pub last_rf_theme_poll: f64,
     pub rf_recent_cache: Vec<RustyFilesRecentFolder>,
+    pub rf_live_state: RustyFilesLiveState,
+    pub rf_live_state_poll: f64,
+    /// 0 = Active Pane, 1 = Left Pane Only, 2 = Right Pane Only
+    pub rf_pane_follow_mode: u8,
     pub rf_dialog_folders: Vec<(String, PathBuf)>,
     pub rf_ferry_peers: Vec<FerryPeer>,
     pub async_msg_tx: Sender<(String, bool)>,
@@ -513,6 +517,9 @@ impl UiState {
             rf_accent_rgb,
             last_rf_theme_poll: -10.0,
             rf_recent_cache: rf_recents,
+            rf_live_state: RustyFilesLiveState::default(),
+            rf_live_state_poll: -10.0,
+            rf_pane_follow_mode: 0,
             rf_dialog_folders,
             rf_ferry_peers,
             async_msg_tx,
@@ -558,6 +565,13 @@ impl UiState {
         cfg.cache_dir = self.cache_dir.clone();
         cfg.cache_exit_policy = self.cache_exit_policy;
         cfg.right_widget_order = self.right_widget_order.clone();
+        let _ = cfg.save(config_dir);
+    }
+
+    pub fn persist_live_toggles(&self, config_dir: &Path, follow_ai: bool, auto_turn: bool) {
+        let mut cfg = AppSettings::load(config_dir);
+        cfg.follow_ai_camera = follow_ai;
+        cfg.auto_turn_face = auto_turn;
         let _ = cfg.save(config_dir);
     }
 
@@ -959,6 +973,15 @@ pub fn render_hud_system(
         }
     }
 
+    // Refresh RustyFiles live panes & tabs snapshot (read-only) when RustyFiles tab is open or Follow is active
+    if ui.rustyfiles_exe.is_some()
+        && ((ui.drawer_open && ui.drawer_tab == DrawerTab::RustyFiles) || ui.follow_rustyfiles)
+        && (now - ui.rf_live_state_poll) > 0.85
+    {
+        ui.rf_live_state_poll = now;
+        ui.rf_live_state = platform.0.rustyfiles_live_state();
+    }
+
     // Live "Follow RustyFiles" camera sync (RustyFiles -> VEXPL, polls every 0.25s with anti-loop suppression)
     if ui.follow_rustyfiles
         && ui.rustyfiles_exe.is_some()
@@ -967,7 +990,35 @@ pub fn render_hud_system(
         && (now - ui.last_rf_poll_time) > 0.25
     {
         ui.last_rf_poll_time = now;
-        if let Some(active_rf_path) = platform.0.rustyfiles_active_folder() {
+        let active_rf_opt = match ui.rf_pane_follow_mode {
+            1 => ui
+                .rf_live_state
+                .left_pane
+                .clone()
+                .or_else(|| platform.0.rustyfiles_active_folder()),
+            2 => ui
+                .rf_live_state
+                .right_pane
+                .clone()
+                .or_else(|| ui.rf_live_state.left_pane.clone())
+                .or_else(|| platform.0.rustyfiles_active_folder()),
+            _ => {
+                if ui.rf_live_state.state_api_live {
+                    if ui.rf_live_state.active_pane == 1 {
+                        ui.rf_live_state
+                            .right_pane
+                            .clone()
+                            .or_else(|| ui.rf_live_state.left_pane.clone())
+                    } else {
+                        ui.rf_live_state.left_pane.clone()
+                    }
+                    .or_else(|| platform.0.rustyfiles_active_folder())
+                } else {
+                    platform.0.rustyfiles_active_folder()
+                }
+            }
+        };
+        if let Some(active_rf_path) = active_rf_opt {
             let active_norm = normalize_path_cmp(&active_rf_path);
             let prev_norm = ui
                 .last_rf_seen_path
@@ -1686,6 +1737,11 @@ pub fn render_hud_system(
                     .clicked()
                     {
                         state.follow_ai_camera = !state.follow_ai_camera;
+                        ui.persist_live_toggles(
+                            &platform.0.config_dir(),
+                            state.follow_ai_camera,
+                            state.auto_turn_face,
+                        );
                         m.close_menu();
                     }
                     if m.button(if state.auto_turn_face {
@@ -1696,6 +1752,11 @@ pub fn render_hud_system(
                     .clicked()
                     {
                         state.auto_turn_face = !state.auto_turn_face;
+                        ui.persist_live_toggles(
+                            &platform.0.config_dir(),
+                            state.follow_ai_camera,
+                            state.auto_turn_face,
+                        );
                         m.close_menu();
                     }
                     if m.button("⚙ Watchdog Manager…").clicked() {
@@ -3095,11 +3156,29 @@ pub fn render_hud_system(
                                                 );
                                             });
                                             card.add_space(4.0);
-                                            card.checkbox(&mut state.follow_ai_camera, "⌖ Follow AI Camera");
-                                            card.checkbox(
-                                                &mut state.auto_turn_face,
-                                                "↻ Auto-Turn Voxel Face",
-                                            );
+                                            if card
+                                                .checkbox(&mut state.follow_ai_camera, "⌖ Follow AI Camera")
+                                                .changed()
+                                            {
+                                                ui.persist_live_toggles(
+                                                    &platform.0.config_dir(),
+                                                    state.follow_ai_camera,
+                                                    state.auto_turn_face,
+                                                );
+                                            }
+                                            if card
+                                                .checkbox(
+                                                    &mut state.auto_turn_face,
+                                                    "↻ Auto-Turn Voxel Face",
+                                                )
+                                                .changed()
+                                            {
+                                                ui.persist_live_toggles(
+                                                    &platform.0.config_dir(),
+                                                    state.follow_ai_camera,
+                                                    state.auto_turn_face,
+                                                );
+                                            }
                                             card.checkbox(
                                                 &mut ui.show_telemetry_terminal,
                                                 "■ Live Telemetry Console",
@@ -5740,6 +5819,195 @@ pub fn render_hud_system(
                                         .color(c32(52, 211, 153, 255)),
                                 );
                                 sc.add_space(6.0);
+
+                                // 0. Live Dual Panes & Open Tabs (Read-Only State Reader)
+                                egui::Frame::NONE
+                                    .fill(c32(10, 16, 27, 224))
+                                    .stroke(egui::Stroke::new(1.0_f32, c32(56, 189, 248, 130)))
+                                    .corner_radius(egui::CornerRadius::ZERO)
+                                    .inner_margin(egui::Margin::same(10))
+                                    .show(sc, |card| {
+                                        card.set_width(card_inner_w);
+                                        card.horizontal(|h| {
+                                            h.label(
+                                                egui::RichText::new("■ RUSTYFILES LIVE PANES & TABS")
+                                                    .monospace()
+                                                    .size(10.0)
+                                                    .strong()
+                                                    .color(c32(56, 189, 248, 255)),
+                                            );
+                                            h.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |r| {
+                                                    if r.small_button("↻")
+                                                        .on_hover_text("Refresh RustyFiles live panes & tabs")
+                                                        .clicked()
+                                                    {
+                                                        ui.rf_live_state =
+                                                            platform.0.rustyfiles_live_state();
+                                                        ui.rf_live_state_poll = now;
+                                                    }
+                                                    let (badge, col) = if ui.rf_live_state.state_api_live {
+                                                        ("● STATE API LIVE", c32(52, 211, 153, 255))
+                                                    } else {
+                                                        ("○ SESSION FILE", c32(148, 163, 184, 255))
+                                                    };
+                                                    r.label(
+                                                        egui::RichText::new(badge)
+                                                            .monospace()
+                                                            .size(9.0)
+                                                            .color(col),
+                                                    );
+                                                },
+                                            );
+                                        });
+                                        card.add_space(4.0);
+
+                                        let mut jump_rf_path: Option<PathBuf> = None;
+                                        let left_p = ui.rf_live_state.left_pane.clone();
+                                        let right_p = ui.rf_live_state.right_pane.clone();
+                                        let active_pane = ui.rf_live_state.active_pane;
+
+                                        if left_p.is_none() && right_p.is_none() {
+                                            card.label(
+                                                egui::RichText::new(
+                                                    "Open a folder in RustyFiles to see its live panes & tabs here (read-only).",
+                                                )
+                                                .size(10.0)
+                                                .color(c32(148, 163, 184, 255)),
+                                            );
+                                        } else {
+                                            for (tag, pane_idx, path_opt) in [
+                                                ("[L]", 0u8, left_p),
+                                                ("[R]", 1u8, right_p),
+                                            ] {
+                                                if let Some(p) = path_opt {
+                                                    let is_act = active_pane == pane_idx;
+                                                    let disp = truncate_str(
+                                                        &p.to_string_lossy(),
+                                                        34,
+                                                    );
+                                                    card.horizontal(|r| {
+                                                        r.label(
+                                                            egui::RichText::new(tag)
+                                                                .monospace()
+                                                                .strong()
+                                                                .size(10.0)
+                                                                .color(if is_act {
+                                                                    c32(52, 211, 153, 255)
+                                                                } else {
+                                                                    c32(56, 189, 248, 255)
+                                                                }),
+                                                        );
+                                                        if r.button(
+                                                            egui::RichText::new(disp)
+                                                                .monospace()
+                                                                .size(10.0),
+                                                        )
+                                                        .on_hover_text(format!(
+                                                            "Jump VEXPL to {}",
+                                                            p.display()
+                                                        ))
+                                                        .clicked()
+                                                        {
+                                                            jump_rf_path = Some(p.clone());
+                                                        }
+                                                        if is_act {
+                                                            r.label(
+                                                                egui::RichText::new("●")
+                                                                    .size(9.0)
+                                                                    .color(c32(52, 211, 153, 255)),
+                                                            );
+                                                        }
+                                                    });
+                                                }
+                                            }
+                                        }
+
+                                        card.add_space(3.0);
+                                        card.horizontal_wrapped(|h| {
+                                            h.label(
+                                                egui::RichText::new("Follow:")
+                                                    .monospace()
+                                                    .size(9.5)
+                                                    .color(c32(148, 163, 184, 255)),
+                                            );
+                                            for (mode, lbl) in [
+                                                (0u8, "Active Pane"),
+                                                (1u8, "Left Only"),
+                                                (2u8, "Right Only"),
+                                            ] {
+                                                if h.selectable_label(
+                                                    ui.rf_pane_follow_mode == mode,
+                                                    egui::RichText::new(lbl).size(10.0),
+                                                )
+                                                .clicked()
+                                                {
+                                                    ui.rf_pane_follow_mode = mode;
+                                                    ui.last_rf_seen_path = None;
+                                                    ui.last_rf_poll_time = -10.0;
+                                                }
+                                            }
+                                        });
+
+                                        if !ui.rf_live_state.tabs.is_empty() {
+                                            card.add_space(3.0);
+                                            card.horizontal_wrapped(|h| {
+                                                h.label(
+                                                    egui::RichText::new(format!(
+                                                        "Tabs ({}):",
+                                                        ui.rf_live_state.tabs.len()
+                                                    ))
+                                                    .monospace()
+                                                    .size(9.5)
+                                                    .color(c32(148, 163, 184, 255)),
+                                                );
+                                                for tab_p in ui.rf_live_state.tabs.iter().take(6) {
+                                                    let tname = tab_p
+                                                        .file_name()
+                                                        .map(|n| n.to_string_lossy().to_string())
+                                                        .unwrap_or_else(|| {
+                                                            tab_p.to_string_lossy().to_string()
+                                                        });
+                                                    if h.small_button(truncate_str(&tname, 16))
+                                                        .on_hover_text(format!(
+                                                            "Jump VEXPL to tab: {}",
+                                                            tab_p.display()
+                                                        ))
+                                                        .clicked()
+                                                    {
+                                                        jump_rf_path = Some(tab_p.clone());
+                                                    }
+                                                }
+                                            });
+                                        }
+
+                                        if !ui.rf_live_state.state_api_live {
+                                            card.add_space(3.0);
+                                            card.label(
+                                                egui::RichText::new(
+                                                    "Tip: Turn on RustyFiles Settings > Advanced > \"Let scripts read the open folders\" for instant live dual-pane & tab switching (read-only).",
+                                                )
+                                                .size(9.2)
+                                                .color(c32(148, 163, 184, 210)),
+                                            );
+                                        }
+
+                                        if let Some(jp) = jump_rf_path {
+                                            let jp_norm = normalize_path_cmp(&jp);
+                                            if let Some(nid) = tree
+                                                .nodes
+                                                .iter()
+                                                .find(|n| normalize_path_cmp(&n.full_path) == jp_norm)
+                                                .map(|n| n.id)
+                                            {
+                                                state.navigate_along_tree(nid);
+                                            } else {
+                                                pending_set_root = Some(jp);
+                                            }
+                                        }
+                                    });
+                                sc.add_space(8.0);
 
                                 // 1. Two-Way Live Directory Sync (VEXPL <-> RustyFiles) & Theme Sync
                                 egui::Frame::NONE
@@ -8962,6 +9230,8 @@ fn apply_new_root(
             cache_dir: ui.cache_dir.clone(),
             cache_exit_policy: ui.cache_exit_policy,
             right_widget_order: ui.right_widget_order.clone(),
+            follow_ai_camera: state.follow_ai_camera,
+            auto_turn_face: state.auto_turn_face,
         };
         let _ = cfg.save(&cfg_dir);
     }

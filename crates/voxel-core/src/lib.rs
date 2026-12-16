@@ -107,6 +107,8 @@ pub fn run_app(platform: Arc<dyn PlatformAdapter>) {
 
     let mut world_state = VoxelWorldState::default();
     world_state.watchdog = watchdog::WatchdogEngine::load(&cfg_dir);
+    world_state.follow_ai_camera = app_settings.follow_ai_camera;
+    world_state.auto_turn_face = app_settings.auto_turn_face;
     world_state.is_scanning = initial_root.is_some();
     if app_settings.cache_enabled {
         if let Some(ref root) = initial_root {
