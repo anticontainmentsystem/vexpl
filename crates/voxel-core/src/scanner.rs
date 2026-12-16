@@ -1111,7 +1111,7 @@ pub fn list_direct_files(
     out
 }
 
-/* ---------------- Real-Time OS Filesystem Watcher (Hot Update) ---------------- */
+/* ---------------- Real-Time OS Filesystem Watcher ---------------- */
 
 pub enum WatcherCommand {
     Rescan {

@@ -205,15 +205,8 @@ pub fn run_app(platform: Arc<dyn PlatformAdapter>) {
     }
 
     let title = match &initial_root {
-        Some(rp) => format!(
-            "VEXPL [{}] · {} (Rust + Live Hot Update)",
-            platform.os_name(),
-            rp.display()
-        ),
-        None => format!(
-            "VEXPL [{}] · Welcome — Choose Root Folder",
-            platform.os_name()
-        ),
+        Some(rp) => format!("VEXPL · {}", rp.display()),
+        None => "VEXPL · Welcome".to_string(),
     };
 
     // Start cleanly at 1280x720 on all native Windows & Linux desktops (safe even on 1366x768 laptops!).
@@ -685,11 +678,7 @@ fn poll_hot_updates_system(
     let was_initialized = state.tree.is_some();
 
     if let Ok(mut win) = windows.get_single_mut() {
-        win.title = format!(
-            "VEXPL [{}] · {} (Rust + Live Hot Update)",
-            platform.0.os_name(),
-            new_tree.root_path.display()
-        );
+        win.title = format!("VEXPL · {}", new_tree.root_path.display());
     }
     ui.record_recent_root(&new_tree.root_path);
 

@@ -3614,7 +3614,7 @@ pub(super) fn render_modals(
                 w.add_space(8.0);
                 w.label(
                     egui::RichText::new(format!(
-                        "Platform: {}\nRoot: {}\nRegistered AI Agents: {}\nWatchdog: {} ({} alerts)\nLive Hot Updates: {}\nEngine: Rust + Bevy 0.15 + egui + notify",
+                        "Platform: {}\nRoot: {}\nRegistered AI Agents: {}\nWatchdog: {} ({} alerts)\nFolder Syncs: {}\nEngine: Rust + Bevy 0.15 + egui + notify",
                         platform.0.os_name(),
                         current_root_path.display(),
                         ui.registered_agents.len(),

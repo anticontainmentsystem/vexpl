@@ -254,7 +254,7 @@ pub fn render_hud_system(
         }
     }
 
-    // Auto-record new status toasts & live hot-updates into the Right Notifications panel
+    // Auto-record new status toasts & live folder syncs into the Right Notifications panel
     if let Some((ref msg, ts, is_err)) = state.status_toast {
         let already = ui
             .last_toast_recorded
@@ -268,7 +268,7 @@ pub fn render_hud_system(
     if state.hot_update_count > ui.last_hot_update_recorded {
         ui.last_hot_update_recorded = state.hot_update_count;
         ui.push_notification(
-            format!("Live hot-update #{} synced from disk", state.hot_update_count),
+            format!("Folder sync #{} refreshed from disk", state.hot_update_count),
             false,
         );
     }
@@ -2052,9 +2052,9 @@ pub fn render_hud_system(
                                 .send(WatcherCommand::SetWatchPaused(ui.live_watch_paused));
                             state.status_toast = Some((
                                 if ui.live_watch_paused {
-                                    "Paused automatic filesystem hot-updates".to_string()
+                                    "Paused automatic folder watching".to_string()
                                 } else {
-                                    "Resumed automatic filesystem hot-updates".to_string()
+                                    "Resumed automatic folder watching".to_string()
                                 },
                                 now,
                                 false,
@@ -2149,7 +2149,7 @@ pub fn render_hud_system(
                     );
                     tip.label(
                         egui::RichText::new(format!(
-                            "Engine: {watcher_engine}\nRoot: {}\nLast scan: {}ms · Hot updates: {} (last: {last_upd_str})",
+                            "Engine: {watcher_engine}\nRoot: {}\nLast scan: {}ms · Disk syncs: {} (last: {last_upd_str})",
                             tree.root_path.display(),
                             tree.scan_duration_ms,
                             state.hot_update_count
