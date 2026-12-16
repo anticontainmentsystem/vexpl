@@ -408,9 +408,14 @@ fn handle_client(
             let agent = json_get_str(body, "agent").unwrap_or_else(|| "Agent".to_string());
             let action = json_get_str(body, "action").unwrap_or_else(|| "agent".to_string());
             let kind = match action.to_ascii_lowercase().as_str() {
-                "create" | "created" | "add" | "write" => ActivityKind::Created,
-                "delete" | "remove" | "removed" => ActivityKind::Removed,
-                "modify" | "modified" | "edit" | "edited" => ActivityKind::Modified,
+                "create" | "created" | "add" | "new" => ActivityKind::Created,
+                "delete" | "remove" | "removed" | "rm" => ActivityKind::Removed,
+                "read" | "reading" | "inspect" | "scan" | "view" => ActivityKind::Read,
+                "rename" | "renamed" | "move" | "mv" => ActivityKind::Rename,
+                "perm" | "permission" | "chmod" | "attrib" | "metadata" => {
+                    ActivityKind::Permission
+                }
+                "modify" | "modified" | "edit" | "edited" | "write" => ActivityKind::Modified,
                 _ => ActivityKind::Agent,
             };
             let _ = tx.send(AgentBridgeEvent::Activity {

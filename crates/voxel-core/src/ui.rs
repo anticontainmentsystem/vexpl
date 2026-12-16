@@ -224,6 +224,12 @@ pub struct UiState {
     pub md_editor_content: String,
     pub md_editor_dirty: bool,
     pub md_editor_view_mode: u8, // 0 = Split, 1 = Edit, 2 = Preview
+    // VEXPL-Owned Live Telemetry Terminal & Root-Up Watchdog Manager UI state
+    pub show_telemetry_terminal: bool,
+    pub telemetry_filter: u8, // 0=All, 1=Agents, 2=Disk, 3=Writes, 4=Deletes, 5=Perms, 6=Alerts
+    pub show_watchdog_manager: bool,
+    pub watchdog_new_pattern: String,
+    pub watchdog_new_muted: String,
     // Dedicated Encrypted Secrets Vault (Git / .env / AI API Keys / MCP) state
     pub vault_loaded: bool,
     pub vault_entries: Vec<SecretEntry>,
@@ -455,6 +461,11 @@ impl UiState {
             md_editor_content: String::new(),
             md_editor_dirty: false,
             md_editor_view_mode: 0,
+            show_telemetry_terminal: true,
+            telemetry_filter: 0,
+            show_watchdog_manager: false,
+            watchdog_new_pattern: String::new(),
+            watchdog_new_muted: String::new(),
             vault_loaded: false,
             vault_entries: Vec::new(),
             vault_selected_keys: Vec::new(),
@@ -1100,6 +1111,7 @@ pub fn render_hud_system(
         || ui.show_virtual_folders_modal
         || ui.show_cache_manager
         || ui.show_exit_cache_prompt
+        || ui.show_watchdog_manager
         || ui.md_editor_path.is_some()
         || ui.show_help_controls
         || ui.show_about_modal;
@@ -1357,6 +1369,24 @@ pub fn render_hud_system(
                         .clicked()
                     {
                         pending_actions.push(Action::RescanDisk);
+                        m.close_menu();
+                    }
+
+                    let unack_wd = state.watchdog.unacknowledged_count();
+                    let wd_menu_lbl = if unack_wd > 0 {
+                        format!("⚙ Watchdog Manager…  [{unack_wd} ALERT]")
+                    } else if state.watchdog.config.enabled {
+                        "⚙ Watchdog Manager…  [ON]".to_string()
+                    } else {
+                        "⚙ Watchdog Manager…  [OFF]".to_string()
+                    };
+                    if m.button(wd_menu_lbl)
+                        .on_hover_text(
+                            "Root-Up Watchdog Manager: sensitive file rules, permission alerts, multi-agent collision guard, hotspot loops & protected folders",
+                        )
+                        .clicked()
+                    {
+                        ui.show_watchdog_manager = true;
                         m.close_menu();
                     }
 
@@ -2366,6 +2396,16 @@ pub fn render_hud_system(
                             m.close_menu();
                         }
                         m.separator();
+                        if m.button(if state.watchdog.config.enabled {
+                            "⚙ Watchdog Manager… [ON]"
+                        } else {
+                            "⚙ Watchdog Manager… [OFF]"
+                        })
+                        .clicked()
+                        {
+                            ui.show_watchdog_manager = true;
+                            m.close_menu();
+                        }
                         if m.button(if ui.cache_enabled {
                             "⚙ Cache Manager… [ON]"
                         } else {
@@ -2526,6 +2566,122 @@ pub fn render_hud_system(
                             ui.rustyfiles_addon_installed =
                                 platform.0.is_installed_as_rustyfiles_addon();
                         }
+                    }
+
+                    let unack_wd = state.watchdog.unacknowledged_count();
+                    let wd_btn_lbl = if unack_wd > 0 {
+                        format!("⚠ Watchdog ({unack_wd})")
+                    } else {
+                        "⚙ Watchdog".to_string()
+                    };
+                    let wd_btn = egui::Button::new(
+                        egui::RichText::new(wd_btn_lbl)
+                            .strong()
+                            .color(if unack_wd > 0 {
+                                c32(254, 226, 226, 255)
+                            } else {
+                                c32(203, 213, 225, 255)
+                            }),
+                    )
+                    .fill(if unack_wd > 0 {
+                        c32(185, 28, 28, 175)
+                    } else if ui.show_watchdog_manager {
+                        c32(249, 115, 22, 65)
+                    } else {
+                        c32(30, 41, 59, 195)
+                    })
+                    .stroke(egui::Stroke::new(
+                        1.0_f32,
+                        if unack_wd > 0 {
+                            c32(248, 113, 113, 220)
+                        } else {
+                            c32(148, 163, 184, 95)
+                        },
+                    ));
+                    if right
+                        .add(wd_btn)
+                        .on_hover_text("Open Root-Up Watchdog Manager (sensitive files, permissions, multi-agent collisions, hotspots & protected folders)")
+                        .clicked()
+                    {
+                        ui.show_watchdog_manager = !ui.show_watchdog_manager;
+                    }
+
+                    let log_btn = egui::Button::new(
+                        egui::RichText::new("■ Log")
+                            .strong()
+                            .color(if ui.show_telemetry_terminal {
+                                c32(127, 227, 181, 255)
+                            } else {
+                                c32(148, 163, 184, 255)
+                            }),
+                    )
+                    .fill(if ui.show_telemetry_terminal {
+                        c32(127, 227, 181, 48)
+                    } else {
+                        c32(30, 41, 59, 195)
+                    })
+                    .stroke(egui::Stroke::new(
+                        1.0_f32,
+                        if ui.show_telemetry_terminal {
+                            c32(127, 227, 181, 155)
+                        } else {
+                            c32(148, 163, 184, 80)
+                        },
+                    ));
+                    if right
+                        .add(log_btn)
+                        .on_hover_text("Toggle VEXPL Live Telemetry Terminal (OS disk + multi-agent truth feed)")
+                        .clicked()
+                    {
+                        ui.show_telemetry_terminal = !ui.show_telemetry_terminal;
+                    }
+
+                    let auto_face_btn = egui::Button::new(
+                        egui::RichText::new("↻ Auto-Face")
+                            .size(10.5)
+                            .color(if state.auto_turn_face {
+                                c32(253, 230, 138, 255)
+                            } else {
+                                c32(148, 163, 184, 255)
+                            }),
+                    )
+                    .fill(if state.auto_turn_face {
+                        c32(245, 158, 11, 68)
+                    } else {
+                        c32(30, 41, 59, 185)
+                    });
+                    if right
+                        .add(auto_face_btn)
+                        .on_hover_text(
+                            "Auto-turn the focused voxel to match incoming events (Create->Left, Edit->Right, Delete/Perm->Back)",
+                        )
+                        .clicked()
+                    {
+                        state.auto_turn_face = !state.auto_turn_face;
+                    }
+
+                    let follow_ai_btn = egui::Button::new(
+                        egui::RichText::new("⌖ Follow AI")
+                            .size(10.5)
+                            .color(if state.follow_ai_camera {
+                                c32(233, 213, 255, 255)
+                            } else {
+                                c32(148, 163, 184, 255)
+                            }),
+                    )
+                    .fill(if state.follow_ai_camera {
+                        c32(192, 132, 252, 78)
+                    } else {
+                        c32(30, 41, 59, 185)
+                    });
+                    if right
+                        .add(follow_ai_btn)
+                        .on_hover_text(
+                            "Smoothly glide the 3D camera along the pipes to whichever folder a connected AI agent is working in",
+                        )
+                        .clicked()
+                    {
+                        state.follow_ai_camera = !state.follow_ai_camera;
                     }
 
                     let vault_btn = egui::Button::new(
@@ -7661,6 +7817,350 @@ pub fn render_hud_system(
             });
     }
 
+    /* ---------------- 6b. FLOATING 3D VOXEL ACTIVITY CALLOUTS & OFF-SCREEN EDGE RADAR ---------------- */
+    if !state.projected_callouts.is_empty() && !modal_open {
+        let callouts = state.projected_callouts.clone();
+        let mut stack_per_node: HashMap<NodeId, usize> = HashMap::new();
+        let mut off_screen_items = Vec::new();
+
+        for c in &callouts {
+            if c.on_screen {
+                let stack_idx = *stack_per_node.entry(c.node_id).or_insert(0);
+                *stack_per_node.entry(c.node_id).or_insert(0) += 1;
+                let a = (c.alpha * 245.0).clamp(40.0, 245.0) as u8;
+                let border_a = (c.alpha * 230.0).clamp(40.0, 230.0) as u8;
+                let pos = egui::pos2(
+                    (c.screen_pos.x - 86.0).max(8.0),
+                    (c.screen_pos.y - 34.0 - (stack_idx as f32) * 32.0).max(66.0),
+                );
+                egui::Area::new(egui::Id::new(("voxel_callout", c.node_id, stack_idx)))
+                    .fixed_pos(pos)
+                    .order(egui::Order::Foreground)
+                    .show(ctx, |area| {
+                        let fill_col = if c.is_alert {
+                            c32(45, 10, 14, a)
+                        } else {
+                            c32(8, 14, 24, a)
+                        };
+                        let resp = egui::Frame::NONE
+                            .fill(fill_col)
+                            .corner_radius(egui::CornerRadius::ZERO)
+                            .stroke(egui::Stroke::new(
+                                1.2_f32,
+                                c32(c.rgb[0], c.rgb[1], c.rgb[2], border_a),
+                            ))
+                            .inner_margin(egui::Margin::symmetric(7, 4))
+                            .show(area, |box_ui| {
+                                box_ui.horizontal(|h| {
+                                    h.spacing_mut().item_spacing = egui::vec2(5.0, 0.0);
+                                    h.label(
+                                        egui::RichText::new(format!("[{}]", c.callsign))
+                                            .monospace()
+                                            .strong()
+                                            .size(9.5)
+                                            .color(c32(c.rgb[0], c.rgb[1], c.rgb[2], a)),
+                                    );
+                                    h.label(
+                                        egui::RichText::new(&c.action_label)
+                                            .monospace()
+                                            .strong()
+                                            .size(9.5)
+                                            .color(c32(248, 250, 252, a)),
+                                    );
+                                    h.label(
+                                        egui::RichText::new(truncate_str(&c.file_label, 22))
+                                            .monospace()
+                                            .size(9.5)
+                                            .color(c32(203, 213, 225, a)),
+                                    );
+                                });
+                            });
+                        if resp.response.interact(egui::Sense::click()).clicked() {
+                            pending_nav = Some(c.node_id);
+                        }
+                    });
+            } else {
+                off_screen_items.push(c.clone());
+            }
+        }
+
+        // Off-screen clickable edge radar pills (so you never miss AI work in another branch!)
+        if !off_screen_items.is_empty() {
+            let left_offset = if ui.drawer_open { 408.0 } else { 14.0 };
+            egui::Area::new(egui::Id::new("offscreen_activity_radar"))
+                .anchor(egui::Align2::LEFT_TOP, [left_offset, 78.0])
+                .order(egui::Order::Foreground)
+                .show(ctx, |area| {
+                    for c in off_screen_items.iter().take(4) {
+                        let btn = egui::Button::new(
+                            egui::RichText::new(format!(
+                                "⚡ [{}] {} {} ({}) →",
+                                c.callsign,
+                                c.action_label,
+                                truncate_str(&c.file_label, 18),
+                                truncate_str(&c.node_name, 14)
+                            ))
+                            .monospace()
+                            .size(9.8)
+                            .color(c32(c.rgb[0], c.rgb[1], c.rgb[2], 255)),
+                        )
+                        .fill(if c.is_alert {
+                            c32(50, 12, 16, 236)
+                        } else {
+                            c32(9, 15, 27, 232)
+                        })
+                        .stroke(egui::Stroke::new(
+                            1.0_f32,
+                            c32(c.rgb[0], c.rgb[1], c.rgb[2], 195),
+                        ));
+                        if area
+                            .add(btn)
+                            .on_hover_text("Off-screen activity — click to glide straight to this voxel")
+                            .clicked()
+                        {
+                            pending_nav = Some(c.node_id);
+                        }
+                        area.add_space(3.0);
+                    }
+                });
+        }
+    }
+
+    /* ---------------- 6c. VEXPL-OWNED LIVE TELEMETRY TERMINAL WIDGET ---------------- */
+    if ui.show_telemetry_terminal {
+        let left_x = if ui.drawer_open { 406.0 } else { 14.0 };
+        let term_resp = egui::Area::new(egui::Id::new("vexpl_live_telemetry_terminal"))
+            .anchor(egui::Align2::LEFT_BOTTOM, [left_x, -58.0])
+            .order(egui::Order::Middle)
+            .show(ctx, |area| {
+                egui::Frame::NONE
+                    .fill(c32(7, 11, 20, 238))
+                    .corner_radius(egui::CornerRadius::ZERO)
+                    .stroke(egui::Stroke::new(1.0_f32, c32(125, 211, 252, 95)))
+                    .inner_margin(egui::Margin::symmetric(9, 6))
+                    .show(area, |box_ui| {
+                        box_ui.set_width(530.0);
+                        // Terminal Header + Live Counters + Controls
+                        box_ui.horizontal(|h| {
+                            h.label(
+                                egui::RichText::new("■ VEXPL TELEMETRY")
+                                    .monospace()
+                                    .strong()
+                                    .size(10.0)
+                                    .color(c32(127, 227, 181, 255)),
+                            );
+                            let tc = &state.telemetry_counters;
+                            h.label(
+                                egui::RichText::new(format!(
+                                    "+{} ~{} -{} P:{} ⚠:{}",
+                                    tc.created, tc.modified, tc.removed, tc.perms, tc.alerts
+                                ))
+                                .monospace()
+                                .size(9.5)
+                                .color(if tc.alerts > 0 {
+                                    c32(251, 191, 36, 255)
+                                } else {
+                                    c32(148, 163, 184, 255)
+                                }),
+                            );
+                            h.with_layout(egui::Layout::right_to_left(egui::Align::Center), |r| {
+                                if r.small_button("✕")
+                                    .on_hover_text("Hide Telemetry Terminal (toggle via top bar '■ Log')")
+                                    .clicked()
+                                {
+                                    ui.show_telemetry_terminal = false;
+                                }
+                                if r.small_button("⚙ Watchdog").clicked() {
+                                    ui.show_watchdog_manager = true;
+                                }
+                                if r.small_button("Clear").clicked() {
+                                    state.telemetry_lines.clear();
+                                    state.telemetry_counters = Default::default();
+                                }
+                                if r.small_button(if state.telemetry_paused {
+                                    "▶ Resume"
+                                } else {
+                                    "⏸ Pause"
+                                })
+                                .clicked()
+                                {
+                                    state.telemetry_paused = !state.telemetry_paused;
+                                }
+                            });
+                        });
+
+                        // Filter Strip
+                        box_ui.horizontal_wrapped(|f| {
+                            f.spacing_mut().item_spacing = egui::vec2(4.0, 2.0);
+                            for (idx, lbl) in [
+                                (0u8, "All"),
+                                (1, "Agents"),
+                                (2, "Disk"),
+                                (3, "Writes"),
+                                (4, "Deletes"),
+                                (5, "Perms"),
+                                (6, "Alerts"),
+                            ] {
+                                f.selectable_value(&mut ui.telemetry_filter, idx, lbl);
+                            }
+                        });
+                        box_ui.separator();
+
+                        // Live Ground-Truth Event Stream
+                        egui::ScrollArea::vertical()
+                            .id_salt("vexpl_telemetry_lines_scroll")
+                            .max_height(124.0)
+                            .auto_shrink([false, false])
+                            .show(box_ui, |sc| {
+                                let lines: Vec<_> = state
+                                    .telemetry_lines
+                                    .iter()
+                                    .filter(|e| match ui.telemetry_filter {
+                                        1 => e.is_agent,
+                                        2 => !e.is_agent && !e.is_alert,
+                                        3 => matches!(
+                                            e.kind,
+                                            ActivityKind::Created
+                                                | ActivityKind::Modified
+                                                | ActivityKind::Rename
+                                        ),
+                                        4 => e.kind == ActivityKind::Removed,
+                                        5 => e.kind == ActivityKind::Permission,
+                                        6 => e.is_alert,
+                                        _ => true,
+                                    })
+                                    .take(40)
+                                    .cloned()
+                                    .collect();
+
+                                if lines.is_empty() {
+                                    sc.label(
+                                        egui::RichText::new(
+                                            "Watching OS kernel events + AI Agent Bridge (CREATE · WRITE · DELETE · PERM · WATCHDOG)…",
+                                        )
+                                        .monospace()
+                                        .size(9.5)
+                                        .color(c32(100, 116, 139, 255)),
+                                    );
+                                } else {
+                                    for entry in lines {
+                                        let col = c32(
+                                            entry.actor_rgb[0],
+                                            entry.actor_rgb[1],
+                                            entry.actor_rgb[2],
+                                            255,
+                                        );
+                                        let kind_rgb = entry.kind.rgb();
+                                        let kind_col = if entry.is_alert {
+                                            col
+                                        } else {
+                                            c32(kind_rgb[0], kind_rgb[1], kind_rgb[2], 255)
+                                        };
+                                        sc.horizontal(|row| {
+                                            row.spacing_mut().item_spacing = egui::vec2(5.0, 0.0);
+                                            row.label(
+                                                egui::RichText::new(&entry.time_str)
+                                                    .monospace()
+                                                    .size(9.3)
+                                                    .color(c32(100, 116, 139, 255)),
+                                            );
+                                            row.label(
+                                                egui::RichText::new(format!(
+                                                    "[{}]",
+                                                    entry.callsign
+                                                ))
+                                                .monospace()
+                                                .strong()
+                                                .size(9.3)
+                                                .color(col),
+                                            )
+                                            .on_hover_text(&entry.actor);
+                                            row.label(
+                                                egui::RichText::new(if entry.is_alert {
+                                                    &entry.detail
+                                                } else {
+                                                    entry.kind.label()
+                                                })
+                                                .monospace()
+                                                .strong()
+                                                .size(9.3)
+                                                .color(kind_col),
+                                            );
+                                            row.label(
+                                                egui::RichText::new(truncate_str(
+                                                    &entry.file_label,
+                                                    34,
+                                                ))
+                                                .monospace()
+                                                .size(9.5)
+                                                .color(if entry.is_alert {
+                                                    c32(254, 226, 226, 255)
+                                                } else {
+                                                    c32(226, 232, 240, 255)
+                                                }),
+                                            )
+                                            .on_hover_text(entry.full_path.to_string_lossy().as_ref());
+                                            row.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |acts| {
+                                                    if entry.full_path.is_file()
+                                                        && acts
+                                                            .small_button("Edit")
+                                                            .on_hover_text("Open file inline")
+                                                            .clicked()
+                                                    {
+                                                        if let Ok(txt) =
+                                                            fs::read_to_string(&entry.full_path)
+                                                        {
+                                                            let is_md = entry
+                                                                .full_path
+                                                                .extension()
+                                                                .and_then(|e| e.to_str())
+                                                                .map_or(false, |e| {
+                                                                    e.eq_ignore_ascii_case("md")
+                                                                        || e.eq_ignore_ascii_case(
+                                                                            "mdx",
+                                                                        )
+                                                                });
+                                                            if is_md {
+                                                                ui.md_editor_path =
+                                                                    Some(entry.full_path.clone());
+                                                                ui.md_editor_content = txt;
+                                                                ui.md_editor_dirty = false;
+                                                            } else {
+                                                                ui.editing_file_path =
+                                                                    Some(entry.full_path.clone());
+                                                                ui.editing_file_content = txt;
+                                                                ui.editing_file_dirty = false;
+                                                                ui.drawer_open = true;
+                                                                ui.drawer_tab = DrawerTab::Files;
+                                                            }
+                                                        }
+                                                    }
+                                                    if let Some(nid) = entry.node_id {
+                                                        if acts
+                                                            .small_button("Go")
+                                                            .on_hover_text("Glide camera to voxel")
+                                                            .clicked()
+                                                        {
+                                                            pending_nav = Some(nid);
+                                                        }
+                                                    }
+                                                },
+                                            );
+                                        });
+                                    }
+                                }
+                            });
+                    });
+            });
+        if let Some(pos) = ctx.pointer_hover_pos() {
+            if term_resp.response.rect.contains(pos) {
+                pointer_in_left_drawer = true;
+            }
+        }
+    }
+
     /* ---------------- 7. MODALS (Set Root by Path, Drive Warning, Hotkey Station, Virtual Folders, Help, About) ---------------- */
     if let Some((new_root, confirmed)) = render_modals(
         ctx,
@@ -10135,6 +10635,399 @@ fn render_modals(
         }
     }
 
+    // ⚙ Root-Up Watchdog Manager Modal (Sensitive Files, Permissions, Collisions, Hotspots, Protected Folders & Alerts)
+    if ui.show_watchdog_manager {
+        let mut open = ui.show_watchdog_manager;
+        let cfg_dir = platform.0.config_dir();
+        let focused_folder = state
+            .tree
+            .as_ref()
+            .and_then(|t| t.nodes.get(state.active_id))
+            .map(|n| n.full_path.clone())
+            .unwrap_or_else(|| current_root_path.to_path_buf());
+
+        egui::Window::new("⚙ Watchdog Manager (Root-Up Rules & Alerts)")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_width(640.0)
+            .default_height(560.0)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |w| {
+                let mut changed = false;
+                let unack = state.watchdog.unacknowledged_count();
+
+                // Master status bar
+                egui::Frame::NONE
+                    .fill(c32(10, 16, 27, 232))
+                    .corner_radius(egui::CornerRadius::ZERO)
+                    .stroke(egui::Stroke::new(
+                        1.0_f32,
+                        if state.watchdog.config.enabled {
+                            c32(127, 227, 181, 140)
+                        } else {
+                            c32(71, 85, 105, 130)
+                        },
+                    ))
+                    .inner_margin(egui::Margin::same(10))
+                    .show(w, |hdr| {
+                        hdr.horizontal(|h| {
+                            let wd_on = state.watchdog.config.enabled;
+                            if h.checkbox(
+                                &mut state.watchdog.config.enabled,
+                                egui::RichText::new(if wd_on {
+                                    "● ROOT-UP WATCHDOG ACTIVE"
+                                } else {
+                                    "○ WATCHDOG PAUSED"
+                                })
+                                .monospace()
+                                .strong()
+                                .size(11.0)
+                                .color(if wd_on {
+                                    c32(127, 227, 181, 255)
+                                } else {
+                                    c32(148, 163, 184, 255)
+                                }),
+                            )
+                            .changed()
+                            {
+                                changed = true;
+                            }
+                            h.label(
+                                egui::RichText::new(format!(
+                                    "· Root: {} · {} unread alert(s)",
+                                    truncate_str(&current_root_path.to_string_lossy(), 30),
+                                    unack
+                                ))
+                                .monospace()
+                                .size(9.8)
+                                .color(c32(125, 211, 252, 255)),
+                            );
+                        });
+                    });
+
+                w.add_space(6.0);
+
+                egui::ScrollArea::vertical()
+                    .id_salt("watchdog_mgr_scroll")
+                    .max_height(460.0)
+                    .show(w, |sc| {
+                        // 1. Detection Rules
+                        sc.label(
+                            egui::RichText::new("ROOT-UP DETECTION RULES")
+                                .monospace()
+                                .strong()
+                                .size(10.2)
+                                .color(c32(125, 211, 252, 255)),
+                        );
+                        if sc
+                            .checkbox(
+                                &mut state.watchdog.config.watch_sensitive_files,
+                                "Sensitive File & Secret Watchdog (.env, *.pem, *.key, .mcp.json, .git/config)",
+                            )
+                            .changed()
+                        {
+                            changed = true;
+                        }
+                        if sc
+                            .checkbox(
+                                &mut state.watchdog.config.watch_permissions,
+                                "Permission / Attribute / Metadata Change Watchdog (PERM)",
+                            )
+                            .changed()
+                        {
+                            changed = true;
+                        }
+                        sc.horizontal(|h| {
+                            if h.checkbox(
+                                &mut state.watchdog.config.watch_collisions,
+                                "Multi-Agent Write Collision Guard — window (secs):",
+                            )
+                            .changed()
+                            {
+                                changed = true;
+                            }
+                            if h.add(
+                                egui::DragValue::new(
+                                    &mut state.watchdog.config.collision_window_secs,
+                                )
+                                .range(1.0..=60.0)
+                                .speed(0.5),
+                            )
+                            .changed()
+                            {
+                                changed = true;
+                            }
+                        });
+                        sc.horizontal(|h| {
+                            if h.checkbox(
+                                &mut state.watchdog.config.watch_hotspots,
+                                "Runaway Loop / Hotspot Detector — threshold writes:",
+                            )
+                            .changed()
+                            {
+                                changed = true;
+                            }
+                            if h.add(
+                                egui::DragValue::new(
+                                    &mut state.watchdog.config.hotspot_writes_threshold,
+                                )
+                                .range(3..=200),
+                            )
+                            .changed()
+                            {
+                                changed = true;
+                            }
+                            h.label("in");
+                            if h.add(
+                                egui::DragValue::new(
+                                    &mut state.watchdog.config.hotspot_window_secs,
+                                )
+                                .range(1.0..=60.0)
+                                .speed(0.5),
+                            )
+                            .changed()
+                            {
+                                changed = true;
+                            }
+                            h.label("s");
+                        });
+
+                        sc.add_space(8.0);
+                        sc.separator();
+                        sc.add_space(6.0);
+
+                        // 2. Protected Folders (Alert on ANY write/delete inside!)
+                        sc.horizontal(|h| {
+                            h.label(
+                                egui::RichText::new("PROTECTED FOLDERS (ALERT ON ANY WRITE/DELETE)")
+                                    .monospace()
+                                    .strong()
+                                    .size(10.0)
+                                    .color(c32(248, 113, 113, 255)),
+                            );
+                            h.with_layout(egui::Layout::right_to_left(egui::Align::Center), |r| {
+                                if r.small_button("+ Protect Focused Voxel").clicked() {
+                                    if !state
+                                        .watchdog
+                                        .config
+                                        .protected_folders
+                                        .iter()
+                                        .any(|p| p == &focused_folder)
+                                    {
+                                        state
+                                            .watchdog
+                                            .config
+                                            .protected_folders
+                                            .push(focused_folder.clone());
+                                        changed = true;
+                                    }
+                                }
+                            });
+                        });
+                        if state.watchdog.config.protected_folders.is_empty() {
+                            sc.label(
+                                egui::RichText::new(
+                                    "None yet. Click '+ Protect Focused Voxel' to guard critical folders from accidental AI writes.",
+                                )
+                                .size(10.0)
+                                .color(c32(148, 163, 184, 255)),
+                            );
+                        } else {
+                            let mut rm_pf = None;
+                            for (i, pf) in state
+                                .watchdog
+                                .config
+                                .protected_folders
+                                .iter()
+                                .enumerate()
+                            {
+                                sc.horizontal(|h| {
+                                    h.label(
+                                        egui::RichText::new(format!("[PROTECTED] {}", pf.display()))
+                                            .monospace()
+                                            .size(10.0)
+                                            .color(c32(254, 202, 202, 255)),
+                                    );
+                                    if h.small_button("✕").clicked() {
+                                        rm_pf = Some(i);
+                                    }
+                                });
+                            }
+                            if let Some(i) = rm_pf {
+                                state.watchdog.config.protected_folders.remove(i);
+                                changed = true;
+                            }
+                        }
+
+                        sc.add_space(6.0);
+
+                        // 3. Sensitive File Patterns + Muted Folders
+                        sc.label(
+                            egui::RichText::new("SENSITIVE FILE PATTERNS")
+                                .monospace()
+                                .strong()
+                                .size(10.0)
+                                .color(c32(251, 191, 36, 255)),
+                        );
+                        let mut rm_pat = None;
+                        sc.horizontal_wrapped(|h| {
+                            for (i, pat) in
+                                state.watchdog.config.sensitive_patterns.iter().enumerate()
+                            {
+                                if h.small_button(format!("{pat}  ✕")).clicked() {
+                                    rm_pat = Some(i);
+                                }
+                            }
+                        });
+                        if let Some(i) = rm_pat {
+                            state.watchdog.config.sensitive_patterns.remove(i);
+                            changed = true;
+                        }
+                        sc.horizontal(|h| {
+                            h.add(
+                                egui::TextEdit::singleline(&mut ui.watchdog_new_pattern)
+                                    .desired_width(220.0)
+                                    .hint_text("e.g. *.crt  or  production.toml"),
+                            );
+                            if h.small_button("+ Add Pattern").clicked() {
+                                let p = ui.watchdog_new_pattern.trim().to_string();
+                                if !p.is_empty() {
+                                    state.watchdog.config.sensitive_patterns.push(p);
+                                    ui.watchdog_new_pattern.clear();
+                                    changed = true;
+                                }
+                            }
+                        });
+
+                        sc.add_space(6.0);
+                        sc.label(
+                            egui::RichText::new("MUTED FOLDERS (IGNORED BY WATCHDOG)")
+                                .monospace()
+                                .strong()
+                                .size(10.0)
+                                .color(c32(148, 163, 184, 255)),
+                        );
+                        let mut rm_mut = None;
+                        sc.horizontal_wrapped(|h| {
+                            for (i, mf) in state.watchdog.config.muted_folders.iter().enumerate() {
+                                if h.small_button(format!("{mf}  ✕")).clicked() {
+                                    rm_mut = Some(i);
+                                }
+                            }
+                        });
+                        if let Some(i) = rm_mut {
+                            state.watchdog.config.muted_folders.remove(i);
+                            changed = true;
+                        }
+                        sc.horizontal(|h| {
+                            h.add(
+                                egui::TextEdit::singleline(&mut ui.watchdog_new_muted)
+                                    .desired_width(220.0)
+                                    .hint_text("e.g. dist  or  .cache"),
+                            );
+                            if h.small_button("+ Mute Folder").clicked() {
+                                let m = ui.watchdog_new_muted.trim().to_string();
+                                if !m.is_empty() {
+                                    state.watchdog.config.muted_folders.push(m);
+                                    ui.watchdog_new_muted.clear();
+                                    changed = true;
+                                }
+                            }
+                        });
+
+                        sc.add_space(8.0);
+                        sc.separator();
+                        sc.add_space(6.0);
+
+                        // 4. Live Watchdog Alerts Inbox
+                        sc.horizontal(|h| {
+                            h.label(
+                                egui::RichText::new(format!(
+                                    "LIVE WATCHDOG ALERTS ({})",
+                                    state.watchdog.alerts.len()
+                                ))
+                                .monospace()
+                                .strong()
+                                .size(10.2)
+                                .color(c32(248, 113, 113, 255)),
+                            );
+                            h.with_layout(egui::Layout::right_to_left(egui::Align::Center), |r| {
+                                if !state.watchdog.alerts.is_empty() {
+                                    if r.small_button("Clear Alerts").clicked() {
+                                        state.watchdog.alerts.clear();
+                                    }
+                                    if r.small_button("✓ Ack All").clicked() {
+                                        state.watchdog.acknowledge_all();
+                                    }
+                                }
+                            });
+                        });
+                        sc.add_space(4.0);
+                        let alerts_list: Vec<_> =
+                            state.watchdog.alerts.iter().take(30).cloned().collect();
+                        if alerts_list.is_empty() {
+                            sc.label(
+                                egui::RichText::new("All clear — zero Watchdog alerts fired.")
+                                    .monospace()
+                                    .size(10.0)
+                                    .color(c32(127, 227, 181, 255)),
+                            );
+                        } else {
+                            for al in alerts_list {
+                                let [r, g, b] = al.kind.rgb();
+                                egui::Frame::NONE
+                                    .fill(c32(28, 12, 18, 210))
+                                    .corner_radius(egui::CornerRadius::ZERO)
+                                    .stroke(egui::Stroke::new(1.0_f32, c32(r, g, b, 130)))
+                                    .inner_margin(egui::Margin::symmetric(8, 5))
+                                    .show(sc, |row| {
+                                        row.horizontal(|h| {
+                                            h.label(
+                                                egui::RichText::new(format!(
+                                                    "{} [{}]",
+                                                    al.time_str,
+                                                    al.kind.badge()
+                                                ))
+                                                .monospace()
+                                                .strong()
+                                                .size(9.5)
+                                                .color(c32(r, g, b, 255)),
+                                            );
+                                            h.label(
+                                                egui::RichText::new(&al.message)
+                                                    .size(10.2)
+                                                    .color(c32(248, 250, 252, 255)),
+                                            );
+                                            if let Some(nid) = al.node_id {
+                                                h.with_layout(
+                                                    egui::Layout::right_to_left(
+                                                        egui::Align::Center,
+                                                    ),
+                                                    |act| {
+                                                        if act.small_button("Go").clicked() {
+                                                            state.navigate_to(nid);
+                                                            ui.show_watchdog_manager = false;
+                                                        }
+                                                    },
+                                                );
+                                            }
+                                        });
+                                    });
+                                sc.add_space(3.0);
+                            }
+                        }
+                    });
+
+                if changed {
+                    let _ = state.watchdog.config.save(&cfg_dir);
+                }
+            });
+        if !open {
+            ui.show_watchdog_manager = false;
+        }
+    }
+
     // ⚙ File Type Rules & Multi-Tier Classification Inspector Modal
     if ui.show_file_rules_modal {
         let mut open = ui.show_file_rules_modal;
@@ -11285,6 +12178,39 @@ fn render_minimap_canvas_and_footer(
                                 egui::Stroke::new(1.2_f32, c32(248, 250, 252, 225)),
                                 egui::StrokeKind::Outside,
                             );
+                        }
+                        // Live Activity Heat Radar + Multi-Agent Callsign Badges on Pan Minimap!
+                        if let Some(&(heat, hrgb)) = state.node_heat.get(&n.node_id) {
+                            let expand_px = 2.0 + (1.0 - heat) * 6.0;
+                            let alpha = (heat * 240.0).clamp(30.0, 240.0) as u8;
+                            painter.rect_stroke(
+                                nrect.expand(expand_px),
+                                egui::CornerRadius::ZERO,
+                                egui::Stroke::new(1.6_f32, c32(hrgb[0], hrgb[1], hrgb[2], alpha)),
+                                egui::StrokeKind::Outside,
+                            );
+                        }
+                        let mut badge_x = nrect.right() - 2.0;
+                        for (nid, callsign, argb, _rem) in state.active_agent_nodes.values() {
+                            if *nid == n.node_id {
+                                let brect = egui::Rect::from_min_max(
+                                    egui::pos2(badge_x - 16.0, nrect.top() - 7.0),
+                                    egui::pos2(badge_x, nrect.top() + 3.0),
+                                );
+                                painter.rect_filled(
+                                    brect,
+                                    egui::CornerRadius::ZERO,
+                                    c32(argb[0], argb[1], argb[2], 240),
+                                );
+                                painter.text(
+                                    brect.center(),
+                                    egui::Align2::CENTER_CENTER,
+                                    callsign,
+                                    egui::FontId::monospace(7.5),
+                                    c32(8, 12, 20, 255),
+                                );
+                                badge_x -= 18.0;
+                            }
                         }
 
                         // Render Name (with [ZIP] for compressed folders), Size, and File Count directly inside the voxel cube!

@@ -4,7 +4,7 @@ use bevy::prelude::*;
 use chrono::Local;
 use std::collections::{HashMap, VecDeque};
 use std::f32::consts::{FRAC_PI_2, PI};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub const ACTIVE_VOXEL_SIZE: f32 = 2.30;
 pub const SIBLING_VOXEL_SIZE: f32 = 1.90;
@@ -83,6 +83,7 @@ pub struct LivePipeFlowOrb {
     pub total_len: f32,
     pub elapsed: f32,
     pub duration: f32,
+    pub scale_mult: f32,
 }
 
 #[derive(Debug, Clone)]
@@ -90,6 +91,8 @@ pub struct PendingPipePulse {
     pub waypoints: Vec<Vec2>,
     pub rgb: [u8; 3],
     pub delay: f32,
+    pub scale_mult: f32,
+    pub glow_mult: f32,
 }
 
 #[derive(Debug, Clone)]
@@ -99,6 +102,132 @@ pub struct ActivityLogEntry {
     pub label: String,
     pub kind: ActivityKind,
     pub node_id: Option<NodeId>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct TelemetryCounters {
+    pub created: u64,
+    pub modified: u64,
+    pub removed: u64,
+    pub reads: u64,
+    pub perms: u64,
+    pub alerts: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct TelemetryEntry {
+    pub time_str: String,
+    pub actor: String,
+    pub callsign: String,
+    pub actor_rgb: [u8; 3],
+    pub kind: ActivityKind,
+    pub file_label: String,
+    pub full_path: PathBuf,
+    pub node_id: Option<NodeId>,
+    pub detail: String,
+    pub is_agent: bool,
+    pub is_alert: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct ActiveVoxelCallout {
+    pub node_id: NodeId,
+    pub node_name: String,
+    pub actor: String,
+    pub callsign: String,
+    pub rgb: [u8; 3],
+    pub action_label: String,
+    pub file_label: String,
+    pub is_alert: bool,
+    pub remaining_secs: f32,
+}
+
+#[derive(Debug, Clone)]
+pub struct ProjectedVoxelCallout {
+    pub node_id: NodeId,
+    pub node_name: String,
+    pub callsign: String,
+    pub actor: String,
+    pub rgb: [u8; 3],
+    pub action_label: String,
+    pub file_label: String,
+    pub is_alert: bool,
+    pub on_screen: bool,
+    pub screen_pos: Vec2,
+    pub alpha: f32,
+}
+
+/// Deterministic high-contrast multi-agent identity color + 2-letter callsign.
+pub fn agent_identity_color_and_callsign(source: &str) -> ([u8; 3], String, bool) {
+    let raw = source.trim();
+    if raw.is_empty() || raw.eq_ignore_ascii_case("disk") {
+        return ([148, 163, 184], "DSK".to_string(), false);
+    }
+    // Extract base agent name before ` (` or `: `
+    let base = raw
+        .split(" (")
+        .next()
+        .unwrap_or(raw)
+        .split(": ")
+        .next()
+        .unwrap_or(raw)
+        .trim();
+    let lower = base.to_ascii_lowercase();
+    if lower.contains("antigravity") || lower == "agy" {
+        return ([192, 132, 252], "AG".to_string(), true); // Electric Violet
+    }
+    if lower.contains("claude") {
+        return ([56, 189, 248], "CC".to_string(), true); // Laser Cyan
+    }
+    if lower.contains("codex") || lower.contains("openai") {
+        return ([52, 211, 153], "CX".to_string(), true); // Luminous Mint
+    }
+    if lower.contains("gemini") {
+        return ([251, 191, 36], "GM".to_string(), true); // Amber Gold
+    }
+    if lower.contains("cursor") {
+        return ([125, 211, 252], "CR".to_string(), true); // Ice Sky
+    }
+    if lower.contains("windsurf") {
+        return ([45, 212, 191], "WS".to_string(), true); // Teal
+    }
+    if lower.contains("aider") {
+        return ([163, 230, 53], "AI".to_string(), true); // Lime
+    }
+    if lower.contains("opencode") {
+        return ([251, 113, 133], "OC".to_string(), true); // Rose
+    }
+    if lower.contains("goose") {
+        return ([249, 115, 22], "GS".to_string(), true); // Vivid Orange
+    }
+    // Generic hash palette + 2-letter monogram
+    const PALETTE: [[u8; 3]; 6] = [
+        [192, 132, 252],
+        [56, 189, 248],
+        [52, 211, 153],
+        [251, 191, 36],
+        [251, 113, 133],
+        [163, 230, 53],
+    ];
+    let mut h: usize = 5381;
+    for b in lower.as_bytes() {
+        h = h.wrapping_mul(33).wrapping_add(*b as usize);
+    }
+    let words: Vec<&str> = base.split_whitespace().collect();
+    let callsign = if words.len() >= 2 {
+        let c1 = words[0].chars().next().unwrap_or('A');
+        let c2 = words[1].chars().next().unwrap_or('G');
+        format!("{}{}", c1.to_ascii_uppercase(), c2.to_ascii_uppercase())
+    } else {
+        let cs: String = base
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .take(2)
+            .map(|c| c.to_ascii_uppercase())
+            .collect();
+        if cs.is_empty() { "AG".to_string() } else { cs }
+    };
+    (PALETTE[h % PALETTE.len()], callsign, true)
 }
 
 #[derive(Debug, Clone)]
@@ -356,9 +485,19 @@ pub struct VoxelWorldState {
     pub scan_folders_seen: u64,
     pub scan_files_seen: u64,
     pub scan_replay_cursor: usize,
-    pub node_heat: HashMap<NodeId, (f32, ActivityKind)>,
+    pub node_heat: HashMap<NodeId, (f32, [u8; 3])>,
     pub pending_pipe_pulses: Vec<PendingPipePulse>,
     pub activity_log: VecDeque<ActivityLogEntry>,
+    pub telemetry_lines: VecDeque<TelemetryEntry>,
+    pub telemetry_counters: TelemetryCounters,
+    pub telemetry_paused: bool,
+    pub active_callouts: Vec<ActiveVoxelCallout>,
+    pub projected_callouts: Vec<ProjectedVoxelCallout>,
+    /// Multi-agent active voxel positions for Pan Minimap radar: agent_key -> (node_id, callsign, rgb, remaining_secs)
+    pub active_agent_nodes: HashMap<String, (NodeId, String, [u8; 3], f32)>,
+    pub follow_ai_camera: bool,
+    pub auto_turn_face: bool,
+    pub watchdog: crate::watchdog::WatchdogEngine,
 }
 
 impl Default for VoxelWorldState {
@@ -409,6 +548,15 @@ impl Default for VoxelWorldState {
             node_heat: HashMap::new(),
             pending_pipe_pulses: Vec::new(),
             activity_log: VecDeque::new(),
+            telemetry_lines: VecDeque::new(),
+            telemetry_counters: TelemetryCounters::default(),
+            telemetry_paused: false,
+            active_callouts: Vec::new(),
+            projected_callouts: Vec::new(),
+            active_agent_nodes: HashMap::new(),
+            follow_ai_camera: false,
+            auto_turn_face: false,
+            watchdog: crate::watchdog::WatchdogEngine::default(),
         }
     }
 }
@@ -539,16 +687,40 @@ impl VoxelWorldState {
         }
     }
 
-    /// Records a real-time disk or AI-agent activity event: heats the target voxel's edges,
-    /// queues glowing HDR light pulses along the 90° glass pipes, and logs to the live feed.
+    /// Records a real-time disk or AI-agent activity event:
+    /// - Evaluates Root-Up Watchdog rules (sensitive files, permissions, multi-agent collisions, hotspots, protected folders)
+    /// - Queues 3-orb glowing comet-tail packet trains along every visible 90° pipe segment to the target
+    /// - Posts floating 3D voxel callouts, updates Pan Minimap multi-agent radar, and logs structured telemetry
+    /// - Optionally glides camera (`follow_ai_camera`) and turns the voxel to the matching functional face (`auto_turn_face`)
     pub fn record_activity(&mut self, path: &Path, kind: ActivityKind, source: String) {
-        let label = path
+        let now_secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs_f64())
+            .unwrap_or(0.0);
+        let file_label = path
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_else(|| path.to_string_lossy().to_string());
 
+        let (agent_rgb, callsign, is_agent) = agent_identity_color_and_callsign(&source);
+        let actor_short = source
+            .split(" (")
+            .next()
+            .unwrap_or(&source)
+            .split(": ")
+            .next()
+            .unwrap_or(&source)
+            .trim()
+            .to_string();
+        let pulse_rgb = if is_agent { agent_rgb } else { kind.rgb() };
+
         let mut target_node: Option<NodeId> = None;
-        let mut routed_waypoints: Option<Vec<Vec2>> = None;
+        let mut target_folder_path = path
+            .parent()
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(|| path.to_path_buf());
+        let mut target_node_name = file_label.clone();
+        let mut pipe_routes: Vec<Vec<Vec2>> = Vec::new();
 
         if let Some(ref tree) = self.tree {
             let path_norm = path.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
@@ -568,20 +740,25 @@ impl VoxelWorldState {
             }
 
             if let Some(tid) = target_node {
-                self.node_heat.insert(tid, (1.0, kind));
+                let tnode = tree.node(tid);
+                target_folder_path = tnode.full_path.clone();
+                target_node_name = tnode.name.clone();
+                self.node_heat.insert(tid, (1.0, pulse_rgb));
+
+                // Collect multi-hop visible pipe segments along the ancestor chain
                 let mut cur = Some(tid);
                 while let Some(cid) = cur {
                     if let Some(wps) = self.route_map.get(&cid) {
-                        self.node_heat.insert(cid, (1.0, kind));
+                        self.node_heat.insert(cid, (1.0, pulse_rgb));
                         let mut pts = wps.clone();
-                        if kind != ActivityKind::Agent {
+                        // Read flows OUT toward camera/active; Create/Write/Agent flows IN toward target
+                        if kind == ActivityKind::Read {
                             pts.reverse();
                         }
-                        routed_waypoints = Some(pts);
-                        break;
+                        pipe_routes.push(pts);
                     }
                     if cid == self.active_id {
-                        self.node_heat.insert(cid, (1.0, kind));
+                        self.node_heat.insert(cid, (1.0, pulse_rgb));
                         break;
                     }
                     cur = tree.node(cid).parent;
@@ -589,32 +766,160 @@ impl VoxelWorldState {
             }
         }
 
-        if routed_waypoints.is_none() {
+        if pipe_routes.is_empty() {
             if let Some((_, wps)) = self.route_map.iter().next() {
-                routed_waypoints = Some(wps.clone());
+                pipe_routes.push(wps.clone());
             }
         }
 
-        if let Some(wps) = routed_waypoints {
-            if self.pending_pipe_pulses.len() < 24 {
-                let rgb = kind.rgb();
-                self.pending_pipe_pulses.push(PendingPipePulse {
-                    waypoints: wps.clone(),
-                    rgb,
-                    delay: 0.0,
+        // Evaluate Root-Up Watchdog rules (sensitive files, permissions, collisions, hotspots, protected folders)
+        let watchdog_alerts = self.watchdog.evaluate_event(
+            path,
+            &target_folder_path,
+            kind,
+            if is_agent { Some(actor_short.as_str()) } else { None },
+            target_node,
+            now_secs,
+        );
+        let has_alert = !watchdog_alerts.is_empty();
+        let final_rgb = if has_alert {
+            watchdog_alerts[0].kind.rgb()
+        } else {
+            pulse_rgb
+        };
+
+        // Queue 3-orb glowing comet-tail packet train along each segment
+        for (seg_idx, wps) in pipe_routes.into_iter().take(4).enumerate() {
+            if self.pending_pipe_pulses.len() < 42 {
+                let base_delay = (seg_idx as f32) * 0.14;
+                for (delay_off, scale_m, glow_m) in [
+                    (0.0_f32, 1.18_f32, 5.4_f32),
+                    (0.055_f32, 0.78_f32, 3.2_f32),
+                    (0.11_f32, 0.48_f32, 1.7_f32),
+                ] {
+                    self.pending_pipe_pulses.push(PendingPipePulse {
+                        waypoints: wps.clone(),
+                        rgb: final_rgb,
+                        delay: base_delay + delay_off,
+                        scale_mult: scale_m,
+                        glow_mult: glow_m,
+                    });
+                }
+            }
+        }
+
+        // Update Pan Minimap multi-agent radar + Floating 3D Voxel Callout
+        if let Some(tid) = target_node {
+            if is_agent {
+                self.active_agent_nodes.insert(
+                    actor_short.clone(),
+                    (tid, callsign.clone(), agent_rgb, 10.0),
+                );
+            }
+            // Replace existing callout for same (node_id, actor) so multiple agents stack cleanly!
+            self.active_callouts
+                .retain(|c| !(c.node_id == tid && c.actor.eq_ignore_ascii_case(&actor_short)));
+            self.active_callouts.push(ActiveVoxelCallout {
+                node_id: tid,
+                node_name: target_node_name.clone(),
+                actor: actor_short.clone(),
+                callsign: callsign.clone(),
+                rgb: final_rgb,
+                action_label: if has_alert {
+                    watchdog_alerts[0].kind.badge().to_string()
+                } else {
+                    kind.label().to_string()
+                },
+                file_label: file_label.clone(),
+                is_alert: has_alert,
+                remaining_secs: if has_alert { 10.0 } else { 7.5 },
+            });
+            while self.active_callouts.len() > 14 {
+                self.active_callouts.remove(0);
+            }
+
+            // Optional Follow-AI Camera (never hijacks while user is dragging or panning!)
+            if is_agent
+                && self.follow_ai_camera
+                && self.voxel_drag.is_none()
+                && !self.is_panning
+                && tid != self.active_id
+            {
+                self.navigate_to(tid);
+            }
+
+            // Optional Functional Auto-Turn Voxel Face
+            if self.auto_turn_face
+                && self.voxel_drag.is_none()
+                && (tid == self.active_id || (is_agent && self.follow_ai_camera))
+            {
+                let target_face = match kind {
+                    ActivityKind::Created => FaceKind::Left,
+                    ActivityKind::Modified | ActivityKind::Read => FaceKind::Right,
+                    ActivityKind::Removed | ActivityKind::Permission | ActivityKind::Rename => {
+                        FaceKind::Back
+                    }
+                    ActivityKind::Agent => FaceKind::Front,
+                };
+                if self.active_face != target_face {
+                    self.snap_to_face(target_face, 0.30);
+                }
+            }
+        }
+
+        // Update session counters & structured Telemetry Terminal feed
+        if !self.telemetry_paused {
+            match kind {
+                ActivityKind::Created => self.telemetry_counters.created += 1,
+                ActivityKind::Modified => self.telemetry_counters.modified += 1,
+                ActivityKind::Removed => self.telemetry_counters.removed += 1,
+                ActivityKind::Read => self.telemetry_counters.reads += 1,
+                ActivityKind::Permission => self.telemetry_counters.perms += 1,
+                ActivityKind::Rename => self.telemetry_counters.modified += 1,
+                ActivityKind::Agent => {}
+            }
+            let size_hint = std::fs::metadata(path)
+                .map(|m| crate::scanner::format_bytes(m.len()))
+                .unwrap_or_else(|_| String::new());
+            let time_str = Local::now().format("%H:%M:%S").to_string();
+            self.telemetry_lines.push_front(TelemetryEntry {
+                time_str: time_str.clone(),
+                actor: actor_short.clone(),
+                callsign: callsign.clone(),
+                actor_rgb: pulse_rgb,
+                kind,
+                file_label: file_label.clone(),
+                full_path: path.to_path_buf(),
+                node_id: target_node,
+                detail: size_hint,
+                is_agent,
+                is_alert: false,
+            });
+            for al in &watchdog_alerts {
+                self.telemetry_counters.alerts += 1;
+                self.telemetry_lines.push_front(TelemetryEntry {
+                    time_str: al.time_str.clone(),
+                    actor: "WATCHDOG".to_string(),
+                    callsign: "!!".to_string(),
+                    actor_rgb: al.kind.rgb(),
+                    kind,
+                    file_label: al.message.clone(),
+                    full_path: al.path.clone(),
+                    node_id: al.node_id,
+                    detail: al.kind.badge().to_string(),
+                    is_agent: false,
+                    is_alert: true,
                 });
-                self.pending_pipe_pulses.push(PendingPipePulse {
-                    waypoints: wps,
-                    rgb,
-                    delay: 0.14,
-                });
+            }
+            while self.telemetry_lines.len() > 140 {
+                self.telemetry_lines.pop_back();
             }
         }
 
         self.activity_log.push_front(ActivityLogEntry {
             time_str: Local::now().format("%H:%M:%S").to_string(),
             source,
-            label,
+            label: file_label,
             kind,
             node_id: target_node,
         });
@@ -623,20 +928,25 @@ impl VoxelWorldState {
         }
     }
 
-    /// Fires glowing demonstration / diagnostic pulses along every visible 90° pipe in the scene.
+    /// Fires glowing demonstration / diagnostic comet-tail pulses along every visible 90° pipe in the scene.
     pub fn fire_demo_pipe_pulses(&mut self, kind: ActivityKind) {
         let rgb = kind.rgb();
         let routes: Vec<Vec<Vec2>> = self.route_map.values().take(12).cloned().collect();
         for (i, wps) in routes.into_iter().enumerate() {
-            if self.pending_pipe_pulses.len() < 36 {
-                self.pending_pipe_pulses.push(PendingPipePulse {
-                    waypoints: wps,
-                    rgb,
-                    delay: (i as f32) * 0.05,
-                });
+            if self.pending_pipe_pulses.len() < 48 {
+                let base_d = (i as f32) * 0.05;
+                for (off, sc, gl) in [(0.0, 1.15, 5.2), (0.055, 0.72, 2.8)] {
+                    self.pending_pipe_pulses.push(PendingPipePulse {
+                        waypoints: wps.clone(),
+                        rgb,
+                        delay: base_d + off,
+                        scale_mult: sc,
+                        glow_mult: gl,
+                    });
+                }
             }
         }
-        self.node_heat.insert(self.active_id, (1.0, kind));
+        self.node_heat.insert(self.active_id, (1.0, rgb));
     }
 }
 
@@ -2481,8 +2791,8 @@ pub fn onboarding_hero_system(
     }
 }
 
-/// Spawns & animates live HDR data pulses gliding inside the 90° translucent glass pipes whenever
-/// files change on disk or an AI agent touches a folder, and pulses voxel edge heat smoothly.
+/// Spawns & animates live HDR comet-tail data pulses gliding inside the 90° translucent glass pipes,
+/// pulses heated voxel edges smoothly, and projects active 3D voxel callouts into screen coordinates.
 #[allow(clippy::too_many_arguments)]
 pub fn animate_live_pipe_flow_system(
     mut commands: Commands,
@@ -2490,13 +2800,14 @@ pub fn animate_live_pipe_flow_system(
     mut state: ResMut<VoxelWorldState>,
     mut orbs_q: Query<(Entity, &mut LivePipeFlowOrb, &mut Transform)>,
     edges_q: Query<&VoxelEdgeVisual>,
+    cam_q: Query<(&Camera, &GlobalTransform), With<MainCamera>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
     let dt = time.delta_secs();
     let t = time.elapsed_secs();
 
-    // 1. Spawn any ready PendingPipePulse orbs (staggered cleanly via delay)
+    // 1. Spawn any ready PendingPipePulse comet orbs (staggered cleanly via delay)
     if !state.pending_pipe_pulses.is_empty() && state.tree.is_some() {
         let mut remaining = Vec::new();
         let queued = std::mem::take(&mut state.pending_pipe_pulses);
@@ -2523,11 +2834,11 @@ pub fn animate_live_pipe_flow_system(
             let col = Color::srgb_u8(p.rgb[0], p.rgb[1], p.rgb[2]);
             let mat = materials.add(StandardMaterial {
                 base_color: Color::srgb(0.95, 0.99, 1.0),
-                emissive: LinearRgba::from(col) * 4.8,
+                emissive: LinearRgba::from(col) * p.glow_mult,
                 ..default()
             });
             let start = p.waypoints[0];
-            let duration = (0.45 + total_len * 0.065).clamp(0.45, 1.35);
+            let duration = (0.48 + total_len * 0.068).clamp(0.48, 1.45);
             commands.spawn((
                 SceneRootEntity,
                 LivePipeFlowOrb {
@@ -2536,6 +2847,7 @@ pub fn animate_live_pipe_flow_system(
                     total_len,
                     elapsed: 0.0,
                     duration,
+                    scale_mult: p.scale_mult,
                 },
                 Mesh3d(orb_mesh.clone()),
                 MeshMaterial3d(mat),
@@ -2545,7 +2857,7 @@ pub fn animate_live_pipe_flow_system(
         state.pending_pipe_pulses = remaining;
     }
 
-    // 2. Advance live pipe orbs along their 90° orthogonal glass pipes
+    // 2. Advance live pipe comet orbs along their 90° orthogonal glass pipes
     for (ent, mut orb, mut tf) in orbs_q.iter_mut() {
         orb.elapsed += dt;
         let u = (orb.elapsed / orb.duration).clamp(0.0, 1.0);
@@ -2571,25 +2883,96 @@ pub fn animate_live_pipe_flow_system(
         tf.translation = Vec3::new(pos.x, pos.y, 0.0);
         tf.rotation = Quat::from_rotation_z(t * 3.8);
         let env = (u * 8.0).min(1.0).min(((1.0 - u) * 8.0).min(1.0));
-        tf.scale = Vec3::splat((0.75 + 0.35 * env).max(0.01));
+        tf.scale = Vec3::splat(((0.72 + 0.35 * env) * orb.scale_mult).max(0.01));
     }
 
-    // 3. Smoothly decay voxel activity heat & pulse heated voxel edges in real time!
+    // 3. Smoothly decay voxel activity heat & pulse heated voxel edges cleanly
     if !state.node_heat.is_empty() {
-        state.node_heat.retain(|_, (heat, _)| {
-            *heat -= dt * 0.24;
-            *heat > 0.01
-        });
+        let mut cooled_nodes = Vec::new();
+        for (&nid, (heat, _)) in state.node_heat.iter_mut() {
+            *heat -= dt * 0.22;
+            if *heat <= 0.01 {
+                cooled_nodes.push(nid);
+            }
+        }
         for ev in edges_q.iter() {
-            if let Some(&(heat, kind)) = state.node_heat.get(&ev.node_id) {
+            if let Some(&(heat, rgb)) = state.node_heat.get(&ev.node_id) {
                 if let Some(mat) = materials.get_mut(&ev.material) {
-                    let rgb = kind.rgb();
-                    let hcol = LinearRgba::from(Color::srgb_u8(rgb[0], rgb[1], rgb[2]));
-                    let pulse = 0.75 + 0.25 * (t * 7.0).sin().abs();
-                    mat.emissive = LinearRgba::from(ev.base_color) * (1.0 - heat * 0.5)
-                        + hcol * (heat * 3.2 * pulse);
+                    if heat <= 0.01 {
+                        mat.emissive = LinearRgba::from(ev.base_color);
+                    } else {
+                        let hcol = LinearRgba::from(Color::srgb_u8(rgb[0], rgb[1], rgb[2]));
+                        let pulse = 0.75 + 0.25 * (t * 7.0).sin().abs();
+                        mat.emissive = LinearRgba::from(ev.base_color) * (1.0 - heat * 0.5)
+                            + hcol * (heat * 3.4 * pulse);
+                    }
                 }
             }
+        }
+        for nid in cooled_nodes {
+            state.node_heat.remove(&nid);
+        }
+    }
+
+    // 4. Decay Pan Minimap active agent radar pings
+    state.active_agent_nodes.retain(|_, (_, _, _, rem)| {
+        *rem -= dt;
+        *rem > 0.0
+    });
+
+    // 5. Decay & 3D-project floating voxel callouts into viewport screen coordinates
+    state.active_callouts.retain_mut(|c| {
+        c.remaining_secs -= dt;
+        c.remaining_secs > 0.0
+    });
+    state.projected_callouts.clear();
+    if !state.active_callouts.is_empty() {
+        if let Ok((camera, cam_gtf)) = cam_q.get_single() {
+            let vp_size = camera
+                .logical_viewport_size()
+                .unwrap_or(Vec2::new(1280.0, 720.0));
+            let mut projected = Vec::with_capacity(state.active_callouts.len());
+            for c in &state.active_callouts {
+                let alpha = (c.remaining_secs / 1.5).clamp(0.0, 1.0);
+                if let Some(mn) = state.minimap_nodes.iter().find(|m| m.node_id == c.node_id) {
+                    let world_pt = Vec3::new(mn.pos.x, mn.pos.y + mn.size * 0.62, 0.0);
+                    if let Ok(sp) = camera.world_to_viewport(cam_gtf, world_pt) {
+                        let on_screen = sp.x >= 40.0
+                            && sp.x <= vp_size.x - 40.0
+                            && sp.y >= 64.0
+                            && sp.y <= vp_size.y - 90.0;
+                        projected.push(ProjectedVoxelCallout {
+                            node_id: c.node_id,
+                            node_name: c.node_name.clone(),
+                            callsign: c.callsign.clone(),
+                            actor: c.actor.clone(),
+                            rgb: c.rgb,
+                            action_label: c.action_label.clone(),
+                            file_label: c.file_label.clone(),
+                            is_alert: c.is_alert,
+                            on_screen,
+                            screen_pos: sp,
+                            alpha,
+                        });
+                        continue;
+                    }
+                }
+                // Off-screen (different branch or panned away) -> expose as clickable edge indicator
+                projected.push(ProjectedVoxelCallout {
+                    node_id: c.node_id,
+                    node_name: c.node_name.clone(),
+                    callsign: c.callsign.clone(),
+                    actor: c.actor.clone(),
+                    rgb: c.rgb,
+                    action_label: c.action_label.clone(),
+                    file_label: c.file_label.clone(),
+                    is_alert: c.is_alert,
+                    on_screen: false,
+                    screen_pos: Vec2::ZERO,
+                    alpha,
+                });
+            }
+            state.projected_callouts = projected;
         }
     }
 }

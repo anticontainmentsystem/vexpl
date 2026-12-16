@@ -26,7 +26,8 @@
 
 ## Key Features
 
-- **Live 3D In-Pipe Activity & AI Agent Visualization**: File creates, edits, deletes, and AI agent events automatically stream glowing color-coded HDR data orbs along the 90° translucent glass pipes and light up the touched voxel edges. Driven by both native OS file watching and VEXPL's local Agent Onboarding Bridge (plus `<config_dir>/agent-events.jsonl` file fallback).
+- **Live 3D In-Pipe Comet Activity, Multi-Agent Radar & VEXPL Telemetry Terminal (`■ Log`)**: VEXPL directly observes native OS kernel events (`CREATE`, `WRITE`, `DELETE`, `RENAME`, `PERM`) alongside the Agent Bridge — streaming directional 3-orb comet trains along the 90° translucent pipes, rendering floating 3D voxel callouts, off-screen edge jump pills, Pan Minimap multi-agent callsign radar (`[AG]`, `[CC]`, `[CX]`), a docked clickable Live Telemetry Terminal, and optional **`⌖ Follow AI`** + **`↻ Auto-Face`** modes.
+- **Root-Up Watchdog Manager (`File → ⚙ Watchdog Manager…`)**: Persisted safety rules governing your entire workspace root-up: sensitive file patterns (`.env`, `*.pem`, `*.key`, `.mcp.json`, `.git/config`), permission/metadata change alerts (`PERM`), **multi-agent write collision detection**, **runaway loop/hotspot detection**, 1-click **Protected Folders**, muted folders, and a live Alerts Inbox.
 - **Self-Service AI Agent Onboarding Bridge (`http://127.0.0.1:47821`)**: Instead of passive `PATH` guessing, AI coding agents and tools onboard & register themselves directly with VEXPL via a local loopback HTTP/JSON bridge (`POST /register`, `GET /status`, `POST /event`, `POST /focus`) or `VEXPL_CONNECT.md` — immediately appearing in Connected Agents, querying your focused 3D voxel, gliding the camera, and pulsing live HDR orbs through the 90° glass pipes.
 - **Native MCP Filesystem Mounting on BOTH Windows & Linux**:
   - **Windows (`mcpmount` + WinFsp 2.x)**: Uses [Xopoko/mcpmount](https://github.com/Xopoko/mcpmount) + WinFsp 2.x to mount remote HTTP or local stdio MCP servers directly as Windows drive letters (`M:\`) or NTFS folders with real `tools\*.exe`, `resources\`, and `skills\` (with 1-click `Download mcpmount` and `Install WinFsp (winget)` helpers).
@@ -54,6 +55,7 @@
 
 | Guide | Covers |
 | :--- | :--- |
+| [docs/WATCHDOG_AND_TELEMETRY.md](docs/WATCHDOG_AND_TELEMETRY.md) | Live Telemetry Terminal, Multi-Agent Comet Pipes, 3D Callouts, Follow-AI/Auto-Face & Root-Up Watchdog Manager |
 | [docs/AGENT_BRIDGE.md](docs/AGENT_BRIDGE.md) | Self-service AI Agent Onboarding HTTP/JSON Bridge (`127.0.0.1:47821`), endpoints, examples & file fallback |
 | [docs/MCP_MOUNTS.md](docs/MCP_MOUNTS.md) | Native MCP mounting on Windows (`Xopoko/mcpmount` + WinFsp 2.x) and Linux (`openai/mcpfs` FUSE 3 / `virtio-fs`) |
 | [docs/SECRETS_VAULT.md](docs/SECRETS_VAULT.md) | Encrypted Secrets Vault (Windows DPAPI / Linux OpenSSL AES-256), `.gitignore` leak guard & `.env` sync |

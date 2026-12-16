@@ -2,7 +2,9 @@ use crate::archives::{archive_format_for_name, read_zip_entries};
 use crate::classifier::{load_custom_rules, ClassificationStats, FileClassifier};
 use crate::platform::PlatformAdapter;
 use chrono::{DateTime, Local};
-use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
+use notify::{
+    event::ModifyKind, Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher,
+};
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -1059,26 +1061,46 @@ pub enum ActivityKind {
     Created,
     Modified,
     Removed,
+    Read,
+    Rename,
+    Permission,
     Agent,
 }
 
 impl ActivityKind {
     pub fn label(self) -> &'static str {
         match self {
-            ActivityKind::Created => "CREATED",
-            ActivityKind::Modified => "MODIFIED",
-            ActivityKind::Removed => "REMOVED",
+            ActivityKind::Created => "CREATE",
+            ActivityKind::Modified => "WRITE",
+            ActivityKind::Removed => "DELETE",
+            ActivityKind::Read => "READ",
+            ActivityKind::Rename => "RENAME",
+            ActivityKind::Permission => "PERM",
             ActivityKind::Agent => "AGENT",
         }
     }
 
     pub fn rgb(self) -> [u8; 3] {
         match self {
-            ActivityKind::Created => [127, 227, 181],  // Luminous Mint
-            ActivityKind::Modified => [125, 211, 252], // Ice Sky Cyan
-            ActivityKind::Removed => [251, 191, 36],   // Amber Gold
-            ActivityKind::Agent => [192, 132, 252],    // Neon Violet
+            ActivityKind::Created => [127, 227, 181],   // Luminous Mint
+            ActivityKind::Modified => [251, 191, 36],   // Amber Gold
+            ActivityKind::Removed => [251, 113, 133],   // Alert Coral
+            ActivityKind::Read => [125, 211, 252],      // Ice Sky Cyan
+            ActivityKind::Rename => [56, 189, 248],     // Bright Sky
+            ActivityKind::Permission => [249, 115, 22], // Vivid Orange
+            ActivityKind::Agent => [192, 132, 252],     // Neon Violet
         }
+    }
+
+    pub fn is_write_like(self) -> bool {
+        matches!(
+            self,
+            ActivityKind::Created
+                | ActivityKind::Modified
+                | ActivityKind::Removed
+                | ActivityKind::Rename
+                | ActivityKind::Permission
+        )
     }
 }
 
@@ -1281,6 +1303,12 @@ impl LiveFsService {
                             let kind_opt = match ev.kind {
                                 EventKind::Create(_) => Some(ActivityKind::Created),
                                 EventKind::Remove(_) => Some(ActivityKind::Removed),
+                                EventKind::Modify(ModifyKind::Metadata(_)) => {
+                                    Some(ActivityKind::Permission)
+                                }
+                                EventKind::Modify(ModifyKind::Name(_)) => {
+                                    Some(ActivityKind::Rename)
+                                }
                                 EventKind::Modify(_) => Some(ActivityKind::Modified),
                                 _ => None,
                             };
