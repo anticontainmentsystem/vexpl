@@ -15,7 +15,11 @@ pub fn read_virtual_mounts() -> Vec<VirtualMountEntry> {
         let Some(raw_mp) = parts.next() else { continue };
         let Some(fs_type) = parts.next() else { continue };
 
-        let badge = if fs_type == "virtiofs" {
+        let src_lower = source.to_ascii_lowercase();
+        let fs_lower = fs_type.to_ascii_lowercase();
+        let badge = if src_lower.contains("mcpfs") || fs_lower.contains("mcpfs") {
+            Some("MCPFS")
+        } else if fs_type == "virtiofs" {
             Some("virtio-fs")
         } else if fs_type == "fuse"
             || fs_type.starts_with("fuse.")
@@ -141,7 +145,8 @@ pub fn create_virtual_folder(spec: VirtualFolderSpec) -> Result<String, String> 
             }
         }
 
-        VirtualFolderSpec::VirtioFs { mount_point, tag } => {
+        VirtualFolderSpec::VirtioFs { mount_point, tag }
+        | VirtualFolderSpec::McpfsVirtioFs { mount_point, tag } => {
             if mount_point.as_os_str().is_empty() || tag.trim().is_empty() {
                 return Err("Both virtio-fs tag and mountpoint path are required".into());
             }
@@ -171,6 +176,52 @@ pub fn create_virtual_folder(spec: VirtualFolderSpec) -> Result<String, String> 
                 let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
                 Err(format!("mount -t virtiofs failed: {stderr}"))
             }
+        }
+
+        VirtualFolderSpec::McpfsFuse {
+            mount_point,
+            server_url,
+        } => {
+            let url = server_url.trim();
+            if mount_point.as_os_str().is_empty() || url.is_empty() {
+                return Err("Both MCP server URL and mountpoint path are required".into());
+            }
+            fs::create_dir_all(&mount_point)
+                .map_err(|e| format!("Failed to create mountpoint {}: {e}", mount_point.display()))?;
+
+            // Spawn OpenAI's `mcpfs-fusefs mount <server_url> <mount_point>` detached so FUSE stays live
+            let bin = if Command::new("mcpfs-fusefs").arg("--help").output().is_ok() {
+                "mcpfs-fusefs"
+            } else {
+                "mcpfs"
+            };
+            Command::new(bin)
+                .args(["mount", url])
+                .arg(&mount_point)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .map_err(|e| {
+                    format!(
+                        "Could not run `{bin}` ({e}). Build OpenAI mcpfs on Linux with: git clone https://github.com/openai/mcpfs && cargo build --release --workspace"
+                    )
+                })?;
+
+            // Brief wait for FUSE mount registration so /proc/mounts picks up [MCPFS]
+            for _ in 0..12 {
+                std::thread::sleep(std::time::Duration::from_millis(180));
+                if read_virtual_mounts()
+                    .iter()
+                    .any(|m| m.mount_point == mount_point)
+                {
+                    break;
+                }
+            }
+            Ok(format!(
+                "Mounted MCPFS ({url}) at {} — browse tools/, resources/ & skills/ as 3D voxels!",
+                mount_point.display()
+            ))
         }
 
         VirtualFolderSpec::SymlinkCollection {

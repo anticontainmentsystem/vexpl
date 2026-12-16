@@ -478,6 +478,44 @@ impl PlatformAdapter for LinuxPlatform {
         }
     }
 
+    fn open_terminal_with_command(&self, dir: &Path, command: &str) -> Result<(), String> {
+        let dir_s = dir.to_string_lossy().to_string();
+        let shell_cmd = format!(
+            "cd '{}' && {}; echo ''; exec $SHELL",
+            dir_s.replace('\'', "'\\''"),
+            command
+        );
+        let candidates = [
+            "x-terminal-emulator",
+            "gnome-terminal",
+            "konsole",
+            "kitty",
+            "alacritty",
+            "xfce4-terminal",
+            "xterm",
+        ];
+        for term in candidates {
+            let res = match term {
+                "gnome-terminal" => Command::new(term)
+                    .args(["--working-directory", &dir_s, "--", "bash", "-lc", &shell_cmd])
+                    .spawn(),
+                "konsole" => Command::new(term)
+                    .args(["--workdir", &dir_s, "-e", "bash", "-lc", &shell_cmd])
+                    .spawn(),
+                "kitty" | "alacritty" => Command::new(term)
+                    .args(["--working-directory", &dir_s, "-e", "bash", "-lc", &shell_cmd])
+                    .spawn(),
+                _ => Command::new(term)
+                    .args(["-e", "bash", "-lc", &shell_cmd])
+                    .spawn(),
+            };
+            if res.is_ok() {
+                return Ok(());
+            }
+        }
+        Err("No supported Linux terminal emulator found".to_string())
+    }
+
     fn supports_virtual_folders(&self) -> bool {
         true
     }

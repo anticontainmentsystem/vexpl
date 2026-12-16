@@ -1054,12 +1054,45 @@ pub enum WatcherCommand {
     SetWatchPaused(bool),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActivityKind {
+    Created,
+    Modified,
+    Removed,
+    Agent,
+}
+
+impl ActivityKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            ActivityKind::Created => "CREATED",
+            ActivityKind::Modified => "MODIFIED",
+            ActivityKind::Removed => "REMOVED",
+            ActivityKind::Agent => "AGENT",
+        }
+    }
+
+    pub fn rgb(self) -> [u8; 3] {
+        match self {
+            ActivityKind::Created => [127, 227, 181],  // Luminous Mint
+            ActivityKind::Modified => [125, 211, 252], // Ice Sky Cyan
+            ActivityKind::Removed => [251, 191, 36],   // Amber Gold
+            ActivityKind::Agent => [192, 132, 252],    // Neon Violet
+        }
+    }
+}
+
 pub enum FsUpdate {
     Progress {
         item: String,
         is_dir: bool,
         folders_seen: u64,
         files_seen: u64,
+    },
+    Activity {
+        path: PathBuf,
+        kind: ActivityKind,
+        source: String,
     },
     Tree(ScannedTree),
     Error(String),
@@ -1137,6 +1170,15 @@ impl LiveFsService {
             let skip_set: HashSet<&'static str> = SYSTEM_SKIP_DIRS.iter().copied().collect();
             let mut dirty_since: Option<Instant> = None;
             let debounce = Duration::from_millis(320);
+            let mut last_activity_emit = Instant::now() - Duration::from_secs(1);
+
+            // Tail optional `<config_dir>/agent-events.jsonl` so external AI harnesses/hooks
+            // can stream live agent read/write/exec events straight into VEXPL's 3D pipes!
+            let agent_events_file = platform.config_dir().join("agent-events.jsonl");
+            let mut agent_events_offset: u64 = fs::metadata(&agent_events_file)
+                .map(|m| m.len())
+                .unwrap_or(0);
+            let mut last_agent_poll = Instant::now();
 
             loop {
                 while let Ok(cmd) = cmd_rx.try_recv() {
@@ -1236,15 +1278,28 @@ impl LiveFsService {
                             continue;
                         }
                         if let Ok(ev) = ev_res {
-                            let is_relevant_kind = matches!(
-                                ev.kind,
-                                EventKind::Create(_) | EventKind::Remove(_) | EventKind::Modify(_)
-                            );
-                            if !is_relevant_kind {
+                            let kind_opt = match ev.kind {
+                                EventKind::Create(_) => Some(ActivityKind::Created),
+                                EventKind::Remove(_) => Some(ActivityKind::Removed),
+                                EventKind::Modify(_) => Some(ActivityKind::Modified),
+                                _ => None,
+                            };
+                            let Some(act_kind) = kind_opt else {
                                 continue;
-                            }
+                            };
                             if !include_system && event_only_in_skipped(&ev, rp, &skip_set) {
                                 continue;
+                            }
+                            // Emit live activity pulse immediately so glowing packets travel through the 3D pipes!
+                            if last_activity_emit.elapsed() >= Duration::from_millis(65) {
+                                if let Some(first_p) = ev.paths.first() {
+                                    last_activity_emit = Instant::now();
+                                    let _ = tx.send(FsUpdate::Activity {
+                                        path: first_p.clone(),
+                                        kind: act_kind,
+                                        source: "Disk".to_string(),
+                                    });
+                                }
                             }
                             if dirty_since.is_none() {
                                 dirty_since = Some(Instant::now());
@@ -1266,6 +1321,39 @@ impl LiveFsService {
                                 &platform,
                             ) {
                                 return;
+                            }
+                        }
+                    }
+                }
+
+                // Poll external AI Agent Hook Event Bridge (`agent-events.jsonl`) every ~180ms
+                if last_agent_poll.elapsed() >= Duration::from_millis(180) {
+                    last_agent_poll = Instant::now();
+                    if let Ok(meta) = fs::metadata(&agent_events_file) {
+                        let len = meta.len();
+                        if len < agent_events_offset {
+                            agent_events_offset = 0;
+                        }
+                        if len > agent_events_offset {
+                            if let Ok(mut f) = fs::File::open(&agent_events_file) {
+                                use std::io::{Read, Seek, SeekFrom};
+                                if f.seek(SeekFrom::Start(agent_events_offset)).is_ok() {
+                                    let mut buf = String::new();
+                                    if f.read_to_string(&mut buf).is_ok() {
+                                        agent_events_offset = len;
+                                        for line in buf.lines() {
+                                            if let Some((agent, action, path)) =
+                                                parse_agent_event_jsonl(line)
+                                            {
+                                                let _ = tx.send(FsUpdate::Activity {
+                                                    path,
+                                                    kind: ActivityKind::Agent,
+                                                    source: format!("{agent}: {action}"),
+                                                });
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -1416,4 +1504,55 @@ pub fn truncate_str(s: &str, max_chars: usize) -> String {
     let mut out: String = s.chars().take(max_chars.saturating_sub(1)).collect();
     out.push('…');
     out
+}
+
+/// Parses a single line from `<config_dir>/agent-events.jsonl` (JSON or `agent|action|path`).
+fn parse_agent_event_jsonl(line: &str) -> Option<(String, String, PathBuf)> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.starts_with('{') {
+        let extract = |key: &str| -> Option<String> {
+            let needle = format!("\"{key}\"");
+            let idx = trimmed.find(&needle)?;
+            let rest = &trimmed[idx + needle.len()..];
+            let colon = rest.find(':')?;
+            let after = rest[colon + 1..].trim_start();
+            let after_q = after.strip_prefix('"')?;
+            let mut out = String::new();
+            let mut chars = after_q.chars();
+            while let Some(ch) = chars.next() {
+                if ch == '\\' {
+                    if let Some(esc) = chars.next() {
+                        match esc {
+                            'n' => out.push('\n'),
+                            't' => out.push('\t'),
+                            '"' => out.push('"'),
+                            '\\' => out.push('\\'),
+                            other => out.push(other),
+                        }
+                    }
+                } else if ch == '"' {
+                    return Some(out);
+                } else {
+                    out.push(ch);
+                }
+            }
+            None
+        };
+        let path_str = extract("path")?;
+        let agent = extract("agent").unwrap_or_else(|| "Agent".to_string());
+        let action = extract("action").unwrap_or_else(|| "activity".to_string());
+        return Some((agent, action, PathBuf::from(path_str)));
+    }
+    let mut parts = trimmed.splitn(3, '|');
+    let agent = parts.next()?.trim().to_string();
+    let action = parts.next()?.trim().to_string();
+    let path_str = parts.next()?.trim();
+    if path_str.is_empty() {
+        None
+    } else {
+        Some((agent, action, PathBuf::from(path_str)))
+    }
 }

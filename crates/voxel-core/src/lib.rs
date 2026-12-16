@@ -1,6 +1,7 @@
 pub mod archives;
 pub mod classifier;
 pub mod hotkeys;
+pub mod integrations;
 pub mod platform;
 pub mod scanner;
 pub mod scene;
@@ -19,9 +20,9 @@ use hotkeys::{AppActionEvent, HotkeyStore};
 use platform::{PlatformAdapter, PlatformHandle};
 use scanner::{FsUpdate, LiveFsService};
 use scene::{
-    animate_voxel_and_pipe_travel_system, onboarding_hero_system, pointer_pick_and_click_system,
-    rebuild_voxel_scene_system, MainCamera, VoxelWorldState, DEFAULT_CAMERA_Z, MAX_CAMERA_Z,
-    MIN_CAMERA_Z,
+    animate_live_pipe_flow_system, animate_voxel_and_pipe_travel_system, onboarding_hero_system,
+    pointer_pick_and_click_system, rebuild_voxel_scene_system, MainCamera, VoxelWorldState,
+    DEFAULT_CAMERA_Z, MAX_CAMERA_Z, MIN_CAMERA_Z,
 };
 use settings::AppSettings;
 use std::path::PathBuf;
@@ -150,6 +151,7 @@ pub fn run_app(platform: Arc<dyn PlatformAdapter>) {
                 keyboard_and_zoom_system,
                 pointer_pick_and_click_system,
                 animate_voxel_and_pipe_travel_system,
+                animate_live_pipe_flow_system,
                 onboarding_hero_system,
                 rebuild_voxel_scene_system,
                 render_hud_system,
@@ -408,6 +410,9 @@ fn poll_hot_updates_system(
                         }
                     }
                 }
+                FsUpdate::Activity { path, kind, source } => {
+                    state.record_activity(&path, kind, source);
+                }
                 other => {
                     latest_terminal = Some(other);
                 }
@@ -439,7 +444,7 @@ fn poll_hot_updates_system(
                 state.status_toast = Some((msg, now, true));
                 return;
             }
-            FsUpdate::Progress { .. } => return,
+            FsUpdate::Progress { .. } | FsUpdate::Activity { .. } => return,
         }
     } else if state.tree.is_none() && state.deferred_first_tree.is_some() {
         let ready = state

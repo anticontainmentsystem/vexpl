@@ -67,6 +67,16 @@ pub enum VirtualFolderSpec {
         mount_point: PathBuf,
         tag: String,
     },
+    /// OpenAI MCPFS over Linux FUSE (`mcpfs-fusefs mount <server_url> <mount_point>`)
+    McpfsFuse {
+        mount_point: PathBuf,
+        server_url: String,
+    },
+    /// OpenAI MCPFS over Linux virtio-fs (`mount -t virtiofs <tag> <mount_point>`)
+    McpfsVirtioFs {
+        mount_point: PathBuf,
+        tag: String,
+    },
     /// User-space virtual folder populated with symlinks to chosen source folders/files
     SymlinkCollection {
         folder_path: PathBuf,
@@ -261,6 +271,11 @@ pub trait PlatformAdapter: Send + Sync + 'static {
     /// Labels for (Primary, Secondary, Modern) terminals in the Terminal menu
     fn terminal_labels(&self) -> (&'static str, &'static str, &'static str);
     fn open_terminal(&self, dir: &Path, kind: TerminalKind, as_admin: bool);
+    /// Opens an interactive terminal inside `dir` and executes `command` (e.g. an AI agent CLI or MCPFS tool script)
+    fn open_terminal_with_command(&self, dir: &Path, _command: &str) -> Result<(), String> {
+        self.open_terminal(dir, TerminalKind::Modern, false);
+        Ok(())
+    }
 
     /// Whether this OS supports FUSE / virtio-fs Virtual Folders
     fn supports_virtual_folders(&self) -> bool {

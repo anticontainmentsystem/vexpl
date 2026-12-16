@@ -1,8 +1,10 @@
-use crate::scanner::{format_bytes, format_number, NodeId, ScannedTree};
+use crate::scanner::{format_bytes, format_number, ActivityKind, NodeId, ScannedTree};
 use crate::textures::{FaceKind, VoxelTextureCache};
 use bevy::prelude::*;
+use chrono::Local;
 use std::collections::{HashMap, VecDeque};
 use std::f32::consts::{FRAC_PI_2, PI};
+use std::path::Path;
 
 pub const ACTIVE_VOXEL_SIZE: f32 = 2.30;
 pub const SIBLING_VOXEL_SIZE: f32 = 1.90;
@@ -72,6 +74,31 @@ pub struct VoxelEdgeVisual {
     pub node_id: NodeId,
     pub base_color: Color,
     pub material: Handle<StandardMaterial>,
+}
+
+#[derive(Component)]
+pub struct LivePipeFlowOrb {
+    pub waypoints: Vec<Vec2>,
+    pub seg_lengths: Vec<f32>,
+    pub total_len: f32,
+    pub elapsed: f32,
+    pub duration: f32,
+}
+
+#[derive(Debug, Clone)]
+pub struct PendingPipePulse {
+    pub waypoints: Vec<Vec2>,
+    pub rgb: [u8; 3],
+    pub delay: f32,
+}
+
+#[derive(Debug, Clone)]
+pub struct ActivityLogEntry {
+    pub time_str: String,
+    pub source: String,
+    pub label: String,
+    pub kind: ActivityKind,
+    pub node_id: Option<NodeId>,
 }
 
 #[derive(Debug, Clone)]
@@ -329,6 +356,9 @@ pub struct VoxelWorldState {
     pub scan_folders_seen: u64,
     pub scan_files_seen: u64,
     pub scan_replay_cursor: usize,
+    pub node_heat: HashMap<NodeId, (f32, ActivityKind)>,
+    pub pending_pipe_pulses: Vec<PendingPipePulse>,
+    pub activity_log: VecDeque<ActivityLogEntry>,
 }
 
 impl Default for VoxelWorldState {
@@ -376,6 +406,9 @@ impl Default for VoxelWorldState {
             scan_folders_seen: 0,
             scan_files_seen: 0,
             scan_replay_cursor: 0,
+            node_heat: HashMap::new(),
+            pending_pipe_pulses: Vec::new(),
+            activity_log: VecDeque::new(),
         }
     }
 }
@@ -504,6 +537,106 @@ impl VoxelWorldState {
                 break;
             }
         }
+    }
+
+    /// Records a real-time disk or AI-agent activity event: heats the target voxel's edges,
+    /// queues glowing HDR light pulses along the 90° glass pipes, and logs to the live feed.
+    pub fn record_activity(&mut self, path: &Path, kind: ActivityKind, source: String) {
+        let label = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| path.to_string_lossy().to_string());
+
+        let mut target_node: Option<NodeId> = None;
+        let mut routed_waypoints: Option<Vec<Vec2>> = None;
+
+        if let Some(ref tree) = self.tree {
+            let path_norm = path.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
+            let mut best_len = 0usize;
+            for node in &tree.nodes {
+                let n_norm = node
+                    .full_path
+                    .to_string_lossy()
+                    .replace('\\', "/")
+                    .to_ascii_lowercase();
+                if path_norm == n_norm || path_norm.starts_with(&format!("{n_norm}/")) {
+                    if n_norm.len() >= best_len {
+                        best_len = n_norm.len();
+                        target_node = Some(node.id);
+                    }
+                }
+            }
+
+            if let Some(tid) = target_node {
+                self.node_heat.insert(tid, (1.0, kind));
+                let mut cur = Some(tid);
+                while let Some(cid) = cur {
+                    if let Some(wps) = self.route_map.get(&cid) {
+                        self.node_heat.insert(cid, (1.0, kind));
+                        let mut pts = wps.clone();
+                        if kind != ActivityKind::Agent {
+                            pts.reverse();
+                        }
+                        routed_waypoints = Some(pts);
+                        break;
+                    }
+                    if cid == self.active_id {
+                        self.node_heat.insert(cid, (1.0, kind));
+                        break;
+                    }
+                    cur = tree.node(cid).parent;
+                }
+            }
+        }
+
+        if routed_waypoints.is_none() {
+            if let Some((_, wps)) = self.route_map.iter().next() {
+                routed_waypoints = Some(wps.clone());
+            }
+        }
+
+        if let Some(wps) = routed_waypoints {
+            if self.pending_pipe_pulses.len() < 24 {
+                let rgb = kind.rgb();
+                self.pending_pipe_pulses.push(PendingPipePulse {
+                    waypoints: wps.clone(),
+                    rgb,
+                    delay: 0.0,
+                });
+                self.pending_pipe_pulses.push(PendingPipePulse {
+                    waypoints: wps,
+                    rgb,
+                    delay: 0.14,
+                });
+            }
+        }
+
+        self.activity_log.push_front(ActivityLogEntry {
+            time_str: Local::now().format("%H:%M:%S").to_string(),
+            source,
+            label,
+            kind,
+            node_id: target_node,
+        });
+        while self.activity_log.len() > 30 {
+            self.activity_log.pop_back();
+        }
+    }
+
+    /// Fires glowing demonstration / diagnostic pulses along every visible 90° pipe in the scene.
+    pub fn fire_demo_pipe_pulses(&mut self, kind: ActivityKind) {
+        let rgb = kind.rgb();
+        let routes: Vec<Vec<Vec2>> = self.route_map.values().take(12).cloned().collect();
+        for (i, wps) in routes.into_iter().enumerate() {
+            if self.pending_pipe_pulses.len() < 36 {
+                self.pending_pipe_pulses.push(PendingPipePulse {
+                    waypoints: wps,
+                    rgb,
+                    delay: (i as f32) * 0.05,
+                });
+            }
+        }
+        self.node_heat.insert(self.active_id, (1.0, kind));
     }
 }
 
@@ -2345,5 +2478,118 @@ pub fn onboarding_hero_system(
         tf.rotation = Quat::from_rotation_z(t * 2.4 + pkt.phase * 6.0);
         let scale = 0.80 + 0.28 * (t * 5.0 + pkt.phase * 12.0).sin().abs();
         tf.scale = Vec3::splat(scale);
+    }
+}
+
+/// Spawns & animates live HDR data pulses gliding inside the 90° translucent glass pipes whenever
+/// files change on disk or an AI agent touches a folder, and pulses voxel edge heat smoothly.
+#[allow(clippy::too_many_arguments)]
+pub fn animate_live_pipe_flow_system(
+    mut commands: Commands,
+    time: Res<Time>,
+    mut state: ResMut<VoxelWorldState>,
+    mut orbs_q: Query<(Entity, &mut LivePipeFlowOrb, &mut Transform)>,
+    edges_q: Query<&VoxelEdgeVisual>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    let dt = time.delta_secs();
+    let t = time.elapsed_secs();
+
+    // 1. Spawn any ready PendingPipePulse orbs (staggered cleanly via delay)
+    if !state.pending_pipe_pulses.is_empty() && state.tree.is_some() {
+        let mut remaining = Vec::new();
+        let queued = std::mem::take(&mut state.pending_pipe_pulses);
+        let orb_mesh = meshes.add(Cuboid::new(0.145, 0.145, 0.145));
+        for mut p in queued {
+            p.delay -= dt;
+            if p.delay > 0.0 {
+                remaining.push(p);
+                continue;
+            }
+            if p.waypoints.len() < 2 {
+                continue;
+            }
+            let mut seg_lengths = Vec::with_capacity(p.waypoints.len() - 1);
+            let mut total_len = 0.0_f32;
+            for w in p.waypoints.windows(2) {
+                let d = w[0].distance(w[1]);
+                seg_lengths.push(d);
+                total_len += d;
+            }
+            if total_len < 0.05 {
+                continue;
+            }
+            let col = Color::srgb_u8(p.rgb[0], p.rgb[1], p.rgb[2]);
+            let mat = materials.add(StandardMaterial {
+                base_color: Color::srgb(0.95, 0.99, 1.0),
+                emissive: LinearRgba::from(col) * 4.8,
+                ..default()
+            });
+            let start = p.waypoints[0];
+            let duration = (0.45 + total_len * 0.065).clamp(0.45, 1.35);
+            commands.spawn((
+                SceneRootEntity,
+                LivePipeFlowOrb {
+                    waypoints: p.waypoints,
+                    seg_lengths,
+                    total_len,
+                    elapsed: 0.0,
+                    duration,
+                },
+                Mesh3d(orb_mesh.clone()),
+                MeshMaterial3d(mat),
+                Transform::from_xyz(start.x, start.y, 0.0),
+            ));
+        }
+        state.pending_pipe_pulses = remaining;
+    }
+
+    // 2. Advance live pipe orbs along their 90° orthogonal glass pipes
+    for (ent, mut orb, mut tf) in orbs_q.iter_mut() {
+        orb.elapsed += dt;
+        let u = (orb.elapsed / orb.duration).clamp(0.0, 1.0);
+        if u >= 1.0 {
+            commands.entity(ent).despawn();
+            continue;
+        }
+        let ease = u * u * (3.0 - 2.0 * u);
+        let mut target_d = ease * orb.total_len;
+        let mut pos = orb.waypoints[0];
+        for (i, &seg) in orb.seg_lengths.iter().enumerate() {
+            if target_d <= seg || i + 1 == orb.seg_lengths.len() {
+                let f = if seg > 0.0001 {
+                    (target_d / seg).clamp(0.0, 1.0)
+                } else {
+                    1.0
+                };
+                pos = orb.waypoints[i].lerp(orb.waypoints[i + 1], f);
+                break;
+            }
+            target_d -= seg;
+        }
+        tf.translation = Vec3::new(pos.x, pos.y, 0.0);
+        tf.rotation = Quat::from_rotation_z(t * 3.8);
+        let env = (u * 8.0).min(1.0).min(((1.0 - u) * 8.0).min(1.0));
+        tf.scale = Vec3::splat((0.75 + 0.35 * env).max(0.01));
+    }
+
+    // 3. Smoothly decay voxel activity heat & pulse heated voxel edges in real time!
+    if !state.node_heat.is_empty() {
+        state.node_heat.retain(|_, (heat, _)| {
+            *heat -= dt * 0.24;
+            *heat > 0.01
+        });
+        for ev in edges_q.iter() {
+            if let Some(&(heat, kind)) = state.node_heat.get(&ev.node_id) {
+                if let Some(mat) = materials.get_mut(&ev.material) {
+                    let rgb = kind.rgb();
+                    let hcol = LinearRgba::from(Color::srgb_u8(rgb[0], rgb[1], rgb[2]));
+                    let pulse = 0.75 + 0.25 * (t * 7.0).sin().abs();
+                    mat.emissive = LinearRgba::from(ev.base_color) * (1.0 - heat * 0.5)
+                        + hcol * (heat * 3.2 * pulse);
+                }
+            }
+        }
     }
 }

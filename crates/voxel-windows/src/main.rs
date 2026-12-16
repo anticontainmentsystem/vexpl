@@ -872,6 +872,31 @@ impl PlatformAdapter for WindowsPlatform {
             (TerminalKind::Modern, true) => open_windows_terminal_admin_in(dir),
         }
     }
+
+    fn open_terminal_with_command(&self, dir: &Path, command: &str) -> Result<(), String> {
+        let dir_s = dir.to_string_lossy().to_string();
+        let escaped_dir = dir_s.replace('\'', "''");
+        let ps_cmd = format!("Set-Location -LiteralPath '{escaped_dir}'; {command}");
+        let wt_res = Command::new("wt.exe")
+            .args(["-d", &dir_s, "powershell.exe", "-NoExit", "-Command", &ps_cmd])
+            .spawn();
+        if wt_res.is_ok() {
+            return Ok(());
+        }
+        Command::new("cmd.exe")
+            .args([
+                "/C",
+                "start",
+                "powershell.exe",
+                "-NoExit",
+                "-Command",
+                &ps_cmd,
+            ])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map_err(|e| format!("Could not launch terminal command: {e}"))?;
+        Ok(())
+    }
 }
 
 fn find_rustyfiles_exe() -> Option<PathBuf> {
