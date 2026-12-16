@@ -5,13 +5,15 @@ All notable changes to **VEXPL** are documented here.
 ## `v0.3.0-alpha` — Alpha Release Milestone
 
 ### 3D Spatial Explorer & Live Activity
-- 6-sided interactive voxel folders (`Front`, `Back`, `Left`, `Right`, `Top`, `Bottom`) with translucent refractive 90° glass pipes on a fixed straight-ahead camera.
-- Live 3D in-pipe HDR orb animations & voxel edge heat-glow triggered by disk creates/edits/deletes and live AI agent events.
+- 6-sided interactive voxel folders (`Front`, `Back`, `Left`, `Right`, `Top`, `Bottom`) with folder names on all 6 faces and translucent refractive 90° glass pipes on a fixed straight-ahead camera.
+- Live 3D in-pipe 3-orb comet trains, multi-hop **`⌖ Follow AI` (`Alt+F`)** pipe riding, **`↻ Auto-Turn Face` (`Alt+T`)**, **illuminated 3D side panels**, **exact active-file highlights directly on 3D voxel faces**, Out-of-Root AI Radar pills, floating 3D callouts, and VEXPL-owned Live Telemetry Console (`Alt+L`).
+- Decluttered top toolbar and **rearrangeable Right-Side Widgets Panel** (`Guide` default top, `Live Controls`, `Alerts`, `Pan Minimap`) supporting `⋮⋮` drag-and-drop and `↑`/`↓` reordering persisted in `vexpl.conf`.
+- Root-Up Watchdog Manager (`Ctrl+Shift+W`) with sensitive file rules, permission alerts (`PERM`), multi-agent write collision detection, runaway loop/hotspot alerts, protected folders, and muted folders.
 - Sharp 90° VEXPL brand theme (`CornerRadius::ZERO` everywhere), live 3D hollow hero trio onboarding screen with swoosh-to-center first scan, and real-time item-by-item scan progress.
 - Compressed archives (`.zip`, `.7z`, `.rar`, `.tar`, `.tgz`, `.iso`) rendered as first-class voxel folders with pure-Rust `.zip` inspection, extraction, and compression.
 - 5-tier automatic file classifier (custom rules → curated extensions → 1,000+ IANA MIME → OS Registry/XDG → magic-byte sniffing) plus pure-Rust `.gguf` and `.safetensors` AI model header inspection.
 - Draggable, edge-snapping Pan Minimap showing folder names, sizes, and file counts inside each cube.
-- Full IDE menu bar, 53-action Hotkey Assigning Station (`Ctrl+K`), OS symbol fallback fonts (`seguisym.ttf` / `DejaVuSans.ttf`), and zero machine-specific paths.
+- Full IDE menu bar, updated In-App Help (`F1`), **62-action Hotkey Assigning Station (`Ctrl+K`)**, OS symbol fallback fonts (`seguisym.ttf` / `DejaVuSans.ttf`), and zero machine-specific paths.
 
 ### AI Agent Onboarding, MCP Mounts, Markdown & Secrets Vault
 - **Self-Service AI Agent Onboarding Bridge** (`http://127.0.0.1:47821`): Loopback HTTP/JSON server (`GET /health`, `GET /status`, `POST /register`, `POST /unregister`, `POST /event`, `POST /focus`), 1-click Copy Onboarding Prompt, `+ VEXPL_CONNECT.md`, and manual agent registration.
@@ -24,5 +26,5 @@ All notable changes to **VEXPL** are documented here.
 
 ### Cache Management & Platform Parity
 - **Opt-In Tree Snapshot Cache Manager (`File → Cache Manager…`)**: Strictly OFF by default, location confirmation & custom folder picker, individual `.vexplcache` snapshot management & Clear All, live-disk precedence, and `Cache On Exit` prompt with `Remember my choice`.
-- **Optional RustyFiles Integration**: Standalone by default; unlocks Two-Way Live Sync (`VEXPL ↔ RustyFiles`), Accent Theme Matching, DirectLook, `rustyfiles convert`, Inalterm, HyperDownload, HyperTask, Ferry peers, and Dock/context-menu registration when RustyFiles is installed.
+- **Optional RustyFiles Integration**: Standalone by default; unlocks Read-Only Live Dual-Pane & Open Tabs (`rustyfiles --state` + session fallback), Two-Way Live Sync (`VEXPL ↔ RustyFiles`, never overwriting saved truth root), Accent Theme Matching, DirectLook, `rustyfiles convert`, Inalterm, HyperDownload, HyperTask, Ferry peers, and Dock/context-menu registration when RustyFiles is installed.
 - **Split Windows & Linux Workspace (`voxel-windows` + `voxel-linux`)**: Native dark window chrome, matched centering & sizing (`1600×900` Windows / `1596×890` Linux via WSLg X11 with `WINIT_X11_SCALE_FACTOR=1`).

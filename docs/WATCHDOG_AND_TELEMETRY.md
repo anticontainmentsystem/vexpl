@@ -4,7 +4,7 @@ VEXPL turns filesystem activity and AI agent execution into an observable, groun
 
 ---
 
-## 1. VEXPL-Owned Live Telemetry Terminal (`■ Log`)
+## 1. VEXPL-Owned Live Telemetry Console (`Alt+L`)
 
 Rather than trusting AI agents to self-report every edit, VEXPL directly observes native OS kernel events (`ReadDirectoryChangesW` on Windows / `inotify` on Linux) — including **`CREATE`**, **`WRITE`**, **`DELETE`**, **`RENAME`**, and **`PERM`** (metadata/permission/attribute changes) — and merges them with live events from the Agent Onboarding Bridge:
 
@@ -18,14 +18,15 @@ Rather than trusting AI agents to self-report every edit, VEXPL directly observe
 
 - **Multi-Agent Differentiation**: Each registered agent gets a deterministic high-contrast identity color and 2-letter callsign (e.g., `[AG]` Violet, `[CC]` Cyan, `[CX]` Mint, `[GM]` Amber, `[CR]` Sky).
 - **Full-Path Comet-Tail Pipes**: Events fire staggered 3-orb glowing comet trains along every visible 90° pipe segment (`READ` flows outward toward the viewer; `CREATE`/`WRITE`/`AGENT` flows inward toward the touched voxel).
-- **Floating 3D Voxel Callouts & Off-Screen Edge Radar**: On-screen voxels display crisp sharp-cornered activity tags directly above them (stacking cleanly when multiple agents touch the same folder); off-screen activity displays clickable edge jump pills (`⚡ [AG] WRITE ui.rs →`) and pulses the Pan Minimap with radar squares + agent callsign badges.
-- **Optional `⌖ Follow AI` & `↻ Auto-Face`** (OFF by default):
-  - **`⌖ Follow AI`**: Smoothly glides along the 90° pipes to whichever folder a connected AI agent is working in.
-  - **`↻ Auto-Face`**: Turns the active voxel to the functionally relevant face (`CREATE` → Left, `WRITE`/`READ` → Right, `DELETE`/`PERM`/`RENAME` → Back).
+- **Glowing 3D Side Panels & Exact Active File Highlights**: Whichever functional voxel face is being used (`Right` for Edit/Read, `Left` for Create, `Back` for Delete/Perm/Rename) visibly lights up in the agent/action color, and the **exact touched file** illuminates in a glowing banner/row directly on the 3D voxel texture itself (with folder names displayed on all 6 faces).
+- **Floating 3D Voxel Callouts, Off-Screen Edge Radar & Out-of-Root AI Radar**: On-screen voxels display crisp sharp-cornered activity tags directly above them (stacking cleanly when multiple agents touch the same folder); off-screen activity displays clickable edge jump pills (`⚡ [AG] WRITE ui.rs →`) and pulses the Pan Minimap with radar squares + agent callsign badges; activity outside your open root pops up a clickable **`(outside root) · Open →`** radar pill.
+- **Multi-Hop `⌖ Follow AI` (`Alt+F`) & `↻ Auto-Turn Face` (`Alt+T`)** (toggled in the Right Panel **`⚙ LIVE CONTROLS`** widget or `View` menu, persisted in `vexpl.conf`):
+  - **`⌖ Follow AI`**: Smoothly rides the 90° pipes hop-by-hop up into nested subfolders and down/across branches for both connected AI agents and native OS disk edits (never hijacking while you drag/pan, and never snapping back to root on hidden/skipped folders).
+  - **`↻ Auto-Turn Face`**: Turns the active voxel after arrival to the functionally relevant face (`CREATE` → Left, `WRITE`/`READ` → Right, `DELETE`/`PERM`/`RENAME` → Back).
 
 ---
 
-## 3. Root-Up Watchdog Manager (`File → ⚙ Watchdog Manager…`)
+## 3. Root-Up Watchdog Manager (`Ctrl+Shift+W` / `File → ⚙ Watchdog Manager…`)
 
 Persisted in `<config_dir>/watchdog.conf` and governing everything from the active workspace root upward:
 

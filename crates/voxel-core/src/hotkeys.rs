@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 pub enum HotkeyCategory {
     Go,
     VoxelFaces,
+    AiAndTools,
     File,
     Edit,
     View,
@@ -14,9 +15,10 @@ pub enum HotkeyCategory {
     Help,
 }
 
-pub const ALL_HOTKEY_CATEGORIES: [HotkeyCategory; 7] = [
+pub const ALL_HOTKEY_CATEGORIES: [HotkeyCategory; 8] = [
     HotkeyCategory::Go,
     HotkeyCategory::VoxelFaces,
+    HotkeyCategory::AiAndTools,
     HotkeyCategory::File,
     HotkeyCategory::Edit,
     HotkeyCategory::View,
@@ -29,6 +31,7 @@ impl HotkeyCategory {
         match self {
             HotkeyCategory::Go => "Go",
             HotkeyCategory::VoxelFaces => "Voxel & Faces",
+            HotkeyCategory::AiAndTools => "AI, Watchdog & Tools",
             HotkeyCategory::File => "File",
             HotkeyCategory::Edit => "Edit",
             HotkeyCategory::View => "View",
@@ -57,6 +60,17 @@ pub enum Action {
     SnapFaceBottom,
     SnapFaceLeft,
     SnapFaceRight,
+
+    // AI, Watchdog & Tools
+    ToggleFollowAiCamera,
+    ToggleAutoTurnFace,
+    ToggleTelemetryConsole,
+    OpenWatchdogManager,
+    OpenCacheManager,
+    OpenAiMcpTab,
+    OpenMarkdownStudio,
+    OpenSecretsVault,
+    ToggleRightWidgetsPanel,
 
     // File
     NewFile,
@@ -108,7 +122,7 @@ pub enum Action {
     OpenHelpControls,
 }
 
-pub const ALL_ACTIONS: [Action; 53] = [
+pub const ALL_ACTIONS: [Action; 62] = [
     Action::GoRoot,
     Action::GoParent,
     Action::GoFirstChild,
@@ -123,6 +137,15 @@ pub const ALL_ACTIONS: [Action; 53] = [
     Action::SnapFaceBottom,
     Action::SnapFaceLeft,
     Action::SnapFaceRight,
+    Action::ToggleFollowAiCamera,
+    Action::ToggleAutoTurnFace,
+    Action::ToggleTelemetryConsole,
+    Action::OpenWatchdogManager,
+    Action::OpenCacheManager,
+    Action::OpenAiMcpTab,
+    Action::OpenMarkdownStudio,
+    Action::OpenSecretsVault,
+    Action::ToggleRightWidgetsPanel,
     Action::NewFile,
     Action::NewSiblingFolder,
     Action::NewChildFolder,
@@ -181,6 +204,15 @@ impl Action {
             Action::SnapFaceBottom => "snap_face_bottom",
             Action::SnapFaceLeft => "snap_face_left",
             Action::SnapFaceRight => "snap_face_right",
+            Action::ToggleFollowAiCamera => "toggle_follow_ai_camera",
+            Action::ToggleAutoTurnFace => "toggle_auto_turn_face",
+            Action::ToggleTelemetryConsole => "toggle_telemetry_console",
+            Action::OpenWatchdogManager => "open_watchdog_manager",
+            Action::OpenCacheManager => "open_cache_manager",
+            Action::OpenAiMcpTab => "open_ai_mcp_tab",
+            Action::OpenMarkdownStudio => "open_markdown_studio",
+            Action::OpenSecretsVault => "open_secrets_vault",
+            Action::ToggleRightWidgetsPanel => "toggle_right_widgets_panel",
             Action::NewFile => "new_file",
             Action::NewSiblingFolder => "new_sibling_folder",
             Action::NewChildFolder => "new_child_folder",
@@ -243,6 +275,15 @@ impl Action {
             Action::SnapFaceBottom => "Turn Voxel → Bottom (Anchor & Parent)",
             Action::SnapFaceLeft => "Turn Voxel → Left (Create)",
             Action::SnapFaceRight => "Turn Voxel → Right (Open & Edit)",
+            Action::ToggleFollowAiCamera => "Toggle Follow AI / Live Activity Camera",
+            Action::ToggleAutoTurnFace => "Toggle Auto-Turn Voxel Face on Activity",
+            Action::ToggleTelemetryConsole => "Toggle Live Telemetry Console",
+            Action::OpenWatchdogManager => "Open Root-Up Watchdog Manager",
+            Action::OpenCacheManager => "Open Tree Snapshot Cache Manager",
+            Action::OpenAiMcpTab => "Open AI Agents & MCP Hub",
+            Action::OpenMarkdownStudio => "Open AI Markdown Scanner & Editor",
+            Action::OpenSecretsVault => "Open Encrypted Secrets Vault",
+            Action::ToggleRightWidgetsPanel => "Toggle Right Guides & Widgets Panel",
             Action::NewFile => "Create New File (Left Ops)",
             Action::NewSiblingFolder => "Create New Sibling Folder (Left Ops)",
             Action::NewChildFolder => "Create New Child Folder (Left Ops)",
@@ -303,6 +344,15 @@ impl Action {
             | Action::SnapFaceLeft
             | Action::SnapFaceRight => HotkeyCategory::VoxelFaces,
 
+            Action::ToggleFollowAiCamera
+            | Action::ToggleAutoTurnFace
+            | Action::ToggleTelemetryConsole
+            | Action::OpenWatchdogManager
+            | Action::OpenCacheManager
+            | Action::OpenAiMcpTab
+            | Action::OpenMarkdownStudio
+            | Action::OpenSecretsVault => HotkeyCategory::AiAndTools,
+
             Action::NewFile
             | Action::NewSiblingFolder
             | Action::NewChildFolder
@@ -329,6 +379,7 @@ impl Action {
             | Action::ToggleSymlinks
             | Action::ToggleMinimapPin
             | Action::ToggleLegend
+            | Action::ToggleRightWidgetsPanel
             | Action::ZoomIn
             | Action::ZoomOut
             | Action::CenterResetView => HotkeyCategory::View,
@@ -371,6 +422,16 @@ impl Action {
             Action::SnapFaceBottom => k(KeyCode::Digit4),
             Action::SnapFaceLeft => k(KeyCode::Digit5),
             Action::SnapFaceRight => k(KeyCode::Digit6),
+
+            Action::ToggleFollowAiCamera => a(KeyCode::KeyF),
+            Action::ToggleAutoTurnFace => a(KeyCode::KeyT),
+            Action::ToggleTelemetryConsole => a(KeyCode::KeyL),
+            Action::OpenWatchdogManager => cs(KeyCode::KeyW),
+            Action::OpenCacheManager => ca(KeyCode::KeyS),
+            Action::OpenAiMcpTab => cs(KeyCode::KeyA),
+            Action::OpenMarkdownStudio => cs(KeyCode::KeyD),
+            Action::OpenSecretsVault => ca(KeyCode::KeyV),
+            Action::ToggleRightWidgetsPanel => cs(KeyCode::KeyB),
 
             Action::NewFile => c(KeyCode::KeyN),
             Action::NewSiblingFolder => cs(KeyCode::KeyN),

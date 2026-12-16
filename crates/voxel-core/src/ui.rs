@@ -1445,13 +1445,13 @@ pub fn render_hud_system(
                     } else {
                         "⚙ Watchdog Manager…  [OFF]".to_string()
                     };
-                    if m.button(wd_menu_lbl)
+                    if m.add(hk_btn(&wd_menu_lbl, Action::OpenWatchdogManager, &hotkeys))
                         .on_hover_text(
                             "Root-Up Watchdog Manager: sensitive file rules, permission alerts, multi-agent collision guard, hotspot loops & protected folders",
                         )
                         .clicked()
                     {
-                        ui.show_watchdog_manager = true;
+                        pending_actions.push(Action::OpenWatchdogManager);
                         m.close_menu();
                     }
 
@@ -1460,20 +1460,13 @@ pub fn render_hud_system(
                     } else {
                         "⚙ Cache Manager…  [OFF]"
                     };
-                    if m.button(cache_menu_lbl)
+                    if m.add(hk_btn(cache_menu_lbl, Action::OpenCacheManager, &hotkeys))
                         .on_hover_text(
                             "Opt-in tree snapshot cache (OFF by default): pick cache folder, inspect snapshots & clear any or all cache",
                         )
                         .clicked()
                     {
-                        let cfg_dir = platform.0.config_dir();
-                        ui.cache_dir_input = ui
-                            .effective_cache_dir(&cfg_dir)
-                            .to_string_lossy()
-                            .to_string();
-                        ui.refresh_cache_entries(&cfg_dir);
-                        ui.cache_confirm_clear_all = false;
-                        ui.show_cache_manager = true;
+                        pending_actions.push(Action::OpenCacheManager);
                         m.close_menu();
                     }
 
@@ -1713,50 +1706,85 @@ pub fn render_hud_system(
                         }
                         m.close_menu();
                     }
+                    if m.add(hk_btn(
+                        if ui.right_panel_open {
+                            "☑ Right Guides & Widgets Panel"
+                        } else {
+                            "☐ Right Guides & Widgets Panel"
+                        },
+                        Action::ToggleRightWidgetsPanel,
+                        &hotkeys,
+                    ))
+                    .clicked()
+                    {
+                        pending_actions.push(Action::ToggleRightWidgetsPanel);
+                        m.close_menu();
+                    }
                     if m.button("↺ Reset Right Widget Order").clicked() {
                         ui.right_widget_order = RightWidgetKind::default_order();
                         let cur_root = state.tree.as_ref().map(|t| t.root_path.clone());
                         ui.persist_settings(&platform.0.config_dir(), cur_root.as_deref());
                         m.close_menu();
                     }
-                    if m.button(if ui.show_telemetry_terminal {
-                        "☑ Live Telemetry Console"
-                    } else {
-                        "☐ Live Telemetry Console"
-                    })
+                    if m.add(hk_btn(
+                        if ui.show_telemetry_terminal {
+                            "☑ Live Telemetry Console"
+                        } else {
+                            "☐ Live Telemetry Console"
+                        },
+                        Action::ToggleTelemetryConsole,
+                        &hotkeys,
+                    ))
                     .clicked()
                     {
-                        ui.show_telemetry_terminal = !ui.show_telemetry_terminal;
+                        pending_actions.push(Action::ToggleTelemetryConsole);
                         m.close_menu();
                     }
-                    if m.button(if state.follow_ai_camera {
-                        "☑ Follow AI Camera"
-                    } else {
-                        "☐ Follow AI Camera"
-                    })
+                    if m.add(hk_btn(
+                        if state.follow_ai_camera {
+                            "☑ Follow AI Camera"
+                        } else {
+                            "☐ Follow AI Camera"
+                        },
+                        Action::ToggleFollowAiCamera,
+                        &hotkeys,
+                    ))
                     .clicked()
                     {
-                        state.follow_ai_camera = !state.follow_ai_camera;
-                        ui.persist_live_toggles(
-                            &platform.0.config_dir(),
-                            state.follow_ai_camera,
-                            state.auto_turn_face,
-                        );
+                        pending_actions.push(Action::ToggleFollowAiCamera);
                         m.close_menu();
                     }
-                    if m.button(if state.auto_turn_face {
-                        "☑ Auto-Turn Voxel Face on Activity"
-                    } else {
-                        "☐ Auto-Turn Voxel Face on Activity"
-                    })
+                    if m.add(hk_btn(
+                        if state.auto_turn_face {
+                            "☑ Auto-Turn Voxel Face on Activity"
+                        } else {
+                            "☐ Auto-Turn Voxel Face on Activity"
+                        },
+                        Action::ToggleAutoTurnFace,
+                        &hotkeys,
+                    ))
                     .clicked()
                     {
-                        state.auto_turn_face = !state.auto_turn_face;
-                        ui.persist_live_toggles(
-                            &platform.0.config_dir(),
-                            state.follow_ai_camera,
-                            state.auto_turn_face,
-                        );
+                        pending_actions.push(Action::ToggleAutoTurnFace);
+                        m.close_menu();
+                    }
+                    m.separator();
+                    if m.add(hk_btn("⚡ AI Agents & MCP Hub", Action::OpenAiMcpTab, &hotkeys))
+                        .clicked()
+                    {
+                        pending_actions.push(Action::OpenAiMcpTab);
+                        m.close_menu();
+                    }
+                    if m.add(hk_btn("■ AI Markdown Studio", Action::OpenMarkdownStudio, &hotkeys))
+                        .clicked()
+                    {
+                        pending_actions.push(Action::OpenMarkdownStudio);
+                        m.close_menu();
+                    }
+                    if m.add(hk_btn("■ Encrypted Secrets Vault", Action::OpenSecretsVault, &hotkeys))
+                        .clicked()
+                    {
+                        pending_actions.push(Action::OpenSecretsVault);
                         m.close_menu();
                     }
                     if m.button("⚙ Watchdog Manager…").clicked() {
@@ -3763,22 +3791,26 @@ pub fn render_hud_system(
                                 .file_name()
                                 .map(|n| n.to_string_lossy().to_string())
                                 .unwrap_or_else(|| edit_path.to_string_lossy().to_string());
+                            let ed_w = (full_panel_w - 28.0).max(180.0);
                             egui::Frame::NONE
                                 .fill(c32(8, 13, 25, 235))
                                 .stroke(egui::Stroke::new(1.2_f32, c32(129, 140, 248, 180)))
                                 .corner_radius(egui::CornerRadius::ZERO)
                                 .inner_margin(egui::Margin::same(8))
                                 .show(panel, |ed| {
-                                    ed.set_width((full_panel_w - 18.0).max(180.0));
+                                    ed.set_width(ed_w);
+                                    ed.set_max_width(ed_w);
                                     ed.horizontal(|h| {
                                         let dirty = if ui.editing_file_dirty { " *" } else { "" };
+                                        let short_fn = truncate_str(&fname, 18);
                                         h.label(
-                                            egui::RichText::new(format!("✏ EDITING: {fname}{dirty}"))
+                                            egui::RichText::new(format!("■ EDIT: {short_fn}{dirty}"))
                                                 .monospace()
                                                 .strong()
-                                                .size(11.0)
+                                                .size(10.5)
                                                 .color(c32(165, 180, 252, 255)),
-                                        );
+                                        )
+                                        .on_hover_text(edit_path.display().to_string());
                                         h.with_layout(
                                             egui::Layout::right_to_left(egui::Align::Center),
                                             |r| {
@@ -3797,7 +3829,7 @@ pub fn render_hud_system(
                                                         state.status_toast = Some((err, now, true));
                                                     }
                                                 }
-                                                if r.small_button("💾 Save").clicked() {
+                                                if r.small_button("Save").clicked() {
                                                     match fs::write(&edit_path, &ui.editing_file_content) {
                                                         Ok(_) => {
                                                             ui.editing_file_dirty = false;
@@ -3821,14 +3853,16 @@ pub fn render_hud_system(
                                         );
                                     });
                                     ed.add_space(4.0);
-                                    egui::ScrollArea::vertical()
+                                    egui::ScrollArea::both()
                                         .id_salt("inline_file_editor_scroll")
+                                        .max_width(ed_w - 4.0)
                                         .max_height(190.0)
+                                        .auto_shrink([false, false])
                                         .show(ed, |sc| {
                                             let resp = sc.add(
                                                 egui::TextEdit::multiline(&mut ui.editing_file_content)
                                                     .code_editor()
-                                                    .desired_width(f32::INFINITY)
+                                                    .desired_width((ed_w - 18.0).max(140.0))
                                                     .desired_rows(10),
                                             );
                                             if resp.changed() {
@@ -9072,6 +9106,77 @@ fn execute_action(
             state.status_toast = Some((format!("Launching Admin terminal in {}", current_root.display()), now, false));
         }
 
+        // ---- AI, WATCHDOG & TOOLS ----
+        Action::ToggleFollowAiCamera => {
+            state.follow_ai_camera = !state.follow_ai_camera;
+            ui.persist_live_toggles(
+                &platform.0.config_dir(),
+                state.follow_ai_camera,
+                state.auto_turn_face,
+            );
+            state.status_toast = Some((
+                if state.follow_ai_camera {
+                    "⌖ Follow AI Camera: ON (rides pipes to live activity)".into()
+                } else {
+                    "⌖ Follow AI Camera: OFF".into()
+                },
+                now,
+                false,
+            ));
+        }
+        Action::ToggleAutoTurnFace => {
+            state.auto_turn_face = !state.auto_turn_face;
+            ui.persist_live_toggles(
+                &platform.0.config_dir(),
+                state.follow_ai_camera,
+                state.auto_turn_face,
+            );
+            state.status_toast = Some((
+                if state.auto_turn_face {
+                    "↻ Auto-Turn Voxel Face: ON".into()
+                } else {
+                    "↻ Auto-Turn Voxel Face: OFF".into()
+                },
+                now,
+                false,
+            ));
+        }
+        Action::ToggleTelemetryConsole => {
+            ui.show_telemetry_terminal = !ui.show_telemetry_terminal;
+        }
+        Action::OpenWatchdogManager => {
+            ui.show_watchdog_manager = !ui.show_watchdog_manager;
+        }
+        Action::OpenCacheManager => {
+            if ui.show_cache_manager {
+                ui.show_cache_manager = false;
+            } else {
+                let cfg_dir = platform.0.config_dir();
+                ui.cache_dir_input = ui
+                    .effective_cache_dir(&cfg_dir)
+                    .to_string_lossy()
+                    .to_string();
+                ui.refresh_cache_entries(&cfg_dir);
+                ui.cache_confirm_clear_all = false;
+                ui.show_cache_manager = true;
+            }
+        }
+        Action::OpenAiMcpTab => {
+            ui.drawer_open = true;
+            ui.drawer_tab = DrawerTab::AiHub;
+        }
+        Action::OpenMarkdownStudio => {
+            ui.drawer_open = true;
+            ui.drawer_tab = DrawerTab::Markdown;
+        }
+        Action::OpenSecretsVault => {
+            ui.drawer_open = true;
+            ui.drawer_tab = DrawerTab::Vault;
+        }
+        Action::ToggleRightWidgetsPanel => {
+            ui.right_panel_open = !ui.right_panel_open;
+        }
+
         // ---- HELP ----
         Action::OpenHotkeyStation => {
             ui.show_hotkey_station = !ui.show_hotkey_station;
@@ -12155,52 +12260,109 @@ fn render_modals(
     // Help -> Controls & Shortcuts Modal
     if ui.show_help_controls {
         let mut open = ui.show_help_controls;
-        egui::Window::new("Controls & Shortcuts")
+        let mut close_help = false;
+        egui::Window::new("VEXPL · Controls, Shortcuts & Features (F1)")
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::RIGHT_TOP, [-14.0, 82.0])
             .show(ctx, |w| {
-                w.set_width(420.0);
-                let items = [
-                    ("Click any 90° Pipe / Neighbor", "Ride camera along pipe to that folder"),
-                    ("Click Active Voxel Face / F / Space", "Spin voxel 180° (Front ↔ Back Specs)"),
-                    ("Hold Active Voxel + Drag UP/DOWN/SIDE", "Turn cube in place to inspect Bottom / Top / Side faces"),
-                    ("Hold Mouse Wheel + Drag", "1:1 XY pan + opens interactive Pan Minimap"),
-                    ("Click / Drag inside Minimap", "Move camera directly to that map region"),
-                    ("M  or  Snap button", "Pin Minimap / snap back to focused voxel"),
-                    ("Mouse Wheel Scroll", "Zoom straight in / out"),
-                    ("0  or  Center button", "Reset pan and zoom to active voxel"),
-                    ("← / →  (or A / D)", "Ride Left / Right pipe (A–Z siblings)"),
-                    ("↑ / Enter  (or W)", "Ride Top 90° pipe into child folder"),
-                    ("↓ / Backspace  (or S)", "Ride Bottom pipe to parent folder"),
-                    ("Alt+← / Alt+→", "Navigate back / forward in history"),
-                    ("Ctrl+F", "Search folders and files"),
-                    ("I", "Toggle Files & 6-Faces Specs panel"),
-                    ("F5", "Force rescan root folder (live OS watch is always on)"),
-                ];
-                egui::Grid::new("help_shortcuts_grid")
-                    .num_columns(2)
-                    .spacing([14.0, 6.0])
-                    .show(w, |g| {
-                        for (k, v) in items {
-                            g.label(
-                                egui::RichText::new(k)
+                w.set_width(470.0);
+                egui::ScrollArea::vertical()
+                    .id_salt("help_controls_scroll")
+                    .max_height(520.0)
+                    .show(w, |sc| {
+                        let sections: [(&str, [u8; 3], &[(&str, &str)]); 3] = [
+                            (
+                                "■ 3D VOXEL, PIPES & RIGHT WIDGETS",
+                                [0x38, 0xbd, 0xf8],
+                                &[
+                                    ("Click any 90° Pipe / Neighbor", "Ride camera along pipe to that folder"),
+                                    ("Click Active Voxel / F", "Spin voxel 180° (Front ↔ Back Specs)"),
+                                    ("1 / 2 / 3 / 4 / 5 / 6", "Snap to Front / Back / Top / Bottom / Left / Right"),
+                                    ("Drag Active Voxel Face", "Turn cube in place to any of the 6 sides"),
+                                    ("Hold Middle Mouse + Drag", "1:1 XY pan + opens interactive Pan Minimap"),
+                                    ("Mouse Wheel / 0", "Zoom straight in/out · Reset pan & zoom"),
+                                    ("← / → / ↑ / ↓ / Home", "Siblings (A–Z) · Child ↑ · Parent ↓ · Root"),
+                                    ("Alt+← / Alt+→", "Navigate back / forward in folder history"),
+                                    ("Drag ⋮⋮ or ↑ / ↓ on Right Cards", "Rearrange Right Panel widgets (Guide default top)"),
+                                    ("Ctrl+Shift+B / M / L", "Toggle Right Panel · Pin Minimap · Toggle Guide"),
+                                ],
+                            ),
+                            (
+                                "⚡ LIVE AI COCKPIT, GLOWING FACES & WATCHDOG",
+                                [0x7f, 0xe3, 0xb5],
+                                &[
+                                    ("Alt+F · Follow AI Camera", "Ride pipes hop-by-hop to live AI & OS file edits"),
+                                    ("Alt+T · Auto-Turn Voxel Face", "Spin voxel to Right (Edit/Read), Left (Create), Back (Delete)"),
+                                    ("Glowing Side Panels & File Row", "Active side panel lights up + exact touched file highlights on the 3D cube"),
+                                    ("Alt+L · Live Telemetry Console", "Open/hide VEXPL-owned activity log & live counters"),
+                                    ("Ctrl+Shift+W · Watchdog Manager", "Root-up rules: sensitive files, perms, collisions, hotspots & protected folders"),
+                                    ("Out-of-Root AI Radar Pill", "1-click jump when a connected AI edits outside your open root"),
+                                ],
+                            ),
+                            (
+                                "⚙ WORKSPACE TOOLS, MCP, VAULT & HOTKEYS",
+                                [0xfb, 0xbf, 0x24],
+                                &[
+                                    ("Ctrl+Shift+A · AI & MCP Hub", "Self-service Agent Bridge (127.0.0.1:47821) + IDE/harness launchers"),
+                                    ("Ctrl+Shift+D · Markdown Studio", "AI Markdown scanner (AGENTS/CLAUDE/SKILL/docs) + Split Editor"),
+                                    ("Ctrl+Alt+V · Secrets Vault", "Encrypted Git/.env/AI vault (DPAPI / OpenSSL) + .gitignore leak guard"),
+                                    ("Ctrl+Shift+V · Virtual Folders", "Windows mcpmount+WinFsp / Linux mcpfs FUSE & virtio-fs mounts"),
+                                    ("Ctrl+Alt+S · Cache Manager", "Opt-in snapshot cache (OFF by default) + Cache On Exit policy"),
+                                    ("Ctrl+F / I / F5", "Search files & folders · Toggle Ops Panel · Rescan disk"),
+                                    ("Ctrl+K · Hotkey Station", "Rebind all 62 VEXPL keyboard shortcuts"),
+                                ],
+                            ),
+                        ];
+
+                        for (title, rgb, rows) in sections {
+                            sc.label(
+                                egui::RichText::new(title)
                                     .monospace()
                                     .strong()
-                                    .size(11.5)
-                                    .color(c32(56, 189, 248, 255)),
+                                    .size(10.5)
+                                    .color(rgb32(rgb)),
                             );
-                            g.label(
-                                egui::RichText::new(v)
-                                    .size(11.5)
-                                    .color(c32(226, 232, 240, 255)),
-                            );
-                            g.end_row();
+                            sc.add_space(3.0);
+                            egui::Grid::new(title)
+                                .num_columns(2)
+                                .spacing([12.0, 4.5])
+                                .show(sc, |g| {
+                                    for &(k, v) in rows {
+                                        g.label(
+                                            egui::RichText::new(k)
+                                                .monospace()
+                                                .strong()
+                                                .size(10.5)
+                                                .color(c32(56, 189, 248, 255)),
+                                        );
+                                        g.label(
+                                            egui::RichText::new(v)
+                                                .size(10.8)
+                                                .color(c32(226, 232, 240, 255)),
+                                        );
+                                        g.end_row();
+                                    }
+                                });
+                            sc.add_space(8.0);
                         }
                     });
+                w.separator();
+                w.horizontal(|h| {
+                    if h.button("⌨ Open Hotkey Station (Ctrl+K)").clicked() {
+                        ui.show_hotkey_station = true;
+                        close_help = true;
+                    }
+                    h.label(
+                        egui::RichText::new("62 rebindable actions · Saved in hotkeys.conf")
+                            .monospace()
+                            .size(9.5)
+                            .color(c32(148, 163, 184, 255)),
+                    );
+                });
             });
-        ui.show_help_controls = open;
+        ui.show_help_controls = open && !close_help;
     }
 
     // Help -> About Modal
@@ -12212,7 +12374,7 @@ fn render_modals(
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |w| {
-                w.set_width(380.0);
+                w.set_width(410.0);
                 if let Some(ref logo_tex) = ui.vexpl_logo_tex {
                     let sz = logo_tex.size_vec2();
                     let h = 34.0_f32;
@@ -12224,24 +12386,27 @@ fn render_modals(
                     w.add_space(6.0);
                 }
                 w.label(
-                    egui::RichText::new("VOXEL-BASED FILE EXPLORER · ALPHA")
+                    egui::RichText::new("VOXEL-BASED FILE EXPLORER · v0.3.0-ALPHA")
                         .monospace()
                         .strong()
                         .size(11.0)
                         .color(c32(127, 227, 181, 255)),
                 );
                 w.add_space(4.0);
-                w.label("6-sided 3D voxel folder visualizer with strictly 90° clickable pipes, fixed straight-ahead camera, in-place 180° flip inspection, and real-time OS hot updates.");
+                w.label("6-sided 3D voxel file explorer & live AI/Agent visual cockpit: multi-hop 90° pipe rides, glowing face & active-file highlights, Root-Up Watchdog, Live Telemetry Console, Self-Service Agent Bridge, native MCP mounts (mcpmount/WinFsp & mcpfs FUSE/virtio-fs), AI Markdown Studio, Encrypted Secrets Vault, and opt-in Cache Manager.");
                 w.add_space(8.0);
                 w.label(
                     egui::RichText::new(format!(
-                        "Platform: {}\nRoot: {}\nLive Hot Updates Received: {}\nEngine: Rust + Bevy 0.15 + egui + notify",
+                        "Platform: {}\nRoot: {}\nRegistered AI Agents: {}\nWatchdog: {} ({} alerts)\nLive Hot Updates: {}\nEngine: Rust + Bevy 0.15 + egui + notify",
                         platform.0.os_name(),
                         current_root_path.display(),
+                        ui.registered_agents.len(),
+                        if state.watchdog.config.enabled { "ACTIVE" } else { "PAUSED" },
+                        state.watchdog.alerts.len(),
                         state.hot_update_count
                     ))
                     .monospace()
-                    .size(11.0)
+                    .size(10.5)
                     .color(c32(148, 163, 184, 255)),
                 );
                 w.add_space(8.0);
