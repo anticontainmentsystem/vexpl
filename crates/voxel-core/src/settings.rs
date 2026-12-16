@@ -244,7 +244,7 @@ impl AppSettings {
             "hotkeys.conf",
             "custom_rules.conf",
             "watchdog.conf",
-            "registered_agents.json",
+            "registered-agents.tsv",
             "agent-events.jsonl",
         ];
         for name in files_to_remove {

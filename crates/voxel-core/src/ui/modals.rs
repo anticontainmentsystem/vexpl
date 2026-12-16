@@ -3497,7 +3497,7 @@ pub(super) fn render_modals(
                                 ],
                             ),
                             (
-                                "⚡ LIVE AI COCKPIT, GLOWING FACES & WATCHDOG",
+                                "⚡ AI ACTIVITY, VOXEL FACES & WATCHDOG",
                                 [0x7f, 0xe3, 0xb5],
                                 &[
                                     ("Alt+F · Follow AI Camera", "Ride pipes hop-by-hop to live AI & OS file edits"),
@@ -3610,7 +3610,7 @@ pub(super) fn render_modals(
                         .color(c32(127, 227, 181, 255)),
                 );
                 w.add_space(4.0);
-                w.label("6-sided 3D voxel file explorer & live AI/Agent visual cockpit: multi-hop 90° pipe rides, glowing face & active-file highlights, Root-Up Watchdog, Live Telemetry Console, Self-Service Agent Bridge, native MCP mounts (mcpmount/WinFsp & mcpfs FUSE/virtio-fs), AI Markdown Studio, Encrypted Secrets Vault, and opt-in Cache Manager.");
+                w.label("6-sided 3D voxel file explorer and AI/agent workspace viewer: 90° pipe navigation, active face & file highlights, Watchdog rules, Telemetry Console, loopback Agent Bridge, MCP mounts (mcpmount/WinFsp & mcpfs FUSE/virtio-fs), Markdown Studio, Encrypted Secrets Vault, and opt-in Cache Manager.");
                 w.add_space(8.0);
                 w.label(
                     egui::RichText::new(format!(
@@ -3824,14 +3824,13 @@ pub(super) fn render_modals(
         }
     }
 
-    // ✦ FANCY VEXPL UPDATE CENTER (Windows Setup .exe + Linux .deb / .AppImage · SHA-256 Verified)
+    // ■ VEXPL 3D VOXEL UPDATE CENTER (Windows Setup .exe + Linux .deb / .AppImage · SHA-256 Verified)
     if ui.show_update_modal {
         ctx.request_repaint();
         let mut open = true;
         let t = now as f32;
         let cyan = c32(125, 211, 252, 255);
         let mint = c32(127, 227, 181, 255);
-        let violet = c32(192, 132, 252, 255);
         let gold = c32(251, 191, 36, 255);
         let cfg_dir = platform.0.config_dir();
 
@@ -3839,7 +3838,7 @@ pub(super) fn render_modals(
         let mut trigger_download = false;
         let mut launch_file: Option<PathBuf> = None;
 
-        egui::Window::new("✦ VEXPL Update Center")
+        egui::Window::new("VEXPL Update Center")
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
@@ -3851,207 +3850,475 @@ pub(super) fn render_modals(
                 w.set_width(inner_w);
                 w.set_max_width(inner_w);
 
-                // 1. Animated Holographic Celebration / Status Hero Banner (100% centered & clipped!)
+                // 1. In-Theme 3D Voxel & Optical Glass Pipe Stage (matches Onboarding & 3D Viewport)
                 let is_newer = ui.update_info.as_ref().is_some_and(|i| i.is_newer);
+                let is_ahead = ui.update_info.as_ref().is_some_and(|i| {
+                    crate::updater::parse_semver(crate::updater::CURRENT_VERSION)
+                        > crate::updater::parse_semver(&i.version)
+                });
                 let latest_ver = ui
                     .update_info
                     .as_ref()
                     .map(|i| i.version.clone())
                     .unwrap_or_else(|| crate::updater::CURRENT_VERSION.to_string());
-                let (hero_rect, _) =
-                    w.allocate_exact_size(egui::vec2(inner_w, 98.0), egui::Sense::hover());
-                let p = w.painter_at(hero_rect);
 
-                // Dark holographic glass plate
-                let hero_bg = if is_newer {
-                    c32(10, 26, 36, 245)
+                let (stage_rect, stage_resp) = w.allocate_exact_size(
+                    egui::vec2(inner_w, 168.0),
+                    egui::Sense::click_and_drag(),
+                );
+                let orbit_id = egui::Id::new("vexpl_update_3d_orbit");
+                let (mut user_yaw, mut user_pitch): (f32, f32) =
+                    ctx.data_mut(|d| d.get_temp(orbit_id).unwrap_or((0.0_f32, 0.0_f32)));
+                if stage_resp.dragged() {
+                    let delta = stage_resp.drag_delta();
+                    user_yaw += delta.x * 0.012;
+                    user_pitch = (user_pitch + delta.y * 0.010).clamp(-0.55, 0.55);
+                    ctx.data_mut(|d| d.insert_temp(orbit_id, (user_yaw, user_pitch)));
+                } else if stage_resp.double_clicked() {
+                    user_yaw = 0.0;
+                    user_pitch = 0.0;
+                    ctx.data_mut(|d| d.insert_temp(orbit_id, (0.0_f32, 0.0_f32)));
+                }
+
+                let p = w.painter_at(stage_rect);
+
+                // Dark-studio 3D viewport backdrop + crisp border
+                let stage_stroke = if ui.update_downloading {
+                    mint
+                } else if is_newer {
+                    let pulse = 0.5 + 0.5 * (t * 3.0).sin();
+                    c32(127, 227, 181, (150.0 + pulse * 95.0) as u8)
                 } else {
-                    c32(9, 16, 28, 240)
+                    c32(56, 189, 248, 135)
                 };
-                let hero_stroke = if is_newer {
-                    let pulse = 0.5 + 0.5 * (t * 4.0).sin();
-                    c32(127, 227, 181, (165.0 + pulse * 90.0) as u8)
-                } else {
-                    c32(56, 189, 248, 160)
-                };
-                p.rect_filled(hero_rect, egui::CornerRadius::ZERO, hero_bg);
+                p.rect_filled(stage_rect, egui::CornerRadius::ZERO, c32(7, 11, 19, 250));
                 p.rect_stroke(
-                    hero_rect,
+                    stage_rect,
                     egui::CornerRadius::ZERO,
-                    egui::Stroke::new(1.4_f32, hero_stroke),
+                    egui::Stroke::new(1.2_f32, stage_stroke),
                     egui::StrokeKind::Inside,
                 );
 
-                // Animated diagonal holographic sheen sweep across the hero banner
-                let sweep_u = (t * 0.32) % 1.4 - 0.2;
-                let sx = hero_rect.left() + hero_rect.width() * sweep_u;
+                // Subtle 3D perspective studio grid floor (matches VEXPL 3D scene floor)
+                let horizon_y = stage_rect.top() + 86.0;
+                let floor_bot = stage_rect.bottom() - 2.0;
+                let cx = stage_rect.center().x;
+                for row_i in 0..=4 {
+                    let frac = (row_i as f32 / 4.0).powf(1.45);
+                    let gy = horizon_y + (floor_bot - horizon_y) * frac;
+                    let a = (14.0 + frac * 24.0) as u8;
+                    p.line_segment(
+                        [
+                            egui::pos2(stage_rect.left() + 2.0, gy),
+                            egui::pos2(stage_rect.right() - 2.0, gy),
+                        ],
+                        egui::Stroke::new(1.0_f32, c32(56, 189, 248, a)),
+                    );
+                }
+                for col_i in -6..=6 {
+                    let fc = col_i as f32;
+                    let top_x = cx + fc * 26.0;
+                    let bot_x = cx + fc * 68.0;
+                    p.line_segment(
+                        [egui::pos2(top_x, horizon_y), egui::pos2(bot_x, floor_bot)],
+                        egui::Stroke::new(1.0_f32, c32(56, 189, 248, 22)),
+                    );
+                }
+
+                // Top studio header inside the 3D stage (matches onboarding bar)
+                p.text(
+                    egui::pos2(stage_rect.left() + 12.0, stage_rect.top() + 15.0),
+                    egui::Align2::LEFT_CENTER,
+                    "VEXPL // RELEASE STAGE",
+                    egui::FontId::monospace(10.0),
+                    c32(148, 163, 184, 235),
+                );
+                let (status_txt, status_col) = if ui.update_downloading {
+                    ("■ DOWNLOADING & VERIFYING", mint)
+                } else if ui.update_checking {
+                    ("■ CHECKING RELEASES…", cyan)
+                } else if is_newer {
+                    ("■ UPDATE AVAILABLE", mint)
+                } else if is_ahead {
+                    ("■ NEWER LOCAL BUILD", cyan)
+                } else if ui.update_info.is_some() {
+                    ("■ UP TO DATE", mint)
+                } else {
+                    ("■ GITHUB RELEASES", cyan)
+                };
+                p.text(
+                    egui::pos2(stage_rect.right() - 12.0, stage_rect.top() + 15.0),
+                    egui::Align2::RIGHT_CENTER,
+                    status_txt,
+                    egui::FontId::monospace(10.0),
+                    status_col,
+                );
+
+                // Helper: Real 3D perspective-projected 6-sided VEXPL voxel cube
+                let paint_3d_voxel = |center: egui::Pos2,
+                                      half: f32,
+                                      yaw: f32,
+                                      pitch: f32,
+                                      edge_rgb: (u8, u8, u8),
+                                      fill_rgb: (u8, u8, u8),
+                                      bright_boost: f32| {
+                    let (sy, cy_a) = yaw.sin_cos();
+                    let (sp, cp) = pitch.sin_cos();
+                    let rot = |v: [f32; 3]| -> [f32; 3] {
+                        let x1 = v[0] * cy_a + v[2] * sy;
+                        let z1 = -v[0] * sy + v[2] * cy_a;
+                        let y2 = v[1] * cp - z1 * sp;
+                        let z2 = v[1] * sp + z1 * cp;
+                        [x1, y2, z2]
+                    };
+                    let cam_d = 4.4_f32;
+                    let proj = |v: [f32; 3]| -> egui::Pos2 {
+                        let s = half * (cam_d / (cam_d - v[2]));
+                        egui::pos2(center.x + v[0] * s, center.y - v[1] * s)
+                    };
+
+                    // Ground shadow plate on studio floor
+                    let shadow_y = center.y + half * 1.42;
+                    let shadow_w = half * 1.28;
+                    let shadow_h = half * 0.28;
+                    p.rect_filled(
+                        egui::Rect::from_center_size(
+                            egui::pos2(center.x, shadow_y),
+                            egui::vec2(shadow_w * 2.0, shadow_h * 2.0),
+                        ),
+                        egui::CornerRadius::ZERO,
+                        c32(2, 6, 12, 130),
+                    );
+                    p.rect_stroke(
+                        egui::Rect::from_center_size(
+                            egui::pos2(center.x, shadow_y),
+                            egui::vec2(shadow_w * 2.0, shadow_h * 2.0),
+                        ),
+                        egui::CornerRadius::ZERO,
+                        egui::Stroke::new(
+                            1.0_f32,
+                            c32(edge_rgb.0, edge_rgb.1, edge_rgb.2, (45.0 + bright_boost * 45.0) as u8),
+                        ),
+                        egui::StrokeKind::Inside,
+                    );
+
+                    let verts_raw: [[f32; 3]; 8] = [
+                        [-1.0, -1.0, -1.0],
+                        [1.0, -1.0, -1.0],
+                        [1.0, 1.0, -1.0],
+                        [-1.0, 1.0, -1.0],
+                        [-1.0, -1.0, 1.0],
+                        [1.0, -1.0, 1.0],
+                        [1.0, 1.0, 1.0],
+                        [-1.0, 1.0, 1.0],
+                    ];
+                    let vr: [[f32; 3]; 8] = std::array::from_fn(|i| rot(verts_raw[i]));
+                    let vs: [egui::Pos2; 8] = std::array::from_fn(|i| proj(vr[i]));
+
+                    // 6 faces: (indices in quad order, outward normal)
+                    let faces: [([usize; 4], [f32; 3]); 6] = [
+                        ([4, 5, 6, 7], [0.0, 0.0, 1.0]),   // Front (+Z)
+                        ([1, 0, 3, 2], [0.0, 0.0, -1.0]),  // Back (-Z)
+                        ([3, 2, 6, 7], [0.0, 1.0, 0.0]),   // Top (+Y)
+                        ([0, 1, 5, 4], [0.0, -1.0, 0.0]),  // Bottom (-Y)
+                        ([5, 1, 2, 6], [1.0, 0.0, 0.0]),   // Right (+X)
+                        ([0, 4, 7, 3], [-1.0, 0.0, 0.0]),  // Left (-X)
+                    ];
+                    let light = [0.38_f32, 0.72_f32, 0.58_f32];
+
+                    let mut visible: Vec<(f32, [usize; 4], f32)> = Vec::with_capacity(6);
+                    for (idx, n_raw) in faces {
+                        let n = rot(n_raw);
+                        let fc = [
+                            (vr[idx[0]][0] + vr[idx[1]][0] + vr[idx[2]][0] + vr[idx[3]][0]) * 0.25,
+                            (vr[idx[0]][1] + vr[idx[1]][1] + vr[idx[2]][1] + vr[idx[3]][1]) * 0.25,
+                            (vr[idx[0]][2] + vr[idx[1]][2] + vr[idx[2]][2] + vr[idx[3]][2]) * 0.25,
+                        ];
+                        // Perspective view ray from camera (0, 0, cam_d) to face center
+                        let view_dot = fc[0] * n[0] + fc[1] * n[1] + (fc[2] - cam_d) * n[2];
+                        if view_dot < 0.0 {
+                            let ndotl = (n[0] * light[0] + n[1] * light[1] + n[2] * light[2])
+                                .clamp(0.0, 1.0);
+                            visible.push((fc[2], idx, ndotl));
+                        }
+                    }
+                    visible.sort_by(|a, b| a.0.total_cmp(&b.0));
+
+                    for (_, idx, ndotl) in visible {
+                        let pts = vec![vs[idx[0]], vs[idx[1]], vs[idx[2]], vs[idx[3]]];
+                        let shade = 0.55 + ndotl * 0.75 + bright_boost * 0.22;
+                        let fr = ((fill_rgb.0 as f32) * shade).clamp(0.0, 255.0) as u8;
+                        let fg = ((fill_rgb.1 as f32) * shade).clamp(0.0, 255.0) as u8;
+                        let fb = ((fill_rgb.2 as f32) * shade).clamp(0.0, 255.0) as u8;
+                        let edge_a = (155.0 + ndotl * 75.0 + bright_boost * 25.0).min(255.0) as u8;
+                        p.add(egui::Shape::convex_polygon(
+                            pts,
+                            c32(fr, fg, fb, 244),
+                            egui::Stroke::new(
+                                1.35_f32,
+                                c32(edge_rgb.0, edge_rgb.1, edge_rgb.2, edge_a),
+                            ),
+                        ));
+
+                        // Projected VEXPL face panel micro-bars (header strip + 2 file rows in 3D!)
+                        let bilerp = |u: f32, v: f32| -> egui::Pos2 {
+                            let p0 = vs[idx[0]];
+                            let p1 = vs[idx[1]];
+                            let p2 = vs[idx[2]];
+                            let p3 = vs[idx[3]];
+                            let bot_x = p0.x + (p1.x - p0.x) * u;
+                            let bot_y = p0.y + (p1.y - p0.y) * u;
+                            let top_x = p3.x + (p2.x - p3.x) * u;
+                            let top_y = p3.y + (p2.y - p3.y) * u;
+                            egui::pos2(bot_x + (top_x - bot_x) * v, bot_y + (top_y - bot_y) * v)
+                        };
+                        let line_col = c32(
+                            edge_rgb.0,
+                            edge_rgb.1,
+                            edge_rgb.2,
+                            (65.0 + ndotl * 65.0) as u8,
+                        );
+                        // Header rule near top of each face
+                        p.line_segment(
+                            [bilerp(0.14, 0.78), bilerp(0.86, 0.78)],
+                            egui::Stroke::new(1.4_f32, line_col),
+                        );
+                        // Two miniature content rows
+                        p.line_segment(
+                            [bilerp(0.14, 0.54), bilerp(0.72, 0.54)],
+                            egui::Stroke::new(
+                                1.0_f32,
+                                c32(edge_rgb.0, edge_rgb.1, edge_rgb.2, (42.0 + ndotl * 45.0) as u8),
+                            ),
+                        );
+                        p.line_segment(
+                            [bilerp(0.14, 0.34), bilerp(0.58, 0.34)],
+                            egui::Stroke::new(
+                                1.0_f32,
+                                c32(edge_rgb.0, edge_rgb.1, edge_rgb.2, (36.0 + ndotl * 40.0) as u8),
+                            ),
+                        );
+                    }
+                };
+
+                // Geometry for Left (Installed) & Right (Latest) 3D Voxels + Optical Glass Pipe
+                let voxel_y = stage_rect.top() + 80.0;
+                let voxel_dx = (inner_w * 0.27).clamp(132.0, 156.0);
+                let left_pos = egui::pos2(cx - voxel_dx, voxel_y);
+                let right_pos = egui::pos2(cx + voxel_dx, voxel_y);
+
+                // Machined Optical Glass Pipe connecting the two 3D Voxels (same style as Onboarding!)
+                let pipe_l = left_pos.x + 36.0;
+                let pipe_r = right_pos.x - 36.0;
+                let flange_w = 7.0_f32;
+                let tube_l = pipe_l + flange_w;
+                let tube_r = pipe_r - flange_w;
+                let tube_top = voxel_y - 6.0;
+                let tube_bot = voxel_y + 6.0;
+                let tube_rect = egui::Rect::from_min_max(
+                    egui::pos2(tube_l, tube_top),
+                    egui::pos2(tube_r, tube_bot),
+                );
+                let pipe_active = is_newer || ui.update_downloading || ui.update_checking;
+                p.rect_filled(tube_rect, egui::CornerRadius::ZERO, c32(12, 30, 38, 190));
                 p.line_segment(
-                    [
-                        egui::pos2(sx - 24.0, hero_rect.bottom()),
-                        egui::pos2(sx + 38.0, hero_rect.top()),
-                    ],
+                    [egui::pos2(tube_l, voxel_y), egui::pos2(tube_r, voxel_y)],
                     egui::Stroke::new(
-                        18.0_f32,
-                        if is_newer {
-                            c32(127, 227, 181, 20)
+                        1.4_f32,
+                        if pipe_active {
+                            c32(127, 227, 181, 115)
                         } else {
-                            c32(125, 211, 252, 14)
+                            c32(125, 211, 252, 75)
                         },
                     ),
                 );
 
-                // Crisp studio corner brackets
-                let b_len = 12.0_f32;
-                let b_col = if is_newer { gold } else { cyan };
-                let b_str = egui::Stroke::new(2.0_f32, b_col);
-                let (l, r, top, bot) = (
-                    hero_rect.left() + 3.0,
-                    hero_rect.right() - 3.0,
-                    hero_rect.top() + 3.0,
-                    hero_rect.bottom() - 3.0,
-                );
-                for (a, b, c) in [
-                    (egui::pos2(l, top + b_len), egui::pos2(l, top), egui::pos2(l + b_len, top)),
-                    (egui::pos2(r - b_len, top), egui::pos2(r, top), egui::pos2(r, top + b_len)),
-                    (egui::pos2(l, bot - b_len), egui::pos2(l, bot), egui::pos2(l + b_len, bot)),
-                    (egui::pos2(r - b_len, bot), egui::pos2(r, bot), egui::pos2(r, bot - b_len)),
-                ] {
-                    p.line_segment([a, b], b_str);
-                    p.line_segment([b, c], b_str);
-                }
-
-                // Celebration sparkle diamonds when a new release is unlocked!
-                if is_newer {
-                    for idx in 0..8 {
-                        let fi = idx as f32;
-                        let px = hero_rect.left() + 26.0 + ((fi * 71.0) % (hero_rect.width() - 52.0));
-                        let py = hero_rect.top() + 14.0 + ((fi * 29.0) % (hero_rect.height() - 28.0));
-                        let tw = (0.5 + 0.5 * (t * 4.2 + fi * 1.3).sin()).powf(2.0);
-                        let sz = 2.0 + tw * 3.5;
-                        let col = match idx % 3 {
-                            0 => c32(127, 227, 181, (80.0 + tw * 175.0) as u8),
-                            1 => c32(251, 191, 36, (80.0 + tw * 175.0) as u8),
-                            _ => c32(192, 132, 252, (80.0 + tw * 175.0) as u8),
-                        };
-                        p.line_segment([egui::pos2(px - sz, py), egui::pos2(px + sz, py)], egui::Stroke::new(1.3_f32, col));
-                        p.line_segment([egui::pos2(px, py - sz), egui::pos2(px, py + sz)], egui::Stroke::new(1.3_f32, col));
-                    }
-                }
-
-                // Top status headline inside hero
-                let is_ahead = ui.update_info.as_ref().is_some_and(|i| {
-                    crate::updater::parse_semver(crate::updater::CURRENT_VERSION)
-                        > crate::updater::parse_semver(&i.version)
-                });
-                let headline = if ui.update_checking {
-                    "SCANNING GITHUB RELEASES…"
+                // Gliding optical glass rings inside the pipe (faster during download/update)
+                let ring_speed = if ui.update_downloading {
+                    0.55_f32
                 } else if is_newer {
-                    "✦ NEW VEXPL RELEASE UNLOCKED ✦"
-                } else if is_ahead {
-                    "■ RUNNING NEWER BUILD THAN PUBLIC RELEASE"
-                } else if ui.update_info.is_some() {
-                    "■ UP TO DATE · RUNNING LATEST BUILD"
+                    0.30_f32
                 } else {
-                    "VEXPL RELEASE CHANNEL · WINDOWS & LINUX"
+                    0.16_f32
                 };
-                p.text(
-                    egui::pos2(hero_rect.center().x, hero_rect.top() + 20.0),
-                    egui::Align2::CENTER_CENTER,
-                    headline,
-                    egui::FontId::monospace(11.5),
-                    if is_newer { gold } else { mint },
+                let inner_span = (tube_r - tube_l - 10.0).max(1.0);
+                for i in 0..4 {
+                    let u = (t * ring_speed + i as f32 / 4.0).fract();
+                    let rx = tube_l + 5.0 + u * inner_span;
+                    let fade = (u * 7.0).min(1.0).min(((1.0 - u) * 7.0).min(1.0));
+                    let (rr, rg, rb) = if pipe_active && i % 2 == 0 {
+                        (127, 227, 181)
+                    } else {
+                        (125, 211, 252)
+                    };
+                    let halo = egui::Rect::from_min_max(
+                        egui::pos2((rx - 9.0).max(tube_l), tube_top + 1.0),
+                        egui::pos2((rx + 9.0).min(tube_r), tube_bot - 1.0),
+                    );
+                    p.rect_filled(
+                        halo,
+                        egui::CornerRadius::ZERO,
+                        c32(rr, rg, rb, (46.0 * fade) as u8),
+                    );
+                    let core = egui::Rect::from_min_max(
+                        egui::pos2((rx - 1.5).max(tube_l), tube_top + 2.0),
+                        egui::pos2((rx + 1.5).min(tube_r), tube_bot - 2.0),
+                    );
+                    p.rect_filled(
+                        core,
+                        egui::CornerRadius::ZERO,
+                        c32(236, 253, 250, (230.0 * fade) as u8),
+                    );
+                }
+                // Glass walls + upper specular highlight
+                p.line_segment(
+                    [egui::pos2(tube_l, tube_top), egui::pos2(tube_r, tube_top)],
+                    egui::Stroke::new(1.0_f32, c32(127, 227, 181, 155)),
+                );
+                p.line_segment(
+                    [egui::pos2(tube_l, tube_bot), egui::pos2(tube_r, tube_bot)],
+                    egui::Stroke::new(1.0_f32, c32(125, 211, 252, 120)),
+                );
+                p.line_segment(
+                    [
+                        egui::pos2(tube_l + 2.0, tube_top + 2.2),
+                        egui::pos2(tube_r - 2.0, tube_top + 2.2),
+                    ],
+                    egui::Stroke::new(1.0_f32, c32(239, 247, 255, 78)),
+                );
+                // Machined dark-chrome docking flanges + gaskets
+                for is_left in [true, false] {
+                    let fx0 = if is_left { pipe_l } else { pipe_r - flange_w };
+                    let fl = egui::Rect::from_min_max(
+                        egui::pos2(fx0, voxel_y - 9.0),
+                        egui::pos2(fx0 + flange_w, voxel_y + 9.0),
+                    );
+                    p.rect_filled(fl, egui::CornerRadius::ZERO, c32(24, 35, 52, 250));
+                    p.rect_stroke(
+                        fl,
+                        egui::CornerRadius::ZERO,
+                        egui::Stroke::new(1.0_f32, c32(125, 211, 252, 120)),
+                        egui::StrokeKind::Inside,
+                    );
+                    let gx = if is_left { fx0 + flange_w } else { fx0 - 2.0 };
+                    p.rect_filled(
+                        egui::Rect::from_min_max(
+                            egui::pos2(gx, tube_top - 1.0),
+                            egui::pos2(gx + 2.0, tube_bot + 1.0),
+                        ),
+                        egui::CornerRadius::ZERO,
+                        if pipe_active { mint } else { cyan },
+                    );
+                }
+
+                // Render the two live-rotating 3D 6-sided Voxels
+                let spin_l = t * 0.42 + user_yaw;
+                let spin_r = if ui.update_downloading || ui.update_checking {
+                    t * 1.15 + user_yaw
+                } else {
+                    t * 0.55 + 0.65 + user_yaw
+                };
+                let pitch = 0.34 + 0.06 * (t * 0.7).sin() + user_pitch;
+                let bob = (t * 1.4).sin() * 2.2;
+
+                // Left 3D Voxel: Currently Installed Build
+                paint_3d_voxel(
+                    egui::pos2(left_pos.x, left_pos.y + bob),
+                    24.0,
+                    spin_l,
+                    pitch,
+                    (125, 211, 252),
+                    (18, 30, 48),
+                    0.0,
+                );
+                // Right 3D Voxel: Latest Release Build (mint-lit when update available)
+                let (r_edge, r_fill, r_boost, r_half) = if is_newer || ui.update_downloading {
+                    ((127, 227, 181), (16, 46, 40), 0.75, 27.5)
+                } else {
+                    ((125, 211, 252), (18, 36, 52), 0.15, 24.5)
+                };
+                paint_3d_voxel(
+                    egui::pos2(right_pos.x, right_pos.y - bob),
+                    r_half,
+                    spin_r,
+                    pitch,
+                    r_edge,
+                    r_fill,
+                    r_boost,
                 );
 
-                // Optical pipe connecting CURRENT version -> LATEST version (100% symmetric around center!)
-                let hero_cx = hero_rect.center().x;
-                let box_w = ((inner_w - 110.0) * 0.5).clamp(165.0, 204.0).floor();
-                let pipe_gap = 64.0_f32;
-                let box_offset = (pipe_gap * 0.5) + (box_w * 0.5);
-                let cur_box = egui::Rect::from_center_size(
-                    egui::pos2(hero_cx - box_offset, hero_rect.top() + 62.0),
-                    egui::vec2(box_w, 34.0),
+                // Crisp version plates anchored cleanly under each 3D Voxel
+                let plate_y = stage_rect.bottom() - 22.0;
+                let plate_w = 186.0_f32;
+                let cur_plate = egui::Rect::from_center_size(
+                    egui::pos2(left_pos.x, plate_y),
+                    egui::vec2(plate_w, 24.0),
                 );
-                let new_box = egui::Rect::from_center_size(
-                    egui::pos2(hero_cx + box_offset, hero_rect.top() + 62.0),
-                    egui::vec2(box_w, 34.0),
+                let new_plate = egui::Rect::from_center_size(
+                    egui::pos2(right_pos.x, plate_y),
+                    egui::vec2(plate_w, 24.0),
                 );
-                p.rect_filled(cur_box, egui::CornerRadius::ZERO, c32(15, 23, 42, 235));
+                p.rect_filled(cur_plate, egui::CornerRadius::ZERO, c32(12, 19, 34, 240));
                 p.rect_stroke(
-                    cur_box,
+                    cur_plate,
                     egui::CornerRadius::ZERO,
-                    egui::Stroke::new(1.0_f32, c32(100, 116, 139, 200)),
+                    egui::Stroke::new(1.0_f32, c32(100, 116, 139, 190)),
                     egui::StrokeKind::Inside,
                 );
                 p.text(
-                    cur_box.center(),
+                    cur_plate.center(),
                     egui::Align2::CENTER_CENTER,
                     format!("INSTALLED  v{}", crate::updater::CURRENT_VERSION),
-                    egui::FontId::monospace(10.5),
+                    egui::FontId::monospace(10.0),
                     c32(203, 213, 225, 255),
                 );
 
-                // Optical pipe segment between version boxes
-                let pipe_y = cur_box.center().y;
-                let pipe_l = cur_box.right() + 4.0;
-                let pipe_r = new_box.left() - 4.0;
-                p.line_segment(
-                    [egui::pos2(pipe_l, pipe_y), egui::pos2(pipe_r, pipe_y)],
-                    egui::Stroke::new(4.0_f32, c32(20, 56, 68, 220)),
-                );
-                p.line_segment(
-                    [egui::pos2(pipe_l, pipe_y), egui::pos2(pipe_r, pipe_y)],
-                    egui::Stroke::new(1.5_f32, if is_newer { mint } else { cyan }),
-                );
-                let orb_u = (t * 0.85) % 1.0;
-                let orb_x = pipe_l + (pipe_r - pipe_l) * orb_u;
-                p.circle_filled(
-                    egui::pos2(orb_x, pipe_y),
-                    5.5,
-                    if is_newer {
-                        c32(127, 227, 181, 90)
-                    } else {
-                        c32(125, 211, 252, 80)
-                    },
-                );
-                p.circle_filled(egui::pos2(orb_x, pipe_y), 2.8, if is_newer { mint } else { cyan });
-
                 p.rect_filled(
-                    new_box,
+                    new_plate,
                     egui::CornerRadius::ZERO,
                     if is_newer {
-                        c32(14, 48, 38, 245)
+                        c32(12, 42, 34, 245)
                     } else {
-                        c32(15, 28, 44, 235)
+                        c32(12, 24, 38, 240)
                     },
                 );
                 p.rect_stroke(
-                    new_box,
+                    new_plate,
                     egui::CornerRadius::ZERO,
-                    egui::Stroke::new(1.3_f32, if is_newer { mint } else { cyan }),
+                    egui::Stroke::new(1.2_f32, if is_newer { mint } else { cyan }),
                     egui::StrokeKind::Inside,
                 );
                 p.text(
-                    new_box.center(),
+                    new_plate.center(),
                     egui::Align2::CENTER_CENTER,
                     if ui.update_checking {
                         "CHECKING…".to_string()
                     } else {
                         format!("LATEST  v{latest_ver}")
                     },
-                    egui::FontId::monospace(10.8),
+                    egui::FontId::monospace(10.2),
                     if is_newer { mint } else { cyan },
+                );
+
+                // Subtle center micro-hint on the studio floor
+                p.text(
+                    egui::pos2(cx, plate_y),
+                    egui::Align2::CENTER_CENTER,
+                    "DRAG TO ORBIT",
+                    egui::FontId::monospace(8.5),
+                    c32(100, 116, 139, 175),
                 );
 
                 w.add_space(8.0);
 
-                // Animated holographic scan/download beam when active
+                // Activity bar when checking or downloading
                 if ui.update_checking || ui.update_downloading {
                     let (bar_r, _) =
-                        w.allocate_exact_size(egui::vec2(inner_w, 10.0), egui::Sense::hover());
+                        w.allocate_exact_size(egui::vec2(inner_w, 8.0), egui::Sense::hover());
                     let bp = w.painter_at(bar_r);
                     bp.rect_filled(bar_r, egui::CornerRadius::ZERO, c32(14, 26, 40, 235));
-                    let beam_w = 130.0_f32;
-                    let u = (t * 0.95) % 1.0;
+                    let beam_w = 120.0_f32;
+                    let u = (t * 0.9) % 1.0;
                     let bx = bar_r.left() + (bar_r.width() + beam_w) * u - beam_w;
                     let seg = egui::Rect::from_min_max(
                         egui::pos2(bx.max(bar_r.left()), bar_r.top() + 2.0),
@@ -4061,14 +4328,14 @@ pub(super) fn render_modals(
                         bp.rect_filled(
                             seg,
                             egui::CornerRadius::ZERO,
-                            if ui.update_downloading { violet } else { cyan },
+                            if ui.update_downloading { mint } else { cyan },
                         );
                     }
                     w.label(
                         egui::RichText::new(if ui.update_downloading {
-                            "Downloading installer & verifying cryptographic SHA-256 checksum…"
+                            "Downloading installer and verifying SHA-256 checksum…"
                         } else {
-                            "Contacting GitHub Releases (read-only, zero telemetry)…"
+                            "Checking GitHub Releases…"
                         })
                         .monospace()
                         .size(9.8)
@@ -4093,7 +4360,7 @@ pub(super) fn render_modals(
                     w.add_space(5.0);
                 }
 
-                // 2. Prominent Centered Primary Action CTA (right below Hero Banner — NEVER hidden or clipped, never downgrades!)
+                // 2. Prominent Centered Primary Action CTA (right below 3D Stage — never clipped, never downgrades)
                 if !ui.update_checking && !ui.update_downloading && ui.update_downloaded.is_none() {
                     if let Some(ref info) = ui.update_info.clone() {
                         if let Some(ref asset) = info.recommended_asset {
@@ -4101,7 +4368,7 @@ pub(super) fn render_modals(
                             let mb = (asset.size as f64) / (1024.0 * 1024.0);
                             let cta_lbl = if info.is_newer {
                                 format!(
-                                    "✦ DOWNLOAD & VERIFY v{}  ({} · {:.1} MB) ✦",
+                                    "▸ DOWNLOAD & VERIFY v{}  ({} · {:.1} MB)",
                                     info.version, asset.name, mb
                                 )
                             } else {
@@ -4127,8 +4394,8 @@ pub(super) fn render_modals(
                                 c32(15, 28, 46, 235)
                             })
                             .stroke(egui::Stroke::new(
-                                1.4_f32,
-                                if info.is_newer { gold } else { cyan },
+                                1.2_f32,
+                                if info.is_newer { mint } else { cyan },
                             ))
                             .corner_radius(egui::CornerRadius::ZERO)
                             .min_size(egui::vec2(inner_w, 34.0));

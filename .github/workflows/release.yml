@@ -123,6 +123,6 @@ jobs:
             gh release upload "$TAG" release-files/* --clobber
           else
             gh release create "$TAG" release-files/* \
-              --title "VEXPL $TAG — 3D Voxel File Explorer & Live AI Cockpit" \
+              --title "VEXPL $TAG" \
               --notes-file CHANGELOG.md $PRE_FLAG
           fi

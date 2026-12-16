@@ -1,70 +1,77 @@
-# Settings Persistence, 1-Step Rollback & Emergency Factory Reset
+# Settings Persistence, 1-Step Rollback & Recovery
 
-VEXPL is built so your exact workspace layout returns every time you close and reopen the app—while giving you instant 1-step rollback and emergency recovery if anything ever goes wrong.
+VEXPL saves workspace and UI layout settings to disk, keeps one previous backup for rollback, and includes startup recovery flags if a launch fails.
 
 ---
 
-## 1. What Gets Saved Automatically (`vexpl.conf`)
+## 1. Saved Settings (`vexpl.conf`)
 
-Stored neatly in your OS config folder:
+Config directory:
 - **Windows**: `%APPDATA%\VoxelExplorer\vexpl.conf`
 - **Linux**: `~/.config/voxel-explorer/vexpl.conf`
 
-Persisted automatically on change (debounced) AND on clean window close:
-- Saved workspace root & recent roots (up to 10)
-- Left Operations Panel & Right Widgets Panel open states and exact widths
-- Right Panel widget visibility (`Guide`, `Live Controls`, `Alerts`, `Pan Minimap`) and drag-and-drop widget order
-- Live Telemetry Console visibility
-- `Follow AI Camera`, `Auto-Turn Voxel Face`, `Follow Agent Edits` (Live IDE)
-- `System Folders`, `Symlinks & Links`, `Direct vs Subtree` front-face mode, RustyFiles accent matching
-- Opt-in Tree Snapshot Cache settings (`cache_enabled`, custom `cache_dir`, `cache_exit_policy`)
+Saved on change (debounced) and on clean exit:
+- Workspace root and recent roots (up to 10)
+- Left Operations Panel and Right Widgets Panel open states and widths
+- Right Panel widget visibility (`Guide`, `Live Controls`, `Alerts`, `Pan Minimap`) and order
+- Telemetry Console visibility
+- `Follow AI Camera`, `Auto-Turn Voxel Face`, `Follow Agent Edits`
+- `System Folders`, `Symlinks & Links`, `Direct` vs `Subtree` front-face mode, RustyFiles accent matching
+- `auto_check_updates` — background GitHub Releases check on startup (`true` by default)
+- Tree Snapshot Cache settings (`cache_enabled`, `cache_dir`, `cache_exit_policy`)
 
-Companion config files in the same folder:
+Other files in the same config directory:
 - `hotkeys.conf` — 64 customizable shortcuts
-- `watchdog.conf` — Root-Up Watchdog rules, sensitive patterns, protected & muted folders
-- `custom_rules.conf` — User file-extension classification overrides
-- `registered_agents.json` — Onboarded AI agents
-- `vault/secrets.vexplvault` — Encrypted Secrets Vault (OS DPAPI on Windows / OpenSSL AES-256 on Linux)
+- `watchdog.conf` — Watchdog rules, sensitive patterns, protected folders, and muted folders
+- `custom_rules.conf` — Custom file-extension classification rules
+- `registered-agents.tsv` — Registered AI agents
+- `.vexpl_software_gpu` — Created on Linux if a hardware OpenGL driver crashes during startup (cleared by `--hardware-gpu` or Factory Reset)
+- `crash.log` — Panic log written if VEXPL crashes
+- `vault/secrets.vexplvault` — Encrypted Secrets Vault (Windows DPAPI / Linux OpenSSL AES-256)
 
 ---
 
-## 2. 1-Step "Last Good Settings" Rollback (`vexpl.conf.prev`)
+## 2. 1-Step Rollback (`vexpl.conf.prev`)
 
-Every time you save a *changed* setting to `vexpl.conf`, VEXPL saves the immediately preceding `vexpl.conf` into a **single-slot** backup file: **`vexpl.conf.prev`**.
+Whenever a changed setting is written to `vexpl.conf`, the previous `vexpl.conf` is copied to a single-slot backup file: `vexpl.conf.prev`.
 
-- Only **one** previous snapshot is ever kept (no growing backup folders or clutter).
-- Identical no-op saves never overwrite `vexpl.conf.prev`.
-- **How to rollback live (no restart needed)**:
-  - Menu: **`File → ↺ Revert to Last Good Settings`** or **`Help → ↺ Revert to Last Good Settings`**
-  - Hotkey: **`Ctrl+Alt+Shift+Z`** (rebindable in `Ctrl+K`)
-  - CLI: `vexpl --revert-settings` (Windows) / `vexpl-linux --revert-settings` (Linux)
-
----
-
-## 3. Vault-Safe Factory Reset
-
-If you want a completely fresh VEXPL configuration:
-- Menu: **`File → ⚠ Factory Reset VEXPL…`** or **`Help → ⚠ Factory Reset VEXPL…`**
-- Hotkey: **`Ctrl+Alt+Shift+Backspace`** (rebindable in `Ctrl+K`)
-- Resets `vexpl.conf`, `vexpl.conf.prev`, `hotkeys.conf`, `custom_rules.conf`, `watchdog.conf`, `registered_agents.json`, and default cache snapshots, then returns to the clean First-Run Welcome screen.
-- **Encrypted Secrets Vault Protected by Default**: Your `vault/` folder (API keys & tokens) is **NOT deleted** unless you explicitly check *"Also permanently wipe Encrypted Secrets Vault (irreversible)"* in the confirmation modal.
+- Only one previous snapshot is kept.
+- Unchanged saves do not overwrite `vexpl.conf.prev`.
+- How to revert (applies immediately without restart):
+  - Menu: `File → Revert to Last Good Settings` or `Help → Revert to Last Good Settings`
+  - Hotkey: `Ctrl+Alt+Shift+Z` (rebindable in `Ctrl+K`)
+  - CLI: `vexpl --revert-settings` (Windows) or `vexpl-linux --revert-settings` (Linux)
 
 ---
 
-## 4. Emergency Startup Recovery (Crashes, Bad Config, or Unresponsive Launch)
+## 3. Factory Reset
 
-### Automatic Crash Sentinel
-At launch, VEXPL writes a lightweight `.vexpl_booting` sentinel and deletes it automatically once the app has rendered cleanly for 2 seconds.
-If VEXPL crashes or hangs before completing startup, the next launch detects `.vexpl_booting` and automatically opens the **Emergency Startup Recovery** modal with 1-click options:
-- **`↺ Revert to Last Good Settings`**
-- **`⚠ Factory Reset (Keep Vault)`**
-- **`Continue Normally`**
+To reset VEXPL configuration to defaults:
+- Menu: `File → Factory Reset VEXPL…` or `Help → Factory Reset VEXPL…`
+- Hotkey: `Ctrl+Alt+Shift+Backspace` (rebindable in `Ctrl+K`)
+- Removes `vexpl.conf`, `vexpl.conf.prev`, `.vexpl_software_gpu`, `hotkeys.conf`, `custom_rules.conf`, `watchdog.conf`, `registered-agents.tsv`, `agent-events.jsonl`, and default cache snapshots, then returns to the workspace initializer.
+- The `vault/` folder (Encrypted Secrets Vault) is kept intact by default unless you check *"Also permanently wipe Encrypted Secrets Vault (irreversible)"* in the confirmation dialog.
 
-### Emergency CLI Flags & Recovery Shortcuts
-Both the Windows Start Menu installer and Linux `.desktop` launcher include a built-in **Safe Mode Recovery** entry. You can also run from any terminal:
+---
+
+## 4. Startup Recovery
+
+### Startup Crash Sentinel
+At startup, VEXPL writes `.vexpl_booting` and deletes it after rendering normally for 2 seconds.
+If VEXPL exits or crashes before startup completes, the next launch sees `.vexpl_booting` and opens the Startup Recovery dialog with:
+- `Revert to Last Good Settings`
+- `Factory Reset (Keep Vault)`
+- `Continue Normally`
+
+On Linux, if `.vexpl_booting` is present on the next launch, VEXPL also enables Mesa software rendering (`LIBGL_ALWAYS_SOFTWARE=1`) and writes `.vexpl_software_gpu` to work around older OpenGL 3.3 drivers.
+
+### CLI Recovery Flags & Shortcuts
+The Windows installer and Linux `.desktop` entry include a **Safe Mode Recovery** entry. CLI flags:
 
 | Command | Effect |
 | :--- | :--- |
-| `vexpl --safe-mode` | Boots with clean default settings (leaves `vexpl.conf` & Vault untouched) and opens the Recovery modal |
-| `vexpl --revert-settings` | Restores `vexpl.conf.prev` before GPU/UI initialization |
-| `vexpl --factory-reset` | Resets all VEXPL settings to factory defaults before boot (**keeps Encrypted Secrets Vault safe**) |
+| `vexpl --safe-mode` | Starts with default settings without modifying `vexpl.conf` or Vault, and opens the Recovery dialog |
+| `vexpl --revert-settings` | Restores `vexpl.conf.prev` before GPU/UI startup |
+| `vexpl --factory-reset` | Resets settings to defaults before startup (keeps Encrypted Secrets Vault intact) |
+| `vexpl-linux --software-render` | Forces Mesa software rendering (`LIBGL_ALWAYS_SOFTWARE=1`) on Linux |
+| `vexpl-linux --hardware-gpu` | Removes `.vexpl_software_gpu` so Linux attempts hardware GPU rendering again |

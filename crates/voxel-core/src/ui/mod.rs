@@ -94,7 +94,7 @@ pub fn render_hud_system(
             crate::updater::UpdateCheckResult::Ready(info) => {
                 if info.is_newer {
                     let msg = format!(
-                        "✦ New VEXPL update available: v{} (Help → Check for Updates…)",
+                        "↑ New VEXPL update available: v{} (Help → Check for Updates…)",
                         info.version
                     );
                     ui.push_notification(msg, false);
@@ -1715,7 +1715,7 @@ pub fn render_hud_system(
                         pending_actions.push(Action::FactoryResetVexpl);
                         m.close_menu();
                     }
-                    if m.button("✦ Check for Updates…").clicked() {
+                    if m.button("↑ Check for Updates…").clicked() {
                         ui.show_update_modal = true;
                         ui.trigger_update_check();
                         m.close_menu();
@@ -1733,7 +1733,7 @@ pub fn render_hud_system(
                         let pulse = 0.5 + 0.5 * ((now as f32) * 3.8).sin();
                         let border_a = (150.0 + pulse * 105.0) as u8;
                         let btn = egui::Button::new(
-                            egui::RichText::new(format!("✦ UPDATE v{}", info.version))
+                            egui::RichText::new(format!("↑ UPDATE v{}", info.version))
                                 .monospace()
                                 .strong()
                                 .size(10.0)
@@ -1951,7 +1951,7 @@ pub fn render_hud_system(
     let active_id = state.active_id.min(tree.nodes.len().saturating_sub(1));
     let active_node = tree.node(active_id);
 
-    // Refresh direct files cache whenever folder or hot-update generation changes while drawer open
+    // Refresh direct files cache whenever folder or tree generation changes while drawer open
     if ui.drawer_open
         && (ui.cached_files_folder != active_node.rel_path || ui.cached_files_gen != tree.generation)
     {

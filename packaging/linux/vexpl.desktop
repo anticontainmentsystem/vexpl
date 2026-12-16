@@ -1,8 +1,8 @@
 [Desktop Entry]
 Type=Application
 Name=VEXPL
-GenericName=3D Voxel File Explorer & AI Cockpit
-Comment=6-sided 3D voxel file explorer, live AI/Agent visual cockpit, MCP mounts & encrypted Secrets Vault
+GenericName=3D Voxel File Explorer
+Comment=6-sided 3D voxel file explorer, AI/agent workspace viewer, MCP mounts, and encrypted Secrets Vault
 Exec=vexpl-linux %f
 Icon=vexpl
 Terminal=false

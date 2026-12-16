@@ -45,10 +45,10 @@ Depends: libc6, libgcc-s1 | libgcc1, openssl
 Recommends: fuse3, fonts-dejavu-core, curl
 Maintainer: VEXPL Contributors <https://github.com/anticontainmentsystem/vexpl>
 Homepage: https://github.com/anticontainmentsystem/vexpl
-Description: 3D Voxel File Explorer & Live AI/Agent Visual Cockpit
- Native Rust 6-sided 3D voxel file explorer with live in-pipe filesystem
- & AI agent activity, Root-Up Watchdog Manager, Live Agent IDE, native
- MCPFS FUSE/virtio-fs mounting, AI Markdown Studio, and encrypted Secrets Vault.
+Description: 3D Voxel File Explorer & AI Workspace Viewer
+ Native Rust 6-sided 3D voxel file explorer with real-time filesystem
+ and AI agent activity, Watchdog rules, syntax-highlighted code editor,
+ MCPFS FUSE/virtio-fs mounting, Markdown Studio, and encrypted Secrets Vault.
 EOF
 
 OUT_DEB="$OUT_DIR/vexpl_${VERSION}_amd64.deb"

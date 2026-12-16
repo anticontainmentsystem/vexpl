@@ -1,31 +1,31 @@
-# VEXPL Self-Service AI Agent Onboarding Bridge
+# AI Agent Onboarding Bridge
 
-Rather than passively guessing AI tools from `PATH`, VEXPL exposes a zero-dependency local loopback HTTP/JSON bridge so **any AI coding agent, IDE, or local script can onboard and register itself directly with VEXPL**.
+VEXPL runs a local loopback HTTP/JSON server so AI coding agents, IDEs, or scripts can register themselves and send file activity events.
 
-## Address & Discovery
+## Address & Ports
 
-- Default bind address: `http://127.0.0.1:47821` (loopback only — never exposed to the LAN).
-- If multiple VEXPL instances run side-by-side (e.g., Windows + Linux WSLg), additional instances automatically bind to the next available port in `47822..47831`. The active port is always displayed in the **`⚡ AI & MCP`** tab (`Ctrl+Shift+A`).
+- Default bind address: `http://127.0.0.1:47821` (loopback only, not exposed to the network).
+- If multiple VEXPL instances run at once, additional instances bind to the next free port in `47822..47831`. The active port is shown in the `⚡ AI & MCP` tab (`Ctrl+Shift+A`).
 
-## 2-Side Universal Onboarding (Inside `⚡ AI & MCP`)
+## Two Onboarding Paths (`⚡ AI & MCP`)
 
-VEXPL organizes onboarding into **two clear sides** (scoped to either your **Workspace Root** or **Focused Voxel**):
+Onboarding can be scoped to either the Workspace Root or the Focused Voxel:
 
-- **Side 1 · Agent Self-Onboarding (Any Harness):** Works with OpenCode, Goose, OpenClaw, Codex, Claude Code, Antigravity, Cursor, and any future harness.
-  - **`▸ Copy Onboarding Prompt`** — paste directly into any AI chat.
-  - **`+ Add to AGENTS.md` / `Remove AGENTS.md Block`** — inserts a cleanly marked `<!-- VEXPL-ONBOARDING-START -->` block (removing strips only VEXPL's section).
-  - **`+ VEXPL_CONNECT.md`** — drops a standalone onboarding guide into the selected folder.
-- **Side 2 · Automatic Harness Hooks (Deterministic — Zero LLM Memory Needed):**
-  - Filter checkboxes for `Reads`, `Writes/Creates/Deletes`, and `Shell Paths`.
-  - **Universal Notifier Script** (`<config_dir>/hooks/vexpl-notify.ps1` on Windows / `vexpl-notify.sh` on Linux) — works both as a 1-line CLI command (`vexpl-notify <agent> <action> <path>`) for any custom harness and as a JSON stdin hook.
-  - **1-Click Native Install / Remove** for **Antigravity** (`.agents/hooks.json`), **Claude Code** (`.claude/settings.json`), and **Cursor** (`.cursor/hooks.json`) — safely backing up and preserving existing user settings.
+- **Side 1 · Agent Self-Onboarding (Any Harness)**: Works with OpenCode, Goose, OpenClaw, Codex, Claude Code, Antigravity, Cursor, and other agents that can read instructions or call localhost HTTP.
+  - `Copy Onboarding Prompt` — copies a prompt to paste into an agent chat.
+  - `+ Add to AGENTS.md` / `Remove AGENTS.md Block` — inserts or removes a `<!-- VEXPL-ONBOARDING-START -->` section without modifying the rest of the file.
+  - `+ VEXPL_CONNECT.md` — writes a standalone connection guide into the selected folder.
+- **Side 2 · Automatic Harness Hooks**:
+  - Event filters for `Reads`, `Writes/Creates/Deletes`, and `Shell Paths`.
+  - **Notifier Script** (`<config_dir>/hooks/vexpl-notify.ps1` on Windows / `vexpl-notify.sh` on Linux) — works as a CLI command (`vexpl-notify <agent> <action> <path>`) or as a JSON stdin hook.
+  - **Hook Install / Remove** for Antigravity (`.agents/hooks.json`), Claude Code (`.claude/settings.json`), and Cursor (`.cursor/hooks.json`), preserving existing user settings.
 
 ---
 
 ## HTTP/JSON Endpoints
 
 ### `GET /health`
-Verifies the bridge is live and lists supported endpoints.
+Checks that the bridge is running and lists available endpoints.
 
 ```json
 {
@@ -43,7 +43,7 @@ Verifies the bridge is live and lists supported endpoints.
 ```
 
 ### `GET /status`
-Returns the current OS, workspace root folder, currently focused 3D voxel path, and registered agent count so an AI knows what folder you are looking at right now.
+Returns the current OS, workspace root, focused folder path, and registered agent count.
 
 ```json
 {
@@ -56,7 +56,7 @@ Returns the current OS, workspace root folder, currently focused 3D voxel path, 
 ```
 
 ### `POST /register`
-Registers an AI agent or tool in VEXPL's **`⚡ AI & MCP`** panel and persists it cleanly in `<config_dir>/registered-agents.tsv`.
+Registers an agent in `⚡ AI & MCP` and saves it to `<config_dir>/registered-agents.tsv`.
 
 ```json
 {
@@ -64,15 +64,15 @@ Registers an AI agent or tool in VEXPL's **`⚡ AI & MCP`** panel and persists i
   "name": "Claude Code",
   "kind": "coding-agent",
   "command": "claude",
-  "description": "Anthropic agentic coding CLI"
+  "description": "Anthropic coding CLI"
 }
 ```
 
 - `name` (or `id`) is required.
-- `command` is optional; when provided, VEXPL enables a **`▸ Launch`** button scoped to whichever 3D voxel you focus.
+- `command` is optional; when provided, a `Launch` button appears for the focused folder.
 
 ### `POST /event`
-Streams live visual activity into VEXPL's 3D scene — firing glowing HDR data orbs along the 90° translucent glass pipes and lighting up the touched voxel's edges.
+Sends a file or folder activity event to animate along the pipes and highlight the affected folder face.
 
 ```json
 {
@@ -82,10 +82,10 @@ Streams live visual activity into VEXPL's 3D scene — firing glowing HDR data o
 }
 ```
 
-Supported `action` values: `create`, `edit`, `remove`, `agent`.
+Supported `action` values: `create` (`created`/`add`/`new`), `edit` (`modify`/`modified`/`edited`/`write`), `read` (`reading`/`inspect`/`scan`/`view`), `delete` (`remove`/`removed`/`rm`), `rename` (`renamed`/`move`/`mv`), `perm` (`permission`/`chmod`/`attrib`/`metadata`), and `agent`.
 
 ### `POST /focus`
-Glides VEXPL's 3D camera smoothly to the specified folder inside the loaded workspace tree.
+Moves the 3D camera to the specified folder inside the loaded workspace tree.
 
 ```json
 {
@@ -104,7 +104,7 @@ Removes a registered agent by `id`.
 
 ---
 
-## Quick Examples
+## Examples
 
 ### PowerShell (Windows)
 ```powershell
@@ -122,12 +122,12 @@ curl -s -X POST http://127.0.0.1:47821/event \
 
 ---
 
-## File Fallback (No HTTP Required)
+## File Fallback (No HTTP)
 
-Sandboxed agents without loopback HTTP access can append one JSON line per event to `<config_dir>/agent-events.jsonl`:
+Sandboxed agents without loopback HTTP access can append one JSON object per line to `<config_dir>/agent-events.jsonl`:
 
 ```json
 {"agent":"my-agent","action":"edit","path":"/absolute/path/to/file"}
 ```
 
-VEXPL tails this file automatically every 180 ms and animates the matching voxel and pipes.
+VEXPL polls this file every 180 ms and processes events through the same pipeline as HTTP events.
