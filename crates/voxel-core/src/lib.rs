@@ -1,4 +1,5 @@
 pub mod archives;
+pub mod cache;
 pub mod classifier;
 pub mod hotkeys;
 pub mod integrations;
@@ -9,11 +10,12 @@ pub mod settings;
 pub mod textures;
 pub mod ui;
 
+use bevy::app::AppExit;
 use bevy::core_pipeline::bloom::Bloom;
 use bevy::core_pipeline::core_3d::ScreenSpaceTransmissionQuality;
 use bevy::input::mouse::{MouseMotion, MouseWheel};
 use bevy::prelude::*;
-use bevy::window::PrimaryWindow;
+use bevy::window::{PrimaryWindow, WindowCloseRequested};
 use bevy::winit::WinitWindows;
 use bevy_egui::{EguiContexts, EguiPlugin};
 use hotkeys::{AppActionEvent, HotkeyStore};
@@ -24,7 +26,7 @@ use scene::{
     pointer_pick_and_click_system, rebuild_voxel_scene_system, MainCamera, VoxelWorldState,
     DEFAULT_CAMERA_Z, MAX_CAMERA_Z, MIN_CAMERA_Z,
 };
-use settings::AppSettings;
+use settings::{AppSettings, CacheExitPolicy};
 use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
@@ -86,7 +88,10 @@ pub fn run_app(platform: Arc<dyn PlatformAdapter>) {
     let ui_state = UiState::from_platform(
         platform.as_ref(),
         needs_onboarding,
-        app_settings.recent_roots,
+        app_settings.recent_roots.clone(),
+        app_settings.cache_enabled,
+        app_settings.cache_dir.clone(),
+        app_settings.cache_exit_policy,
     );
     let hotkey_store = HotkeyStore::from_config_dir(&cfg_dir);
 
@@ -94,6 +99,16 @@ pub fn run_app(platform: Arc<dyn PlatformAdapter>) {
 
     let mut world_state = VoxelWorldState::default();
     world_state.is_scanning = initial_root.is_some();
+    if app_settings.cache_enabled {
+        if let Some(ref root) = initial_root {
+            let cdir = app_settings.effective_cache_dir(&cfg_dir);
+            if let Some(cached) = cache::load_tree_snapshot(&cdir, root, false, true) {
+                world_state.active_id = cached.root_id;
+                world_state.tree = Some(cached);
+                world_state.needs_rebuild = true;
+            }
+        }
+    }
 
     let title = match &initial_root {
         Some(rp) => format!(
@@ -139,6 +154,7 @@ pub fn run_app(platform: Arc<dyn PlatformAdapter>) {
                 window_theme: Some(bevy::window::WindowTheme::Dark),
                 ..default()
             }),
+            close_when_requested: false,
             ..default()
         }))
         .add_plugins(EguiPlugin)
@@ -147,6 +163,7 @@ pub fn run_app(platform: Arc<dyn PlatformAdapter>) {
             Update,
             (
                 apply_initial_window_layout_system,
+                handle_window_close_requests_system,
                 poll_hot_updates_system,
                 keyboard_and_zoom_system,
                 pointer_pick_and_click_system,
@@ -291,6 +308,56 @@ fn apply_initial_window_layout_system(
         final_w, final_h, outer_pos, mon_phys.width, mon_phys.height, mon_pos.x, mon_pos.y, scale, x, y
     );
     winit_win.set_outer_position(winit::dpi::PhysicalPosition::new(x, y));
+}
+
+/// Intercepts OS window close (`X` / `Alt+F4`) and `File -> Exit` so that when opt-in caching
+/// is enabled, VEXPL honors the user's `CacheExitPolicy` (Ask, Update & Keep, Leave As-Is, or Clear).
+fn handle_window_close_requests_system(
+    mut close_events: EventReader<WindowCloseRequested>,
+    platform: Res<PlatformHandle>,
+    state: Res<VoxelWorldState>,
+    mut ui: ResMut<UiState>,
+    mut exit_writer: EventWriter<AppExit>,
+) {
+    if ui.confirmed_exit_now {
+        ui.confirmed_exit_now = false;
+        exit_writer.send(AppExit::Success);
+        return;
+    }
+    let os_close = close_events.read().next().is_some();
+    let menu_close = ui.request_app_exit;
+    ui.request_app_exit = false;
+    if !os_close && !menu_close {
+        return;
+    }
+
+    if !ui.cache_enabled {
+        exit_writer.send(AppExit::Success);
+        return;
+    }
+
+    let cfg_dir = platform.0.config_dir();
+    let cache_dir = ui.effective_cache_dir(&cfg_dir);
+    match ui.cache_exit_policy {
+        CacheExitPolicy::Ask => {
+            ui.refresh_cache_entries(&cfg_dir);
+            ui.exit_prompt_remember = false;
+            ui.show_exit_cache_prompt = true;
+        }
+        CacheExitPolicy::UpdateAndKeep => {
+            if let Some(ref tree) = state.tree {
+                let _ = cache::save_tree_snapshot(&cache_dir, tree);
+            }
+            exit_writer.send(AppExit::Success);
+        }
+        CacheExitPolicy::LeaveAsIs => {
+            exit_writer.send(AppExit::Success);
+        }
+        CacheExitPolicy::ClearOnExit => {
+            let _ = cache::clear_all_cache(&cache_dir);
+            exit_writer.send(AppExit::Success);
+        }
+    }
 }
 
 fn setup_camera_and_studio(
@@ -547,6 +614,14 @@ fn poll_hot_updates_system(
         };
         state.active_id = new_active_id;
         state.active_rel_path = new_tree.node(new_active_id).rel_path.clone();
+    }
+
+    if ui.cache_enabled {
+        let tree_for_cache = new_tree.clone();
+        let cache_dir = ui.effective_cache_dir(&platform.0.config_dir());
+        std::thread::spawn(move || {
+            let _ = crate::cache::save_tree_snapshot(&cache_dir, &tree_for_cache);
+        });
     }
 
     state.tree = Some(new_tree);

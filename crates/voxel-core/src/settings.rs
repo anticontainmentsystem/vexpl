@@ -3,15 +3,69 @@ use std::path::{Path, PathBuf};
 
 const SETTINGS_FILE: &str = "vexpl.conf";
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CacheExitPolicy {
+    #[default]
+    Ask,
+    UpdateAndKeep,
+    LeaveAsIs,
+    ClearOnExit,
+}
+
+impl CacheExitPolicy {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CacheExitPolicy::Ask => "ask",
+            CacheExitPolicy::UpdateAndKeep => "update",
+            CacheExitPolicy::LeaveAsIs => "keep",
+            CacheExitPolicy::ClearOnExit => "clear",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            CacheExitPolicy::Ask => "Ask every time",
+            CacheExitPolicy::UpdateAndKeep => "Update & Keep",
+            CacheExitPolicy::LeaveAsIs => "Leave As-Is",
+            CacheExitPolicy::ClearOnExit => "Clear on Exit",
+        }
+    }
+
+    pub fn from_str(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "update" | "update_and_keep" => CacheExitPolicy::UpdateAndKeep,
+            "keep" | "leave" | "leave_as_is" => CacheExitPolicy::LeaveAsIs,
+            "clear" | "clear_on_exit" => CacheExitPolicy::ClearOnExit,
+            _ => CacheExitPolicy::Ask,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct AppSettings {
     pub saved_root: Option<PathBuf>,
     pub recent_roots: Vec<PathBuf>,
+    /// Tree snapshot cache is OFF by default — user explicitly opts in and confirms location.
+    pub cache_enabled: bool,
+    /// Optional custom cache directory; when None, uses `<config_dir>/cache`.
+    pub cache_dir: Option<PathBuf>,
+    /// What VEXPL should do with cached snapshots when closing (when cache is ON).
+    pub cache_exit_policy: CacheExitPolicy,
 }
 
 impl AppSettings {
     pub fn file_path(config_dir: &Path) -> PathBuf {
         config_dir.join(SETTINGS_FILE)
+    }
+
+    pub fn default_cache_dir(config_dir: &Path) -> PathBuf {
+        config_dir.join("cache")
+    }
+
+    pub fn effective_cache_dir(&self, config_dir: &Path) -> PathBuf {
+        self.cache_dir
+            .clone()
+            .unwrap_or_else(|| Self::default_cache_dir(config_dir))
     }
 
     pub fn load(config_dir: &Path) -> Self {
@@ -52,6 +106,16 @@ impl AppSettings {
                         settings.recent_roots.push(pb);
                     }
                 }
+                "cache_enabled" => {
+                    let lower = val.to_ascii_lowercase();
+                    settings.cache_enabled = matches!(lower.as_str(), "1" | "true" | "yes" | "on");
+                }
+                "cache_dir" => {
+                    settings.cache_dir = Some(pb);
+                }
+                "cache_exit_policy" => {
+                    settings.cache_exit_policy = CacheExitPolicy::from_str(val);
+                }
                 _ => {}
             }
         }
@@ -78,6 +142,17 @@ impl AppSettings {
         for r in self.recent_roots.iter().take(10) {
             out.push_str(&format!("recent_root = {}\n", r.display()));
         }
+        out.push_str(&format!(
+            "cache_enabled = {}\n",
+            if self.cache_enabled { "true" } else { "false" }
+        ));
+        if let Some(ref cdir) = self.cache_dir {
+            out.push_str(&format!("cache_dir = {}\n", cdir.display()));
+        }
+        out.push_str(&format!(
+            "cache_exit_policy = {}\n",
+            self.cache_exit_policy.as_str()
+        ));
         fs::write(Self::file_path(config_dir), out)
             .map_err(|e| format!("Could not save VEXPL settings: {e}"))
     }

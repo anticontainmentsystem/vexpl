@@ -1,4 +1,8 @@
 use crate::archives::copy_dir_recursive;
+use crate::cache::{
+    clear_all_cache, delete_cache_entry, list_cache_entries, load_tree_snapshot,
+    save_tree_snapshot, CacheEntryInfo,
+};
 use crate::classifier::{custom_rules_path, load_custom_rules, save_custom_rules};
 use crate::hotkeys::{
     Action, AppActionEvent, HotkeyCategory, HotkeyStore, ALL_ACTIONS, ALL_HOTKEY_CATEGORIES,
@@ -18,9 +22,8 @@ use crate::scanner::{
     ActivityKind, Category, DirectFileEntry, NodeId, WatcherCommand, ALL_CATEGORIES,
 };
 use crate::scene::{face_label, VoxelWorldState, DEFAULT_CAMERA_Z, MAX_CAMERA_Z, MIN_CAMERA_Z};
-use crate::settings::AppSettings;
+use crate::settings::{AppSettings, CacheExitPolicy};
 use crate::textures::{FaceKind, VoxelTextureCache};
-use bevy::app::AppExit;
 use bevy::prelude::*;
 use bevy_egui::{egui, EguiContexts};
 use chrono::Local;
@@ -143,7 +146,21 @@ pub struct UiState {
     pub onboarding_path_input: String,
     pub onboarding_remember_root: bool,
     pub browse_for_onboarding: bool,
+    pub browse_for_cache_dir: bool,
     pub persistent_notice: Option<(String, bool)>,
+    // Opt-in Tree Snapshot Cache Manager (OFF by default)
+    pub cache_enabled: bool,
+    pub cache_dir: Option<PathBuf>,
+    pub cache_exit_policy: CacheExitPolicy,
+    pub show_cache_manager: bool,
+    pub cache_confirm_location: bool,
+    pub cache_dir_input: String,
+    pub cache_entries: Vec<CacheEntryInfo>,
+    pub cache_confirm_clear_all: bool,
+    pub show_exit_cache_prompt: bool,
+    pub exit_prompt_remember: bool,
+    pub request_app_exit: bool,
+    pub confirmed_exit_now: bool,
     pub show_set_root_modal: bool,
     pub set_root_input: String,
     pub pending_warn_root: Option<PathBuf>,
@@ -214,6 +231,9 @@ impl UiState {
         platform: &dyn PlatformAdapter,
         show_onboarding: bool,
         saved_recent_roots: Vec<PathBuf>,
+        cache_enabled: bool,
+        cache_dir: Option<PathBuf>,
+        cache_exit_policy: CacheExitPolicy,
     ) -> Self {
         let (browse_tx, browse_rx) = mpsc::channel();
         let (async_msg_tx, async_msg_rx) = mpsc::channel();
@@ -313,7 +333,24 @@ impl UiState {
             onboarding_path_input: def_root.to_string_lossy().to_string(),
             onboarding_remember_root: true,
             browse_for_onboarding: false,
+            browse_for_cache_dir: false,
             persistent_notice: None,
+            cache_enabled,
+            cache_dir_input: cache_dir
+                .clone()
+                .unwrap_or_else(|| AppSettings::default_cache_dir(&cfg_dir))
+                .to_string_lossy()
+                .to_string(),
+            cache_dir,
+            cache_exit_policy,
+            show_cache_manager: false,
+            cache_confirm_location: false,
+            cache_entries: Vec::new(),
+            cache_confirm_clear_all: false,
+            show_exit_cache_prompt: false,
+            exit_prompt_remember: false,
+            request_app_exit: false,
+            confirmed_exit_now: false,
             show_set_root_modal: false,
             set_root_input: def_root.to_string_lossy().to_string(),
             pending_warn_root: None,
@@ -386,6 +423,31 @@ impl UiState {
         while self.notifications.len() > 14 {
             self.notifications.pop_back();
         }
+    }
+
+    pub fn effective_cache_dir(&self, config_dir: &Path) -> PathBuf {
+        self.cache_dir
+            .clone()
+            .unwrap_or_else(|| AppSettings::default_cache_dir(config_dir))
+    }
+
+    pub fn refresh_cache_entries(&mut self, config_dir: &Path) {
+        let dir = self.effective_cache_dir(config_dir);
+        self.cache_entries = list_cache_entries(&dir);
+    }
+
+    pub fn persist_settings(&self, config_dir: &Path, current_root: Option<&Path>) {
+        let mut cfg = AppSettings::load(config_dir);
+        if let Some(root) = current_root {
+            if self.onboarding_remember_root {
+                cfg.saved_root = Some(root.to_path_buf());
+            }
+        }
+        cfg.recent_roots = self.recent_roots.clone();
+        cfg.cache_enabled = self.cache_enabled;
+        cfg.cache_dir = self.cache_dir.clone();
+        cfg.cache_exit_policy = self.cache_exit_policy;
+        let _ = cfg.save(config_dir);
     }
 
     pub fn trigger_ai_rescan(&mut self) {
@@ -596,7 +658,6 @@ pub fn render_hud_system(
     mut tex_cache: ResMut<VoxelTextureCache>,
     mut images: ResMut<Assets<Image>>,
     fs_cmd: Res<FsCommandSender>,
-    mut exit_writer: EventWriter<AppExit>,
 ) {
     let ctx = contexts.ctx_mut();
     let now = time.elapsed_secs_f64();
@@ -873,11 +934,15 @@ pub fn render_hud_system(
     }
     if let Some(new_root) = picked_root {
         ui.browse_in_progress = false;
-        if ui.browse_for_onboarding && ui.show_onboarding {
+        if ui.browse_for_cache_dir && ui.show_cache_manager {
+            ui.browse_for_cache_dir = false;
+            ui.cache_dir_input = new_root.to_string_lossy().to_string();
+        } else if ui.browse_for_onboarding && ui.show_onboarding {
             ui.browse_for_onboarding = false;
             ui.onboarding_path_input = new_root.to_string_lossy().to_string();
         } else {
             ui.browse_for_onboarding = false;
+            ui.browse_for_cache_dir = false;
             request_set_root(new_root, &platform, &mut ui, &mut state, &fs_cmd, now);
         }
     }
@@ -889,6 +954,8 @@ pub fn render_hud_system(
         || ui.show_hotkey_station
         || ui.show_file_rules_modal
         || ui.show_virtual_folders_modal
+        || ui.show_cache_manager
+        || ui.show_exit_cache_prompt
         || ui.show_help_controls
         || ui.show_about_modal;
     state.ui_wants_pointer = ctx.is_pointer_over_area() || ctx.wants_pointer_input();
@@ -1148,6 +1215,28 @@ pub fn render_hud_system(
                         m.close_menu();
                     }
 
+                    let cache_menu_lbl = if ui.cache_enabled {
+                        "⚙ Cache Manager…  [ON]"
+                    } else {
+                        "⚙ Cache Manager…  [OFF]"
+                    };
+                    if m.button(cache_menu_lbl)
+                        .on_hover_text(
+                            "Opt-in tree snapshot cache (OFF by default): pick cache folder, inspect snapshots & clear any or all cache",
+                        )
+                        .clicked()
+                    {
+                        let cfg_dir = platform.0.config_dir();
+                        ui.cache_dir_input = ui
+                            .effective_cache_dir(&cfg_dir)
+                            .to_string_lossy()
+                            .to_string();
+                        ui.refresh_cache_entries(&cfg_dir);
+                        ui.cache_confirm_clear_all = false;
+                        ui.show_cache_manager = true;
+                        m.close_menu();
+                    }
+
                     m.separator();
                     if m.add(hk_btn("⌨ Hotkey Assigning Station…", Action::OpenHotkeyStation, &hotkeys))
                         .clicked()
@@ -1157,7 +1246,7 @@ pub fn render_hud_system(
                     }
                     m.separator();
                     if m.add(egui::Button::new("Exit").shortcut_text("Alt+F4")).clicked() {
-                        exit_writer.send(AppExit::Success);
+                        ui.request_app_exit = true;
                         m.close_menu();
                     }
                 });
@@ -2132,6 +2221,23 @@ pub fn render_hud_system(
                             m.close_menu();
                         }
                         m.separator();
+                        if m.button(if ui.cache_enabled {
+                            "⚙ Cache Manager… [ON]"
+                        } else {
+                            "⚙ Cache Manager… [OFF]"
+                        })
+                        .clicked()
+                        {
+                            let cfg_dir = platform.0.config_dir();
+                            ui.cache_dir_input = ui
+                                .effective_cache_dir(&cfg_dir)
+                                .to_string_lossy()
+                                .to_string();
+                            ui.refresh_cache_entries(&cfg_dir);
+                            ui.cache_confirm_clear_all = false;
+                            ui.show_cache_manager = true;
+                            m.close_menu();
+                        }
                         if m.button("■ Clear Notifications").clicked() {
                             ui.notifications.clear();
                             m.close_menu();
@@ -7044,12 +7150,33 @@ fn apply_new_root(
 ) {
     ui.record_recent_root(&new_root);
     ui.show_onboarding = false;
+    let cfg_dir = platform.0.config_dir();
     if ui.onboarding_remember_root {
         let cfg = AppSettings {
             saved_root: Some(new_root.clone()),
             recent_roots: ui.recent_roots.clone(),
+            cache_enabled: ui.cache_enabled,
+            cache_dir: ui.cache_dir.clone(),
+            cache_exit_policy: ui.cache_exit_policy,
         };
-        let _ = cfg.save(&platform.0.config_dir());
+        let _ = cfg.save(&cfg_dir);
+    }
+    // If the user explicitly enabled tree snapshot cache, hydrate immediately while syncing fresh changes in the background
+    let mut loaded_from_cache = false;
+    if ui.cache_enabled {
+        let cdir = ui.effective_cache_dir(&cfg_dir);
+        if let Some(cached) = load_tree_snapshot(
+            &cdir,
+            &new_root,
+            state.include_system,
+            state.include_symlinks,
+        ) {
+            state.active_id = cached.root_id;
+            state.active_rel_path = String::new();
+            state.tree = Some(cached);
+            state.needs_rebuild = true;
+            loaded_from_cache = true;
+        }
     }
     if state.tree.is_none() {
         state.first_scan_started_at = Some(now);
@@ -7061,7 +7188,11 @@ fn apply_new_root(
     state.scan_replay_cursor = 0;
     state.is_scanning = true;
     state.status_toast = Some((
-        format!("Loading root folder {}…", new_root.display()),
+        if loaded_from_cache {
+            format!("Loaded cached snapshot for {} · syncing live…", new_root.display())
+        } else {
+            format!("Loading root folder {}…", new_root.display())
+        },
         now,
         false,
     ));
@@ -7993,6 +8124,561 @@ fn render_modals(
             });
         if !open {
             ui.show_virtual_folders_modal = false;
+        }
+    }
+
+    // ⚙ Opt-In Tree Snapshot Cache Manager (OFF by default · Tidy & User-Controlled)
+    if ui.show_cache_manager {
+        let mut open = ui.show_cache_manager;
+        let cfg_dir = platform.0.config_dir();
+        let default_cache_path = AppSettings::default_cache_dir(&cfg_dir);
+        let active_cache_dir = ui.effective_cache_dir(&cfg_dir);
+        let total_cache_bytes: u64 = ui.cache_entries.iter().map(|e| e.file_size_bytes).sum();
+        let snapshot_count = ui.cache_entries.len();
+
+        egui::Window::new("⚙ Cache Manager")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_width(600.0)
+            .default_height(490.0)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |w| {
+                // Status header bar
+                egui::Frame::NONE
+                    .fill(c32(10, 16, 27, 232))
+                    .corner_radius(egui::CornerRadius::ZERO)
+                    .stroke(egui::Stroke::new(
+                        1.0_f32,
+                        if ui.cache_enabled {
+                            c32(127, 227, 181, 145)
+                        } else {
+                            c32(71, 85, 105, 130)
+                        },
+                    ))
+                    .inner_margin(egui::Margin::same(10))
+                    .show(w, |hdr| {
+                        hdr.horizontal(|h| {
+                            h.label(
+                                egui::RichText::new(if ui.cache_enabled {
+                                    "● CACHE: ON"
+                                } else {
+                                    "○ CACHE: OFF (DEFAULT)"
+                                })
+                                .monospace()
+                                .strong()
+                                .size(11.5)
+                                .color(if ui.cache_enabled {
+                                    c32(127, 227, 181, 255)
+                                } else {
+                                    c32(148, 163, 184, 255)
+                                }),
+                            );
+                            h.label(
+                                egui::RichText::new(format!(
+                                    "· {} snapshot(s) · {} on disk",
+                                    snapshot_count,
+                                    format_bytes(total_cache_bytes)
+                                ))
+                                .monospace()
+                                .size(10.5)
+                                .color(c32(125, 211, 252, 255)),
+                            );
+                            h.with_layout(egui::Layout::right_to_left(egui::Align::Center), |r| {
+                                if r.small_button("↻ Refresh").clicked() {
+                                    ui.refresh_cache_entries(&cfg_dir);
+                                }
+                            });
+                        });
+                        hdr.add_space(4.0);
+                        hdr.label(
+                            egui::RichText::new(
+                                "Cache is OFF by default so VEXPL leaves zero cache files on disk unless you opt in. When enabled, VEXPL saves compact .vexplcache snapshots for instant relaunch and refreshes live changes in the background.",
+                            )
+                            .size(10.5)
+                            .color(c32(148, 163, 184, 255)),
+                        );
+                    });
+
+                w.add_space(8.0);
+
+                // First-enable / Change Location Confirmation Prompt
+                if ui.cache_confirm_location {
+                    egui::Frame::NONE
+                        .fill(c32(12, 22, 36, 240))
+                        .corner_radius(egui::CornerRadius::ZERO)
+                        .stroke(egui::Stroke::new(1.0_f32, c32(125, 211, 252, 175)))
+                        .inner_margin(egui::Margin::same(10))
+                        .show(w, |box_ui| {
+                            box_ui.label(
+                                egui::RichText::new("CHOOSE & CONFIRM CACHE LOCATION")
+                                    .monospace()
+                                    .strong()
+                                    .size(10.5)
+                                    .color(c32(125, 211, 252, 255)),
+                            );
+                            box_ui.label(
+                                egui::RichText::new(
+                                    "Is this cache folder okay, or would you like to pick a different location? VEXPL only creates and deletes *.vexplcache files inside it.",
+                                )
+                                .size(10.8)
+                                .color(c32(226, 232, 240, 255)),
+                            );
+                            box_ui.add_space(6.0);
+                            box_ui.horizontal(|h| {
+                                h.add(
+                                    egui::TextEdit::singleline(&mut ui.cache_dir_input)
+                                        .desired_width(370.0)
+                                        .hint_text(default_cache_path.to_string_lossy().as_ref()),
+                                );
+                                if h.button("Browse…")
+                                    .on_hover_text("Pick a custom cache folder using the native OS dialog")
+                                    .clicked()
+                                {
+                                    let seed = PathBuf::from(ui.cache_dir_input.trim());
+                                    let seed = if seed.exists() && seed.is_dir() {
+                                        seed
+                                    } else {
+                                        cfg_dir.clone()
+                                    };
+                                    ui.browse_for_cache_dir = true;
+                                    ui.browse_in_progress = true;
+                                    platform.0.spawn_folder_picker(seed, ui.browse_tx.clone());
+                                }
+                                if h.small_button("Default")
+                                    .on_hover_text(format!(
+                                        "Reset to default: {}",
+                                        default_cache_path.display()
+                                    ))
+                                    .clicked()
+                                {
+                                    ui.cache_dir_input =
+                                        default_cache_path.to_string_lossy().to_string();
+                                }
+                            });
+                            box_ui.add_space(8.0);
+                            box_ui.horizontal(|h| {
+                                let ok_btn = egui::Button::new(
+                                    egui::RichText::new("✓ Use This Location & Enable Cache")
+                                        .strong()
+                                        .color(c32(248, 250, 252, 255)),
+                                )
+                                .fill(c32(127, 227, 181, 65))
+                                .stroke(egui::Stroke::new(1.0_f32, c32(127, 227, 181, 210)));
+                                if h.add(ok_btn).clicked() {
+                                    let trimmed = ui.cache_dir_input.trim();
+                                    let chosen = if trimmed.is_empty() {
+                                        default_cache_path.clone()
+                                    } else {
+                                        PathBuf::from(trimmed)
+                                    };
+                                    match fs::create_dir_all(&chosen) {
+                                        Ok(_) => {
+                                            ui.cache_enabled = true;
+                                            ui.cache_dir = if chosen == default_cache_path {
+                                                None
+                                            } else {
+                                                Some(chosen.clone())
+                                            };
+                                            ui.cache_confirm_location = false;
+                                            ui.persist_settings(&cfg_dir, Some(current_root_path));
+                                            // Immediately snapshot the currently open tree if available
+                                            if let Some(ref tree) = state.tree {
+                                                let _ = save_tree_snapshot(&chosen, tree);
+                                            }
+                                            ui.refresh_cache_entries(&cfg_dir);
+                                            state.status_toast = Some((
+                                                format!("Cache enabled -> {}", chosen.display()),
+                                                now,
+                                                false,
+                                            ));
+                                        }
+                                        Err(e) => {
+                                            state.status_toast = Some((
+                                                format!(
+                                                    "Could not use folder {}: {e}",
+                                                    chosen.display()
+                                                ),
+                                                now,
+                                                true,
+                                            ));
+                                        }
+                                    }
+                                }
+                                if h.button("Cancel").clicked() {
+                                    ui.cache_confirm_location = false;
+                                }
+                            });
+                        });
+                } else {
+                    // Normal ON/OFF Controls Strip
+                    w.horizontal_wrapped(|h| {
+                        if !ui.cache_enabled {
+                            let enable_btn = egui::Button::new(
+                                egui::RichText::new("▸ Enable Tree Snapshot Cache…")
+                                    .strong()
+                                    .color(c32(248, 250, 252, 255)),
+                            )
+                            .fill(c32(127, 227, 181, 58))
+                            .stroke(egui::Stroke::new(1.0_f32, c32(127, 227, 181, 195)));
+                            if h.add(enable_btn).clicked() {
+                                ui.cache_dir_input =
+                                    active_cache_dir.to_string_lossy().to_string();
+                                ui.cache_confirm_location = true;
+                            }
+                        } else {
+                            if h.button("Turn Cache Off").clicked() {
+                                ui.cache_enabled = false;
+                                ui.persist_settings(&cfg_dir, Some(current_root_path));
+                                state.status_toast = Some((
+                                    "Tree snapshot cache turned OFF (existing snapshots can be cleared below)"
+                                        .to_string(),
+                                    now,
+                                    false,
+                                ));
+                            }
+                            if h.button("Change Location…").clicked() {
+                                ui.cache_dir_input =
+                                    active_cache_dir.to_string_lossy().to_string();
+                                ui.cache_confirm_location = true;
+                            }
+                            if let Some(ref tree) = state.tree {
+                                if h.button("▸ Save Current Root Now").clicked() {
+                                    match save_tree_snapshot(&active_cache_dir, tree) {
+                                        Ok(_) => {
+                                            ui.refresh_cache_entries(&cfg_dir);
+                                            state.status_toast = Some((
+                                                format!(
+                                                    "Saved snapshot for {}",
+                                                    tree.root_path.display()
+                                                ),
+                                                now,
+                                                false,
+                                            ));
+                                        }
+                                        Err(e) => {
+                                            state.status_toast = Some((e, now, true));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if active_cache_dir.exists()
+                            && h.button("📂 Open Cache Folder").clicked()
+                        {
+                            platform.0.open_in_file_manager(&active_cache_dir);
+                        }
+                    });
+
+                    w.add_space(4.0);
+                    w.label(
+                        egui::RichText::new(format!(
+                            "Location: {}",
+                            active_cache_dir.display()
+                        ))
+                        .monospace()
+                        .size(10.0)
+                        .color(c32(148, 163, 184, 255)),
+                    );
+
+                    if ui.cache_enabled {
+                        w.add_space(6.0);
+                        w.horizontal_wrapped(|pol| {
+                            pol.label(
+                                egui::RichText::new("ON EXIT:")
+                                    .monospace()
+                                    .strong()
+                                    .size(10.0)
+                                    .color(c32(125, 211, 252, 255)),
+                            );
+                            for policy in [
+                                CacheExitPolicy::Ask,
+                                CacheExitPolicy::UpdateAndKeep,
+                                CacheExitPolicy::LeaveAsIs,
+                                CacheExitPolicy::ClearOnExit,
+                            ] {
+                                let sel = ui.cache_exit_policy == policy;
+                                let btn = egui::Button::new(
+                                    egui::RichText::new(policy.label())
+                                        .size(10.2)
+                                        .color(if sel {
+                                            c32(248, 250, 252, 255)
+                                        } else {
+                                            c32(148, 163, 184, 255)
+                                        }),
+                                )
+                                .fill(if sel {
+                                    c32(125, 211, 252, 55)
+                                } else {
+                                    c32(15, 23, 42, 185)
+                                })
+                                .stroke(egui::Stroke::new(
+                                    1.0_f32,
+                                    if sel {
+                                        c32(125, 211, 252, 190)
+                                    } else {
+                                        c32(51, 65, 85, 130)
+                                    },
+                                ));
+                                if pol.add(btn).clicked() {
+                                    ui.cache_exit_policy = policy;
+                                    ui.persist_settings(&cfg_dir, Some(current_root_path));
+                                }
+                            }
+                        });
+                    }
+                }
+
+                w.add_space(8.0);
+                w.separator();
+                w.add_space(6.0);
+
+                // Stored Snapshots Header + Clear All Controls
+                w.horizontal(|h| {
+                    h.label(
+                        egui::RichText::new("STORED SNAPSHOTS (.vexplcache)")
+                            .monospace()
+                            .strong()
+                            .size(10.5)
+                            .color(c32(125, 211, 252, 255)),
+                    );
+                    h.with_layout(egui::Layout::right_to_left(egui::Align::Center), |r| {
+                        if snapshot_count > 0 {
+                            if ui.cache_confirm_clear_all {
+                                if r.small_button("Cancel").clicked() {
+                                    ui.cache_confirm_clear_all = false;
+                                }
+                                let confirm_btn = egui::Button::new(
+                                    egui::RichText::new(format!(
+                                        "Confirm Clear All ({snapshot_count})"
+                                    ))
+                                    .strong()
+                                    .color(c32(254, 226, 226, 255)),
+                                )
+                                .fill(c32(185, 28, 28, 185));
+                                if r.add(confirm_btn).clicked() {
+                                    match clear_all_cache(&active_cache_dir) {
+                                        Ok((cnt, freed)) => {
+                                            ui.cache_confirm_clear_all = false;
+                                            ui.refresh_cache_entries(&cfg_dir);
+                                            state.status_toast = Some((
+                                                format!(
+                                                    "Cleared {cnt} cache snapshot(s) · freed {}",
+                                                    format_bytes(freed)
+                                                ),
+                                                now,
+                                                false,
+                                            ));
+                                        }
+                                        Err(e) => {
+                                            ui.cache_confirm_clear_all = false;
+                                            state.status_toast = Some((e, now, true));
+                                        }
+                                    }
+                                }
+                            } else if r.small_button("✕ Clear All Cache").clicked() {
+                                ui.cache_confirm_clear_all = true;
+                            }
+                        }
+                    });
+                });
+                w.add_space(4.0);
+
+                egui::ScrollArea::vertical()
+                    .id_salt("cache_entries_scroll")
+                    .max_height(210.0)
+                    .show(w, |sc| {
+                        if ui.cache_entries.is_empty() {
+                            sc.label(
+                                egui::RichText::new(
+                                    "Clean — zero cache snapshots stored on disk.",
+                                )
+                                .monospace()
+                                .size(10.5)
+                                .color(c32(127, 227, 181, 255)),
+                            );
+                        } else {
+                            let entries = ui.cache_entries.clone();
+                            for item in entries {
+                                egui::Frame::NONE
+                                    .fill(c32(15, 23, 42, 185))
+                                    .corner_radius(egui::CornerRadius::ZERO)
+                                    .inner_margin(egui::Margin::symmetric(9, 6))
+                                    .show(sc, |row| {
+                                        row.horizontal(|h| {
+                                            h.vertical(|v| {
+                                                v.label(
+                                                    egui::RichText::new(
+                                                        item.root_path.to_string_lossy().as_ref(),
+                                                    )
+                                                    .monospace()
+                                                    .strong()
+                                                    .size(11.0)
+                                                    .color(c32(248, 250, 252, 255)),
+                                                );
+                                                v.label(
+                                                    egui::RichText::new(format!(
+                                                        "{} folders · {} files · {} on disk · saved {}",
+                                                        format_number(item.folder_count),
+                                                        format_number(item.file_count),
+                                                        format_bytes(item.file_size_bytes),
+                                                        format_datetime(item.saved_at_ms)
+                                                    ))
+                                                    .monospace()
+                                                    .size(9.5)
+                                                    .color(c32(148, 163, 184, 255)),
+                                                );
+                                            });
+                                            h.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |r| {
+                                                    if r.small_button("✕ Delete")
+                                                        .on_hover_text("Delete this cached snapshot file")
+                                                        .clicked()
+                                                    {
+                                                        match delete_cache_entry(&item.file_path) {
+                                                            Ok(freed) => {
+                                                                ui.refresh_cache_entries(&cfg_dir);
+                                                                state.status_toast = Some((
+                                                                    format!(
+                                                                        "Deleted snapshot ({} freed)",
+                                                                        format_bytes(freed)
+                                                                    ),
+                                                                    now,
+                                                                    false,
+                                                                ));
+                                                            }
+                                                            Err(e) => {
+                                                                state.status_toast =
+                                                                    Some((e, now, true));
+                                                            }
+                                                        }
+                                                    }
+                                                },
+                                            );
+                                        });
+                                    });
+                                sc.add_space(3.0);
+                            }
+                        }
+                    });
+            });
+        if !open {
+            ui.show_cache_manager = false;
+            ui.cache_confirm_location = false;
+            ui.cache_confirm_clear_all = false;
+        }
+    }
+
+    // ⚙ Cache On Exit Confirmation Modal (shown on close when Cache is ON and policy == Ask)
+    if ui.show_exit_cache_prompt {
+        let mut open = ui.show_exit_cache_prompt;
+        let cfg_dir = platform.0.config_dir();
+        let active_cache_dir = ui.effective_cache_dir(&cfg_dir);
+        let total_cache_bytes: u64 = ui.cache_entries.iter().map(|e| e.file_size_bytes).sum();
+        let snapshot_count = ui.cache_entries.len();
+
+        egui::Window::new("⚙ Cache On Exit")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(470.0)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |w| {
+                w.label(
+                    egui::RichText::new("Tree Snapshot Cache is currently ON.")
+                        .strong()
+                        .size(12.5)
+                        .color(c32(127, 227, 181, 255)),
+                );
+                w.add_space(4.0);
+                w.label(
+                    egui::RichText::new(
+                        "What should VEXPL do with your cached snapshots as you close?",
+                    )
+                    .size(11.5)
+                    .color(c32(226, 232, 240, 255)),
+                );
+                w.add_space(5.0);
+                w.label(
+                    egui::RichText::new(format!(
+                        "Folder: {}\nCurrent cache: {} snapshot(s) · {} on disk",
+                        active_cache_dir.display(),
+                        snapshot_count,
+                        format_bytes(total_cache_bytes)
+                    ))
+                    .monospace()
+                    .size(10.0)
+                    .color(c32(148, 163, 184, 255)),
+                );
+                w.add_space(8.0);
+                w.checkbox(
+                    &mut ui.exit_prompt_remember,
+                    "Remember my choice on future exits (changeable anytime in Cache Manager)",
+                );
+                w.add_space(10.0);
+                w.horizontal_wrapped(|h| {
+                    let upd_btn = egui::Button::new(
+                        egui::RichText::new("▸ Update & Keep")
+                            .strong()
+                            .color(c32(248, 250, 252, 255)),
+                    )
+                    .fill(c32(127, 227, 181, 65))
+                    .stroke(egui::Stroke::new(1.0_f32, c32(127, 227, 181, 210)));
+                    if h.add(upd_btn)
+                        .on_hover_text("Save latest scanned tree to cache for instant next launch, then exit")
+                        .clicked()
+                    {
+                        if let Some(ref tree) = state.tree {
+                            let _ = save_tree_snapshot(&active_cache_dir, tree);
+                        }
+                        if ui.exit_prompt_remember {
+                            ui.cache_exit_policy = CacheExitPolicy::UpdateAndKeep;
+                            ui.persist_settings(&cfg_dir, Some(current_root_path));
+                        }
+                        ui.show_exit_cache_prompt = false;
+                        ui.confirmed_exit_now = true;
+                    }
+
+                    if h.button("Leave As-Is")
+                        .on_hover_text("Exit immediately without rewriting existing cache snapshots")
+                        .clicked()
+                    {
+                        if ui.exit_prompt_remember {
+                            ui.cache_exit_policy = CacheExitPolicy::LeaveAsIs;
+                            ui.persist_settings(&cfg_dir, Some(current_root_path));
+                        }
+                        ui.show_exit_cache_prompt = false;
+                        ui.confirmed_exit_now = true;
+                    }
+
+                    let clr_btn = egui::Button::new(
+                        egui::RichText::new("✕ Clear Cache & Exit")
+                            .strong()
+                            .color(c32(254, 226, 226, 255)),
+                    )
+                    .fill(c32(185, 28, 28, 175))
+                    .stroke(egui::Stroke::new(1.0_f32, c32(248, 113, 113, 180)));
+                    if h.add(clr_btn)
+                        .on_hover_text("Delete all *.vexplcache files cleanly, then exit")
+                        .clicked()
+                    {
+                        let _ = clear_all_cache(&active_cache_dir);
+                        if ui.exit_prompt_remember {
+                            ui.cache_exit_policy = CacheExitPolicy::ClearOnExit;
+                            ui.persist_settings(&cfg_dir, Some(current_root_path));
+                        }
+                        ui.show_exit_cache_prompt = false;
+                        ui.confirmed_exit_now = true;
+                    }
+
+                    if h.button("Cancel").clicked() {
+                        ui.show_exit_cache_prompt = false;
+                    }
+                });
+            });
+        if !open {
+            ui.show_exit_cache_prompt = false;
         }
     }
 
