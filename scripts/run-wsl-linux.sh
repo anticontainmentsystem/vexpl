@@ -37,6 +37,7 @@ export GTK_THEME="${GTK_THEME:-Adwaita:dark}"
 # where exact window centering (set_outer_position) works reliably instead of Wayland's random cascade
 if [ -n "${WSL_DISTRO_NAME:-}" ] && [ -n "${DISPLAY:-}" ]; then
   unset WAYLAND_DISPLAY
+  export WINIT_X11_SCALE_FACTOR="${WINIT_X11_SCALE_FACTOR:-1}"
 fi
 cd "$REPO"
 echo "[3/3] Launching VEXPL from $REPO..."

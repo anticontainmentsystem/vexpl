@@ -543,5 +543,17 @@ impl PlatformAdapter for LinuxPlatform {
 }
 
 fn main() {
+    // Under WSLg multi-monitor X11, mismatched XRandR physical sizes (e.g. 0mm vs 355x200mm)
+    // cause winit X11 to apply a ~1.417x scale transition on startup and shrink the 1596x890 window
+    // down to 1127x628. Pinning WINIT_X11_SCALE_FACTOR=1 (and preferring X11 over Wayland under WSLg)
+    // keeps the Linux window at full 1596x890 and centered cleanly before Bevy/winit initializes.
+    if std::env::var_os("WSL_DISTRO_NAME").is_some() {
+        if std::env::var_os("DISPLAY").is_some() {
+            std::env::remove_var("WAYLAND_DISPLAY");
+        }
+        if std::env::var_os("WINIT_X11_SCALE_FACTOR").is_none() {
+            std::env::set_var("WINIT_X11_SCALE_FACTOR", "1");
+        }
+    }
     voxel_core::run_app(Arc::new(LinuxPlatform::new()));
 }
