@@ -2,6 +2,13 @@
 
 All notable changes to **VEXPL** are documented here.
 
+## `v0.4.3-beta` — Prominent Update CTA & Self-Healing Legacy Linux GPU Fallback
+
+- **Prominent Full-Width Update CTA Button**: Moved **`✦ DOWNLOAD & VERIFY vX.Y.Z`** to a full-width glowing button right under the hero banner (never clipped in the footer at any DPI), with auto-sized modal height and an explicit status banner if an OS package is still uploading.
+- **Self-Healing Legacy Linux GPU Fallback (`voxel-linux`)**: Automatically detects startup GPU crashes on older OpenGL 3.3 drivers (e.g. NVIDIA `NVA8`/`nouveau`, Intel HD 3000/4000, Mesa 21.x without `GL_EXT_texture_shadow_lod`) via the `.vexpl_booting` sentinel and switches to Mesa `llvmpipe` software rendering automatically on the next launch (persisted in `.vexpl_software_gpu`, resettable via `--hardware-gpu` or Factory Reset; manual `--software-render` flag also supported).
+
+---
+
 ## `v0.4.2-beta` — Centered Update Center & Universal OS Hardening
 
 - **Centered & Clipped Holographic Update Center**: Locked modal width (`580px`), symmetric `INSTALLED ──✦──▶ LATEST` version cards, cleanly clipped light-sheen sweep, and wrapped release notes so nothing drifts off-center at any DPI.

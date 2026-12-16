@@ -240,6 +240,7 @@ impl AppSettings {
             SETTINGS_FILE,
             PREV_SETTINGS_FILE,
             BOOT_SENTINEL_FILE,
+            ".vexpl_software_gpu",
             "hotkeys.conf",
             "custom_rules.conf",
             "watchdog.conf",

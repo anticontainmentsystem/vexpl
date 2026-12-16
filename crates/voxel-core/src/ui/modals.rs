@@ -3844,9 +3844,10 @@ pub(super) fn render_modals(
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .fixed_size([580.0, 446.0])
+            .default_width(580.0)
+            .max_width(580.0)
             .show(ctx, |w| {
-                let inner_w = w.available_width().max(480.0).floor();
+                let inner_w = w.available_width().clamp(500.0, 564.0).floor();
                 w.set_width(inner_w);
                 w.set_max_width(inner_w);
 
@@ -4086,7 +4087,74 @@ pub(super) fn render_modals(
                     w.add_space(5.0);
                 }
 
-                // 2. Cryptographic SHA-256 Verified Download Card (when downloaded!)
+                // 2. Prominent Centered Primary Action CTA (right below Hero Banner — NEVER hidden or clipped!)
+                if !ui.update_checking && !ui.update_downloading && ui.update_downloaded.is_none() {
+                    if let Some(ref info) = ui.update_info.clone() {
+                        if let Some(ref asset) = info.recommended_asset {
+                            let mb = (asset.size as f64) / (1024.0 * 1024.0);
+                            let cta_lbl = if info.is_newer {
+                                format!(
+                                    "✦ DOWNLOAD & VERIFY v{}  ({} · {:.1} MB) ✦",
+                                    info.version, asset.name, mb
+                                )
+                            } else {
+                                format!(
+                                    "↓ Re-Download Verified Installer  ({} · {:.1} MB)",
+                                    asset.name, mb
+                                )
+                            };
+                            let cta = egui::Button::new(
+                                egui::RichText::new(cta_lbl)
+                                    .monospace()
+                                    .strong()
+                                    .size(11.0)
+                                    .color(if info.is_newer {
+                                        c32(8, 22, 18, 255)
+                                    } else {
+                                        cyan
+                                    }),
+                            )
+                            .fill(if info.is_newer {
+                                mint
+                            } else {
+                                c32(15, 28, 46, 235)
+                            })
+                            .stroke(egui::Stroke::new(
+                                1.4_f32,
+                                if info.is_newer { gold } else { cyan },
+                            ))
+                            .corner_radius(egui::CornerRadius::ZERO)
+                            .min_size(egui::vec2(inner_w, 34.0));
+                            if w.add(cta).clicked() {
+                                trigger_download = true;
+                            }
+                            w.add_space(6.0);
+                        } else if info.is_newer {
+                            egui::Frame::NONE
+                                .fill(c32(55, 36, 12, 220))
+                                .stroke(egui::Stroke::new(1.0_f32, gold))
+                                .corner_radius(egui::CornerRadius::ZERO)
+                                .inner_margin(egui::Margin::symmetric(10, 6))
+                                .show(w, |nb| {
+                                    nb.set_width((inner_w - 22.0).max(240.0));
+                                    nb.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(format!(
+                                                "Release v{} is live, and the package for your OS is still uploading — click ↻ Check Now in a moment or open ↗ GitHub.",
+                                                info.version
+                                            ))
+                                            .size(10.2)
+                                            .color(c32(254, 243, 199, 255)),
+                                        )
+                                        .wrap(),
+                                    );
+                                });
+                            w.add_space(6.0);
+                        }
+                    }
+                }
+
+                // 3. Cryptographic SHA-256 Verified Download Card (when downloaded!)
                 if let Some((ref dl_path, verified, ref sha_hex)) = ui.update_downloaded.clone() {
                     let fname = dl_path
                         .file_name()
@@ -4257,8 +4325,8 @@ pub(super) fn render_modals(
                 w.separator();
                 w.add_space(4.0);
 
-                // 4. Footer Controls: Auto-check toggle + Download/Check/GitHub buttons
-                w.horizontal_wrapped(|foot| {
+                // 4. Footer Controls: Auto-check toggle + Check Now + GitHub (clean horizontal layout, zero clipping!)
+                w.horizontal(|foot| {
                     if foot
                         .checkbox(&mut ui.auto_check_updates, "Auto-check on startup")
                         .on_hover_text(
@@ -4269,52 +4337,18 @@ pub(super) fn render_modals(
                         ui.persist_full_state(&cfg_dir, state);
                     }
                     foot.with_layout(egui::Layout::right_to_left(egui::Align::Center), |r| {
-                        let has_asset = ui
-                            .update_info
-                            .as_ref()
-                            .and_then(|i| i.recommended_asset.as_ref())
-                            .is_some();
-                        if has_asset && !ui.update_downloading && ui.update_downloaded.is_none() {
-                            let dl_lbl = if is_newer {
-                                "✦ Download & Verify Update"
-                            } else {
-                                "↓ Re-Download Installer"
-                            };
-                            if r.add(
-                                egui::Button::new(
-                                    egui::RichText::new(dl_lbl)
-                                        .strong()
-                                        .size(10.5)
-                                        .color(if is_newer { mint } else { cyan }),
-                                )
-                                .fill(if is_newer {
-                                    c32(14, 48, 38, 240)
-                                } else {
-                                    c32(15, 28, 46, 235)
-                                })
-                                .stroke(egui::Stroke::new(
-                                    1.2_f32,
-                                    if is_newer { mint } else { cyan },
-                                ))
-                                .corner_radius(egui::CornerRadius::ZERO),
-                            )
-                            .clicked()
-                            {
-                                trigger_download = true;
-                            }
-                        }
-                        if r.add_enabled(!ui.update_checking, egui::Button::new("↻ Check Now"))
-                            .clicked()
-                        {
-                            trigger_check = true;
-                        }
                         let web_url = ui
                             .update_info
                             .as_ref()
                             .map(|i| i.html_url.clone())
                             .unwrap_or_else(|| crate::updater::RELEASES_WEB_URL.to_string());
-                        if r.small_button("↗ GitHub").clicked() {
+                        if r.button("↗ GitHub").clicked() {
                             ctx.open_url(egui::OpenUrl::new_tab(web_url));
+                        }
+                        if r.add_enabled(!ui.update_checking, egui::Button::new("↻ Check Now"))
+                            .clicked()
+                        {
+                            trigger_check = true;
                         }
                     });
                 });

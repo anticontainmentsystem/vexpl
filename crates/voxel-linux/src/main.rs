@@ -566,5 +566,36 @@ fn main() {
             std::env::set_var("WINIT_X11_SCALE_FACTOR", "1");
         }
     }
-    voxel_core::run_app(Arc::new(LinuxPlatform::new()));
+
+    // Self-healing legacy GPU fallback for older Linux OpenGL 3.3 drivers (e.g. NVIDIA NVA8/nouveau,
+    // Intel HD 3000/4000, older Mesa without GL_EXT_texture_shadow_lod):
+    // If `--software-render` / `--safe-mode` is passed, OR if the previous boot crashed during GPU init
+    // (leaving `.vexpl_booting` behind), enable Mesa llvmpipe software rendering and remember it so
+    // desktop icon launches work reliably on that machine going forward.
+    let platform = LinuxPlatform::new();
+    let cfg_dir = platform.config_dir();
+    let sw_marker = cfg_dir.join(".vexpl_software_gpu");
+    let boot_sentinel = voxel_core::settings::AppSettings::boot_sentinel_path(&cfg_dir);
+    let cli_args: Vec<String> = std::env::args().collect();
+    let force_hw = cli_args.iter().any(|a| a == "--hardware-gpu");
+    let force_sw = cli_args
+        .iter()
+        .any(|a| a == "--software-render" || a == "--safe-mode");
+    let factory_reset = cli_args
+        .iter()
+        .any(|a| a == "--factory-reset" || a == "--reset");
+
+    if force_hw || factory_reset {
+        let _ = fs::remove_file(&sw_marker);
+    } else if force_sw || boot_sentinel.is_file() || sw_marker.is_file() {
+        if boot_sentinel.is_file() && !sw_marker.is_file() {
+            let _ = fs::create_dir_all(&cfg_dir);
+            let _ = fs::write(&sw_marker, "auto-enabled after GPU startup crash\n");
+        }
+        if std::env::var_os("LIBGL_ALWAYS_SOFTWARE").is_none() {
+            std::env::set_var("LIBGL_ALWAYS_SOFTWARE", "1");
+        }
+    }
+
+    voxel_core::run_app(Arc::new(platform));
 }
