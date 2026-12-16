@@ -269,22 +269,64 @@ fn handle_client(
     live_agents: &mut HashMap<String, RegisteredAgent>,
     port: u16,
 ) {
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(800)));
-    let _ = stream.set_write_timeout(Some(Duration::from_millis(800)));
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(1200)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(1200)));
 
-    let mut buf = vec![0u8; 32768];
-    let Ok(n) = stream.read(&mut buf) else {
+    // Read full HTTP headers first, honoring `Expect: 100-continue` and `Content-Length` across TCP packets
+    let mut raw = Vec::with_capacity(4096);
+    let mut tmp = [0u8; 4096];
+    let mut header_end: Option<usize> = None;
+    let mut content_len: usize = 0;
+    let mut sent_continue = false;
+
+    while raw.len() < 65536 {
+        let Ok(n) = stream.read(&mut tmp) else {
+            break;
+        };
+        if n == 0 {
+            break;
+        }
+        raw.extend_from_slice(&tmp[..n]);
+
+        if header_end.is_none() {
+            if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                let hend = pos + 4;
+                header_end = Some(hend);
+                let hdr_text = String::from_utf8_lossy(&raw[..pos]);
+                for hline in hdr_text.lines().skip(1) {
+                    if let Some((k, v)) = hline.split_once(':') {
+                        let kl = k.trim().to_ascii_lowercase();
+                        let vl = v.trim();
+                        if kl == "content-length" {
+                            content_len = vl.parse::<usize>().unwrap_or(0).min(60000);
+                        } else if kl == "expect" && vl.eq_ignore_ascii_case("100-continue") && !sent_continue {
+                            let _ = stream.write_all(b"HTTP/1.1 100 Continue\r\n\r\n");
+                            let _ = stream.flush();
+                            sent_continue = true;
+                        }
+                    }
+                }
+            }
+        }
+
+        if let Some(hend) = header_end {
+            if raw.len() >= hend + content_len {
+                break;
+            }
+        }
+    }
+
+    let Some(hend) = header_end else {
         return;
     };
-    if n == 0 {
-        return;
-    }
-    let req = String::from_utf8_lossy(&buf[..n]);
-    let first_line = req.lines().next().unwrap_or("");
+    let hdr_str = String::from_utf8_lossy(&raw[..hend - 4]);
+    let first_line = hdr_str.lines().next().unwrap_or("");
     let mut parts = first_line.split_whitespace();
     let method = parts.next().unwrap_or("GET");
     let path = parts.next().unwrap_or("/");
-    let body = req.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("").trim();
+    let body_end = (hend + content_len).min(raw.len());
+    let body = String::from_utf8_lossy(&raw[hend..body_end]).trim().to_string();
+    let body = body.as_str();
 
     if method == "OPTIONS" {
         let resp = "HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nConnection: close\r\n\r\n";
