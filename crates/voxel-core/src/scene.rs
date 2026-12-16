@@ -216,6 +216,15 @@ pub fn agent_identity_color_and_callsign(source: &str) -> ([u8; 3], String, bool
     if lower.contains("opencode") {
         return ([251, 113, 133], "OC".to_string(), true); // Rose
     }
+    if lower.contains("chatgpt") {
+        return ([16, 185, 129], "CG".to_string(), true); // Emerald
+    }
+    if lower.contains("goose") {
+        return ([245, 158, 11], "GS".to_string(), true); // Warm Amber
+    }
+    if lower.contains("openclaw") {
+        return ([249, 115, 22], "CL".to_string(), true); // Coral Orange
+    }
     if lower.contains("goose") {
         return ([249, 115, 22], "GS".to_string(), true); // Vivid Orange
     }

@@ -3146,6 +3146,54 @@ pub fn render_hud_system(
                                                     );
                                                 });
                                             }
+                                            card.add_space(4.0);
+                                            card.separator();
+                                            card.label(
+                                                egui::RichText::new("LIVE GLOW & AGENT COLORS")
+                                                    .monospace()
+                                                    .strong()
+                                                    .size(9.2)
+                                                    .color(c32(127, 227, 181, 255)),
+                                            );
+                                            card.horizontal_wrapped(|r| {
+                                                r.spacing_mut().item_spacing = egui::vec2(6.0, 2.0);
+                                                for (col, lbl) in [
+                                                    (ActivityKind::Created.rgb(), "Create"),
+                                                    (ActivityKind::Modified.rgb(), "Write"),
+                                                    (ActivityKind::Read.rgb(), "Read"),
+                                                    (ActivityKind::Removed.rgb(), "Delete"),
+                                                    (ActivityKind::Permission.rgb(), "Perm"),
+                                                    ([0xef, 0x44, 0x44], "Alert"),
+                                                ] {
+                                                    r.label(
+                                                        egui::RichText::new(format!("■ {lbl}"))
+                                                            .monospace()
+                                                            .size(9.2)
+                                                            .color(rgb32(col)),
+                                                    );
+                                                }
+                                            });
+                                            if !ui.registered_agents.is_empty() {
+                                                card.horizontal_wrapped(|r| {
+                                                    r.spacing_mut().item_spacing = egui::vec2(7.0, 2.0);
+                                                    for ag in ui.registered_agents.iter().take(6) {
+                                                        let (argb, cs, _) =
+                                                            crate::scene::agent_identity_color_and_callsign(
+                                                                &ag.name,
+                                                            );
+                                                        r.label(
+                                                            egui::RichText::new(format!(
+                                                                "■ [{cs}] {}",
+                                                                truncate_str(&ag.name, 14)
+                                                            ))
+                                                            .monospace()
+                                                            .strong()
+                                                            .size(9.3)
+                                                            .color(rgb32(argb)),
+                                                        );
+                                                    }
+                                                });
+                                            }
                                         }
                                         RightWidgetKind::Controls => {
                                             card.horizontal(|h| {
@@ -6926,7 +6974,15 @@ pub fn render_hud_system(
                                                 ));
                                             }
                                         });
-                                        card.add_space(3.0);
+                                        card.add_space(4.0);
+                                        card.label(
+                                            egui::RichText::new(
+                                                "NATIVE HOOK TEMPLATES (● installed in scope · ○ not installed)",
+                                            )
+                                            .monospace()
+                                            .size(8.8)
+                                            .color(c32(148, 163, 184, 215)),
+                                        );
                                         for harness in [
                                             HarnessTarget::Antigravity,
                                             HarnessTarget::ClaudeCode,
