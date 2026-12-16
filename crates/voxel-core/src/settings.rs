@@ -41,7 +41,70 @@ impl CacheExitPolicy {
     }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RightWidgetKind {
+    Guide,
+    Controls,
+    Notifications,
+    Minimap,
+}
+
+impl RightWidgetKind {
+    pub fn default_order() -> Vec<Self> {
+        vec![
+            Self::Guide,
+            Self::Controls,
+            Self::Notifications,
+            Self::Minimap,
+        ]
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Guide => "guide",
+            Self::Controls => "controls",
+            Self::Notifications => "notifications",
+            Self::Minimap => "minimap",
+        }
+    }
+
+    pub fn from_str(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "guide" | "legend" => Some(Self::Guide),
+            "controls" | "live_controls" | "watchdog" => Some(Self::Controls),
+            "notifications" | "alerts" => Some(Self::Notifications),
+            "minimap" | "map" => Some(Self::Minimap),
+            _ => None,
+        }
+    }
+
+    pub fn parse_order(raw: &str) -> Vec<Self> {
+        let mut out = Vec::new();
+        for tok in raw.split(',') {
+            if let Some(kind) = Self::from_str(tok) {
+                if !out.contains(&kind) {
+                    out.push(kind);
+                }
+            }
+        }
+        for def in Self::default_order() {
+            if !out.contains(&def) {
+                out.push(def);
+            }
+        }
+        out
+    }
+
+    pub fn format_order(order: &[Self]) -> String {
+        order
+            .iter()
+            .map(|k| k.as_str())
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+}
+
+#[derive(Debug, Clone)]
 pub struct AppSettings {
     pub saved_root: Option<PathBuf>,
     pub recent_roots: Vec<PathBuf>,
@@ -51,6 +114,21 @@ pub struct AppSettings {
     pub cache_dir: Option<PathBuf>,
     /// What VEXPL should do with cached snapshots when closing (when cache is ON).
     pub cache_exit_policy: CacheExitPolicy,
+    /// Persisted order of widgets in the Right-Side Panel (Guide is default top).
+    pub right_widget_order: Vec<RightWidgetKind>,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            saved_root: None,
+            recent_roots: Vec::new(),
+            cache_enabled: false,
+            cache_dir: None,
+            cache_exit_policy: CacheExitPolicy::Ask,
+            right_widget_order: RightWidgetKind::default_order(),
+        }
+    }
 }
 
 impl AppSettings {
@@ -116,6 +194,9 @@ impl AppSettings {
                 "cache_exit_policy" => {
                     settings.cache_exit_policy = CacheExitPolicy::from_str(val);
                 }
+                "right_widget_order" => {
+                    settings.right_widget_order = RightWidgetKind::parse_order(val);
+                }
                 _ => {}
             }
         }
@@ -152,6 +233,10 @@ impl AppSettings {
         out.push_str(&format!(
             "cache_exit_policy = {}\n",
             self.cache_exit_policy.as_str()
+        ));
+        out.push_str(&format!(
+            "right_widget_order = {}\n",
+            RightWidgetKind::format_order(&self.right_widget_order)
         ));
         fs::write(Self::file_path(config_dir), out)
             .map_err(|e| format!("Could not save VEXPL settings: {e}"))

@@ -98,6 +98,7 @@ pub fn run_app(platform: Arc<dyn PlatformAdapter>) {
         app_settings.cache_enabled,
         app_settings.cache_dir.clone(),
         app_settings.cache_exit_policy,
+        app_settings.right_widget_order.clone(),
     );
     let hotkey_store = HotkeyStore::from_config_dir(&cfg_dir);
     let agent_bridge = agent_bridge::spawn_agent_bridge(platform.os_name(), cfg_dir.clone());
