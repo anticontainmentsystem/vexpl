@@ -47,7 +47,16 @@ jobs:
           Copy-Item LICENSE, README.md "$portable\"
           Compress-Archive -Path "$portable\*" -DestinationPath "dist\VEXPL-$v-Windows-x64-Portable.zip" -Force
           Remove-Item $portable -Recurse -Force
-          & "C:\Program Files (x86)\NSIS\makensis.exe" "/DVERSION=$v" "/DBINARY_PATH=..\..\target\release\vexpl.exe" "/DOUT_FILE=..\..\dist\VEXPL-$v-Windows-x64-Setup.exe" packaging\windows\vexpl.nsi
+          $makensis = (Get-Command makensis -ErrorAction SilentlyContinue).Source
+          if (-not $makensis -and (Test-Path "C:\Program Files (x86)\NSIS\makensis.exe")) {
+            $makensis = "C:\Program Files (x86)\NSIS\makensis.exe"
+          }
+          if (-not $makensis) {
+            choco install nsis -y --no-progress
+            $makensis = (Get-Command makensis -ErrorAction SilentlyContinue).Source
+            if (-not $makensis) { $makensis = "C:\Program Files (x86)\NSIS\makensis.exe" }
+          }
+          & $makensis "/DVERSION=$v" "/DBINARY_PATH=..\..\target\release\vexpl.exe" "/DOUT_FILE=..\..\dist\VEXPL-$v-Windows-x64-Setup.exe" packaging\windows\vexpl.nsi
       - uses: actions/upload-artifact@v4
         with:
           name: windows-dist
