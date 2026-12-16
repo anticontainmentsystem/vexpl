@@ -224,6 +224,10 @@ pub fn create_virtual_folder(spec: VirtualFolderSpec) -> Result<String, String> 
             ))
         }
 
+        VirtualFolderSpec::McpmountWinFsp { .. } => Err(
+            "mcpmount (WinFsp) is for Windows. On Linux, use MCPFS (FUSE) or MCPFS (virtio-fs)."
+                .to_string(),
+        ),
         VirtualFolderSpec::SymlinkCollection {
             folder_path,
             targets,

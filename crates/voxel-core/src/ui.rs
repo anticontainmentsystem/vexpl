@@ -1,3 +1,7 @@
+use crate::agent_bridge::{
+    load_registered_agents, onboarding_prompt_text, save_registered_agents,
+    write_vexpl_connect_doc, AgentBridgeEvent, RegisteredAgent,
+};
 use crate::archives::copy_dir_recursive;
 use crate::cache::{
     clear_all_cache, delete_cache_entry, list_cache_entries, load_tree_snapshot,
@@ -8,10 +12,15 @@ use crate::hotkeys::{
     Action, AppActionEvent, HotkeyCategory, HotkeyStore, ALL_ACTIONS, ALL_HOTKEY_CATEGORIES,
 };
 use crate::integrations::{
-    agent_events_file_path, agent_hook_snippet, inspect_ai_model_file, inspect_git_repo,
-    launch_ide_target, launch_markdown_app, scaffold_workspace_blueprint,
+    inspect_ai_model_file, inspect_git_repo, install_mcpmount_windows, launch_ide_target,
+    launch_markdown_app, pick_free_windows_drive_letter, scaffold_workspace_blueprint,
     scan_ai_ecosystem_blocking, scan_markdown_folder, AiEcosystemSnapshot, AiModelHeaderInfo,
     GitRepoInfo, MarkdownDocSummary, WorkspaceBlueprint, ALL_BLUEPRINTS,
+};
+use crate::vault::{
+    audit_folder_secrets, encryption_backend_label, export_vault_to_dotenv,
+    generate_dotenv_example, import_dotenv_into_vault, load_vault, now_epoch_ms, save_vault,
+    shield_gitignore, vault_dir, FolderSecretAudit, SecretEntry, SecretGroup, ALL_SECRET_GROUPS,
 };
 use crate::platform::{
     FerryPeer, FolderProperties, PlatformAdapter, PlatformHandle, RustyFilesRecentFolder,
@@ -39,6 +48,8 @@ pub enum DrawerTab {
     Create,
     Specs,
     AiHub,
+    Markdown,
+    Vault,
     RustyFiles,
 }
 
@@ -85,6 +96,7 @@ pub enum VirtualFolderMode {
     SymlinkCollection,
     McpfsFuse,
     McpfsVirtioFs,
+    McpmountWinFsp,
 }
 
 #[derive(Resource)]
@@ -174,25 +186,59 @@ pub struct UiState {
     pub custom_ext_rules: HashMap<String, Category>,
     pub new_rule_ext: String,
     pub new_rule_cat: Category,
-    // Linux Virtual Folders (FUSE / virtio-fs / OpenAI MCPFS) modal state
+    // Virtual Folders (Linux FUSE/virtio-fs/MCPFS & Windows mcpmount/WinFsp) modal state
     pub show_virtual_folders_modal: bool,
     pub vfs_mode: VirtualFolderMode,
     pub vfs_mount_input: String,
     pub vfs_sources_input: String,
     pub vfs_tag_input: String,
     pub vfs_mcp_url_input: String,
+    pub vfs_mcp_server_name: String,
+    pub vfs_mcp_is_remote: bool,
+    pub vfs_mcp_cmd_input: String,
+    pub vfs_mcp_args_input: String,
     pub vfs_mounts_cache: Vec<VirtualMountEntry>,
-    // AI, Agent Harnesses, IDEs, Local Runtimes, MCP, Git, Markdown & Scaffolder state
+    pub mcpmount_installing: bool,
+    // AI Agent Onboarding Bridge, IDEs, MCP, Git & Model Inspector state
     pub ai_snapshot: AiEcosystemSnapshot,
     pub ai_scan_tx: Sender<AiEcosystemSnapshot>,
     pub ai_scan_rx: Mutex<Receiver<AiEcosystemSnapshot>>,
     pub ai_scan_in_progress: bool,
+    pub registered_agents: Vec<RegisteredAgent>,
+    pub show_manual_agent_form: bool,
+    pub manual_agent_name: String,
+    pub manual_agent_kind: String,
+    pub manual_agent_cmd: String,
+    pub manual_agent_desc: String,
     pub git_cache_folder: PathBuf,
     pub git_info: Option<GitRepoInfo>,
     pub git_scan_tx: Sender<(PathBuf, Option<GitRepoInfo>)>,
     pub git_scan_rx: Mutex<Receiver<(PathBuf, Option<GitRepoInfo>)>>,
+    // Dedicated AI Markdown Scanner & Built-In Editor/Preview state
     pub md_cache_folder: PathBuf,
+    pub md_scope_entire_root: bool,
+    pub md_filter_ai_only: bool,
+    pub md_search_query: String,
     pub md_docs: Vec<MarkdownDocSummary>,
+    pub md_editor_path: Option<PathBuf>,
+    pub md_editor_content: String,
+    pub md_editor_dirty: bool,
+    pub md_editor_view_mode: u8, // 0 = Split, 1 = Edit, 2 = Preview
+    // Dedicated Encrypted Secrets Vault (Git / .env / AI API Keys / MCP) state
+    pub vault_loaded: bool,
+    pub vault_entries: Vec<SecretEntry>,
+    pub vault_selected_keys: Vec<String>,
+    pub vault_revealed_keys: Vec<String>,
+    pub vault_filter_group: Option<SecretGroup>,
+    pub vault_search: String,
+    pub vault_new_key: String,
+    pub vault_new_value: String,
+    pub vault_new_value_visible: bool,
+    pub vault_new_group: SecretGroup,
+    pub vault_new_note: String,
+    pub vault_audit_folder: PathBuf,
+    pub vault_audit: FolderSecretAudit,
+    pub vault_error: Option<String>,
     pub scaffold_new_subdir: String,
     pub selected_blueprint: WorkspaceBlueprint,
     pub model_inspect_cache: HashMap<PathBuf, Option<AiModelHeaderInfo>>,
@@ -239,16 +285,18 @@ impl UiState {
         let (async_msg_tx, async_msg_rx) = mpsc::channel();
         let (ai_scan_tx, ai_scan_rx) = mpsc::channel();
         let (git_scan_tx, git_scan_rx) = mpsc::channel();
-        // Kick off a non-blocking background scan of local IDEs, AI harnesses, runtimes & MCP configs
+        let def_root = platform.default_root();
+        let cfg_dir = platform.config_dir();
+        // Kick off a non-blocking background check of WinFsp/mcpmount/MCPFS/IDEs/MCP configs
         {
             let tx = ai_scan_tx.clone();
+            let cfg_clone = cfg_dir.clone();
             std::thread::spawn(move || {
-                let snap = scan_ai_ecosystem_blocking();
+                let snap = scan_ai_ecosystem_blocking(&cfg_clone);
                 let _ = tx.send(snap);
             });
         }
-        let def_root = platform.default_root();
-        let cfg_dir = platform.config_dir();
+        let registered_agents = load_registered_agents(&cfg_dir);
         let recent_roots = saved_recent_roots;
         let rf_exe = platform.rustyfiles_path();
         let rf_recents = if rf_exe.is_some() {
@@ -365,22 +413,62 @@ impl UiState {
             new_rule_ext: String::new(),
             new_rule_cat: Category::Code,
             show_virtual_folders_modal: false,
-            vfs_mode: VirtualFolderMode::FuseOverlay,
-            vfs_mount_input: String::new(),
+            vfs_mode: if cfg!(windows) {
+                VirtualFolderMode::McpmountWinFsp
+            } else {
+                VirtualFolderMode::McpfsFuse
+            },
+            vfs_mount_input: if cfg!(windows) {
+                pick_free_windows_drive_letter()
+            } else {
+                String::new()
+            },
             vfs_sources_input: String::new(),
             vfs_tag_input: String::new(),
             vfs_mcp_url_input: "https://developers.openai.com/mcp".to_string(),
+            vfs_mcp_server_name: "openai-docs".to_string(),
+            vfs_mcp_is_remote: true,
+            vfs_mcp_cmd_input: String::new(),
+            vfs_mcp_args_input: String::new(),
             vfs_mounts_cache: platform.list_virtual_mounts(),
+            mcpmount_installing: false,
             ai_snapshot: AiEcosystemSnapshot::default(),
             ai_scan_tx,
             ai_scan_rx: Mutex::new(ai_scan_rx),
             ai_scan_in_progress: true,
+            registered_agents,
+            show_manual_agent_form: false,
+            manual_agent_name: String::new(),
+            manual_agent_kind: "coding-agent".to_string(),
+            manual_agent_cmd: String::new(),
+            manual_agent_desc: String::new(),
             git_cache_folder: PathBuf::new(),
             git_info: None,
             git_scan_tx,
             git_scan_rx: Mutex::new(git_scan_rx),
             md_cache_folder: PathBuf::new(),
+            md_scope_entire_root: true,
+            md_filter_ai_only: false,
+            md_search_query: String::new(),
             md_docs: Vec::new(),
+            md_editor_path: None,
+            md_editor_content: String::new(),
+            md_editor_dirty: false,
+            md_editor_view_mode: 0,
+            vault_loaded: false,
+            vault_entries: Vec::new(),
+            vault_selected_keys: Vec::new(),
+            vault_revealed_keys: Vec::new(),
+            vault_filter_group: None,
+            vault_search: String::new(),
+            vault_new_key: String::new(),
+            vault_new_value: String::new(),
+            vault_new_value_visible: false,
+            vault_new_group: SecretGroup::AiApiKeys,
+            vault_new_note: String::new(),
+            vault_audit_folder: PathBuf::new(),
+            vault_audit: FolderSecretAudit::default(),
+            vault_error: None,
             scaffold_new_subdir: String::new(),
             selected_blueprint: WorkspaceBlueprint::McpWorkspace,
             model_inspect_cache: HashMap::new(),
@@ -450,14 +538,14 @@ impl UiState {
         let _ = cfg.save(config_dir);
     }
 
-    pub fn trigger_ai_rescan(&mut self) {
+    pub fn trigger_ai_rescan(&mut self, config_dir: PathBuf) {
         if self.ai_scan_in_progress {
             return;
         }
         self.ai_scan_in_progress = true;
         let tx = self.ai_scan_tx.clone();
         std::thread::spawn(move || {
-            let snap = scan_ai_ecosystem_blocking();
+            let snap = scan_ai_ecosystem_blocking(&config_dir);
             let _ = tx.send(snap);
         });
     }
@@ -651,6 +739,7 @@ pub fn render_hud_system(
     mut contexts: EguiContexts,
     time: Res<Time>,
     platform: Res<PlatformHandle>,
+    agent_bridge: Res<crate::AgentBridgeResource>,
     mut state: ResMut<VoxelWorldState>,
     mut ui: ResMut<UiState>,
     mut hotkeys: ResMut<HotkeyStore>,
@@ -714,6 +803,7 @@ pub fn render_hud_system(
     if let Some(snap) = fresh_ai_snap {
         ui.ai_snapshot = snap;
         ui.ai_scan_in_progress = false;
+        ui.mcpmount_installing = false;
     }
 
     // Drain background Git repo inspector result
@@ -726,6 +816,60 @@ pub fn render_hud_system(
     if let Some((folder, info)) = fresh_git {
         if folder == ui.git_cache_folder {
             ui.git_info = info;
+        }
+    }
+
+    // Drain live AI Agent Onboarding Bridge events (POST /register, /unregister, /event, /focus)
+    let mut bridge_events = Vec::new();
+    if let Ok(rx) = agent_bridge.0.rx.lock() {
+        while let Ok(ev) = rx.try_recv() {
+            bridge_events.push(ev);
+        }
+    }
+    for ev in bridge_events {
+        match ev {
+            AgentBridgeEvent::Registered(agent) => {
+                let name = agent.name.clone();
+                if let Some(slot) = ui.registered_agents.iter_mut().find(|a| a.id == agent.id) {
+                    *slot = agent;
+                } else {
+                    ui.registered_agents.push(agent);
+                }
+                state.fire_demo_pipe_pulses(ActivityKind::Agent);
+                let msg = format!("⚡ AI Agent onboarded & connected: {name}");
+                ui.push_notification(msg.clone(), false);
+                state.status_toast = Some((msg, now, false));
+            }
+            AgentBridgeEvent::Unregistered(id) => {
+                ui.registered_agents.retain(|a| a.id != id);
+            }
+            AgentBridgeEvent::Activity { path, kind, source } => {
+                state.record_activity(&path, kind, source);
+            }
+            AgentBridgeEvent::FocusPath(target_path) => {
+                let target_norm = normalize_path_cmp(&target_path);
+                let found_id = state.tree.as_ref().and_then(|t| {
+                    t.nodes
+                        .iter()
+                        .find(|n| normalize_path_cmp(&n.full_path) == target_norm)
+                        .map(|n| n.id)
+                });
+                if let Some(nid) = found_id {
+                    state.navigate_to(nid);
+                }
+            }
+        }
+    }
+
+    // Keep live bridge GET /status synced with current root & focused voxel
+    if let Ok(mut shared) = agent_bridge.0.shared_state.lock() {
+        shared.agent_count = ui.registered_agents.len();
+        if let Some(ref t) = state.tree {
+            shared.root_path = t.root_path.clone();
+            if let Some(n) = t.nodes.get(state.active_id) {
+                shared.active_folder = n.full_path.clone();
+                shared.active_name = n.name.clone();
+            }
         }
     }
 
@@ -956,6 +1100,7 @@ pub fn render_hud_system(
         || ui.show_virtual_folders_modal
         || ui.show_cache_manager
         || ui.show_exit_cache_prompt
+        || ui.md_editor_path.is_some()
         || ui.show_help_controls
         || ui.show_about_modal;
     state.ui_wants_pointer = ctx.is_pointer_over_area() || ctx.wants_pointer_input();
@@ -2383,14 +2528,61 @@ pub fn render_hud_system(
                         }
                     }
 
-                    let ai_online_rt = ui
-                        .ai_snapshot
-                        .runtimes
+                    let vault_btn = egui::Button::new(
+                        egui::RichText::new("■ Vault")
+                            .strong()
+                            .color(c32(253, 230, 138, 255)),
+                    )
+                    .fill(if ui.drawer_open && ui.drawer_tab == DrawerTab::Vault {
+                        c32(245, 158, 11, 78)
+                    } else {
+                        c32(245, 158, 11, 28)
+                    })
+                    .stroke(egui::Stroke::new(1.0_f32, c32(245, 158, 11, 150)));
+                    if right
+                        .add(vault_btn)
+                        .on_hover_text("Open Encrypted Secrets Vault (Git, .env, AI API keys & .gitignore leak guard)")
+                        .clicked()
+                    {
+                        if ui.drawer_open && ui.drawer_tab == DrawerTab::Vault {
+                            ui.drawer_open = false;
+                        } else {
+                            ui.drawer_open = true;
+                            ui.drawer_tab = DrawerTab::Vault;
+                        }
+                    }
+
+                    let md_btn = egui::Button::new(
+                        egui::RichText::new("■ MD")
+                            .strong()
+                            .color(c32(217, 249, 157, 255)),
+                    )
+                    .fill(if ui.drawer_open && ui.drawer_tab == DrawerTab::Markdown {
+                        c32(163, 230, 53, 72)
+                    } else {
+                        c32(163, 230, 53, 26)
+                    })
+                    .stroke(egui::Stroke::new(1.0_f32, c32(163, 230, 53, 145)));
+                    if right
+                        .add(md_btn)
+                        .on_hover_text("Open AI Markdown Scanner, Viewer & Editor (AGENTS.md, CLAUDE.md, SKILL.md, docs)")
+                        .clicked()
+                    {
+                        if ui.drawer_open && ui.drawer_tab == DrawerTab::Markdown {
+                            ui.drawer_open = false;
+                        } else {
+                            ui.drawer_open = true;
+                            ui.drawer_tab = DrawerTab::Markdown;
+                        }
+                    }
+
+                    let ai_live_cnt = ui
+                        .registered_agents
                         .iter()
-                        .filter(|r| r.online)
+                        .filter(|a| a.connected_live)
                         .count();
-                    let ai_label = if ai_online_rt > 0 {
-                        format!("⚡ AI ({ai_online_rt})")
+                    let ai_label = if ai_live_cnt > 0 {
+                        format!("⚡ AI ({ai_live_cnt})")
                     } else {
                         "⚡ AI".to_string()
                     };
@@ -2407,7 +2599,7 @@ pub fn render_hud_system(
                     .stroke(egui::Stroke::new(1.0_f32, c32(192, 132, 252, 160)));
                     if right
                         .add(ai_btn)
-                        .on_hover_text("Open AI, Agent Harnesses, Local Runtimes, MCPFS, Vault & Live Pipe Activity Hub")
+                        .on_hover_text("Open AI Agent Onboarding Bridge, Live Pipe Activity & MCP Mounts")
                         .clicked()
                     {
                         if ui.drawer_open && ui.drawer_tab == DrawerTab::AiHub {
@@ -3062,11 +3254,25 @@ pub fn render_hud_system(
                         ui.drawer_tab = DrawerTab::Specs;
                     }
                     if tabs
-                        .selectable_label(ui.drawer_tab == DrawerTab::AiHub, "⚡ AI & Agents")
-                        .on_hover_text("Live 3D Pipe Activity, Agent Harnesses, IDEs, Local AI Runtimes, MCPFS & Markdown Vault Scanner")
+                        .selectable_label(ui.drawer_tab == DrawerTab::AiHub, "⚡ AI & MCP")
+                        .on_hover_text("Self-Service AI Agent Onboarding Bridge, Live 3D Pipe Activity & MCP Mounts (WinFsp / FUSE)")
                         .clicked()
                     {
                         ui.drawer_tab = DrawerTab::AiHub;
+                    }
+                    if tabs
+                        .selectable_label(ui.drawer_tab == DrawerTab::Markdown, "■ Markdown")
+                        .on_hover_text("AI Markdown Scanner, Viewer & Editor (AGENTS.md, CLAUDE.md, SKILL.md, Prompts & Docs)")
+                        .clicked()
+                    {
+                        ui.drawer_tab = DrawerTab::Markdown;
+                    }
+                    if tabs
+                        .selectable_label(ui.drawer_tab == DrawerTab::Vault, "■ Secrets Vault")
+                        .on_hover_text("Encrypted Secrets Vault for Git, .env, AI API Keys, MCP Tokens & .gitignore Leak Guard")
+                        .clicked()
+                    {
+                        ui.drawer_tab = DrawerTab::Vault;
                     }
                     if ui.rustyfiles_exe.is_some() {
                         if tabs
@@ -3654,28 +3860,40 @@ pub fn render_hud_system(
                                                                 ui.confirm_delete_file =
                                                                     Some(full_file.clone());
                                                             }
-                                                            // Linux MCPFS tools/* 1-click runner
+                                                            // MCPFS (Linux) & mcpmount (Windows) tools/* 1-click runner
+                                                            let is_mcp_mount = matches!(
+                                                                active_node.mount_badge.as_deref(),
+                                                                Some("MCPFS") | Some("MCPMOUNT")
+                                                            );
                                                             let is_mcpfs_tool = platform
                                                                 .0
                                                                 .supports_virtual_folders()
-                                                                && (active_node
-                                                                    .mount_badge
-                                                                    .as_deref()
-                                                                    == Some("MCPFS")
-                                                                    || active_node.name == "tools");
+                                                                && (is_mcp_mount
+                                                                    || active_node
+                                                                        .name
+                                                                        .eq_ignore_ascii_case("tools"));
                                                             if is_mcpfs_tool
                                                                 && acts
                                                                     .small_button("▶")
                                                                     .on_hover_text(
-                                                                        "Run MCPFS / executable tool in terminal",
+                                                                        "Run MCP tool (--help) in terminal",
                                                                     )
                                                                     .clicked()
                                                             {
-                                                                let cmd = format!(
-                                                                    "'{}' --help; echo ''; echo 'MCPFS tool path: {}'",
-                                                                    full_file.display(),
-                                                                    full_file.display()
-                                                                );
+                                                                let cmd = if cfg!(windows) {
+                                                                    let esc = full_file
+                                                                        .to_string_lossy()
+                                                                        .replace('\'', "''");
+                                                                    format!(
+                                                                        "& '{esc}' --help\nWrite-Host ''\nWrite-Host 'Tool ready: {esc}' -ForegroundColor Cyan"
+                                                                    )
+                                                                } else {
+                                                                    format!(
+                                                                        "'{}' --help; echo ''; echo 'MCPFS tool path: {}'",
+                                                                        full_file.display(),
+                                                                        full_file.display()
+                                                                    )
+                                                                };
                                                                 match platform
                                                                     .0
                                                                     .open_terminal_with_command(
@@ -3687,7 +3905,7 @@ pub fn render_hud_system(
                                                                             &active_node.full_path,
                                                                             ActivityKind::Agent,
                                                                             format!(
-                                                                                "MCPFS tool {}",
+                                                                                "MCP tool {}",
                                                                                 f.name
                                                                             ),
                                                                         );
@@ -5795,32 +6013,332 @@ pub fn render_hud_system(
                             });
                     }
                     DrawerTab::AiHub => {
-                        if ui.md_cache_folder != active_node.full_path {
-                            ui.md_cache_folder = active_node.full_path.clone();
-                            ui.md_docs = scan_markdown_folder(&active_node.full_path);
-                        }
                         let cfg_dir = platform.0.config_dir();
+                        let bridge_port = agent_bridge.0.port;
                         egui::ScrollArea::vertical()
                             .id_salt("left_ai_hub_scroll")
                             .auto_shrink([false, false])
                             .show(panel, |sc| {
                                 let card_inner_w = (sc.available_width() - 24.0).max(180.0);
 
-                                // CARD 1: Live 3D Pipe Activity & Agent Hook Bridge
+                                // CARD 1: Self-Service AI Agent Onboarding & Registration Bridge
                                 egui::Frame::NONE
                                     .fill(c32(10, 16, 27, 232))
                                     .corner_radius(egui::CornerRadius::ZERO)
-                                    .stroke(egui::Stroke::new(1.0_f32, c32(192, 132, 252, 125)))
+                                    .stroke(egui::Stroke::new(1.0_f32, c32(192, 132, 252, 135)))
                                     .inner_margin(egui::Margin::same(10))
                                     .show(sc, |card| {
                                         card.set_width(card_inner_w);
                                         card.horizontal(|h| {
                                             h.label(
-                                                egui::RichText::new("⚡ LIVE 3D PIPE ACTIVITY & AGENT BRIDGE")
+                                                egui::RichText::new("⚡ AI AGENT ONBOARDING BRIDGE")
                                                     .monospace()
                                                     .size(10.0)
                                                     .strong()
                                                     .color(c32(192, 132, 252, 255)),
+                                            );
+                                            h.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |r| {
+                                                    r.label(
+                                                        egui::RichText::new(format!(
+                                                            "● 127.0.0.1:{bridge_port}"
+                                                        ))
+                                                        .monospace()
+                                                        .size(9.3)
+                                                        .color(c32(127, 227, 181, 255)),
+                                                    );
+                                                },
+                                            );
+                                        });
+                                        card.label(
+                                            egui::RichText::new(
+                                                "Let AI agents onboard & register themselves with VEXPL via localhost HTTP (POST /register, /event, /focus, GET /status) — no passive guessing.",
+                                            )
+                                            .size(10.0)
+                                            .color(c32(148, 163, 184, 255)),
+                                        );
+                                        card.add_space(5.0);
+                                        card.horizontal_wrapped(|h| {
+                                            let copy_btn = egui::Button::new(
+                                                egui::RichText::new("▸ Copy Onboarding Prompt")
+                                                    .strong()
+                                                    .size(10.2)
+                                                    .color(c32(248, 250, 252, 255)),
+                                            )
+                                            .fill(c32(192, 132, 252, 62))
+                                            .stroke(egui::Stroke::new(
+                                                1.0_f32,
+                                                c32(192, 132, 252, 200),
+                                            ));
+                                            if h.add(copy_btn)
+                                                .on_hover_text(
+                                                    "Paste into any AI (Claude Code, Codex, Antigravity, Cursor, Gemini, etc.) so it registers itself & streams live 3D activity into VEXPL",
+                                                )
+                                                .clicked()
+                                            {
+                                                ctx.copy_text(onboarding_prompt_text(
+                                                    bridge_port,
+                                                    &cfg_dir,
+                                                ));
+                                                state.status_toast = Some((
+                                                    format!(
+                                                        "Copied AI onboarding prompt (bridge http://127.0.0.1:{bridge_port})"
+                                                    ),
+                                                    now,
+                                                    false,
+                                                ));
+                                            }
+                                            if h.small_button("+ VEXPL_CONNECT.md")
+                                                .on_hover_text(
+                                                    "Drop VEXPL_CONNECT.md into this voxel so any AI opened here knows how to register with VEXPL",
+                                                )
+                                                .clicked()
+                                            {
+                                                match write_vexpl_connect_doc(
+                                                    &active_node.full_path,
+                                                    bridge_port,
+                                                    &cfg_dir,
+                                                ) {
+                                                    Ok(p) => {
+                                                        state.record_activity(
+                                                            &active_node.full_path,
+                                                            ActivityKind::Created,
+                                                            "Created VEXPL_CONNECT.md".to_string(),
+                                                        );
+                                                        state.status_toast = Some((
+                                                            format!("Wrote {}", p.display()),
+                                                            now,
+                                                            false,
+                                                        ));
+                                                        trigger_rescan = true;
+                                                    }
+                                                    Err(e) => state.status_toast = Some((e, now, true)),
+                                                }
+                                            }
+                                            if h.small_button(if ui.show_manual_agent_form {
+                                                "✕ Close Form"
+                                            } else {
+                                                "+ Register Manually"
+                                            })
+                                            .clicked()
+                                            {
+                                                ui.show_manual_agent_form =
+                                                    !ui.show_manual_agent_form;
+                                            }
+                                        });
+
+                                        if ui.show_manual_agent_form {
+                                            card.add_space(6.0);
+                                            egui::Frame::NONE
+                                                .fill(c32(15, 23, 42, 195))
+                                                .corner_radius(egui::CornerRadius::ZERO)
+                                                .inner_margin(egui::Margin::same(8))
+                                                .show(card, |f| {
+                                                    f.horizontal(|r| {
+                                                        r.label("Name:");
+                                                        r.add(
+                                                            egui::TextEdit::singleline(
+                                                                &mut ui.manual_agent_name,
+                                                            )
+                                                            .desired_width(140.0)
+                                                            .hint_text("e.g. Claude Code"),
+                                                        );
+                                                    });
+                                                    f.horizontal(|r| {
+                                                        r.label("Cmd:");
+                                                        r.add(
+                                                            egui::TextEdit::singleline(
+                                                                &mut ui.manual_agent_cmd,
+                                                            )
+                                                            .desired_width(180.0)
+                                                            .hint_text("e.g. claude  (or codex / gemini)"),
+                                                        );
+                                                    });
+                                                    f.horizontal(|r| {
+                                                        r.label("Role:");
+                                                        r.add(
+                                                            egui::TextEdit::singleline(
+                                                                &mut ui.manual_agent_desc,
+                                                            )
+                                                            .desired_width(180.0)
+                                                            .hint_text("Optional tagline"),
+                                                        );
+                                                    });
+                                                    f.add_space(4.0);
+                                                    if f.small_button("✓ Save Registered Agent")
+                                                        .clicked()
+                                                    {
+                                                        let name = ui.manual_agent_name.trim().to_string();
+                                                        if !name.is_empty() {
+                                                            let id: String = name
+                                                                .to_ascii_lowercase()
+                                                                .chars()
+                                                                .map(|c| {
+                                                                    if c.is_ascii_alphanumeric() {
+                                                                        c
+                                                                    } else {
+                                                                        '-'
+                                                                    }
+                                                                })
+                                                                .collect();
+                                                            let agent = RegisteredAgent {
+                                                                id: id.clone(),
+                                                                name: name.clone(),
+                                                                kind: ui.manual_agent_kind.clone(),
+                                                                command: ui.manual_agent_cmd.trim().to_string(),
+                                                                description: ui.manual_agent_desc.trim().to_string(),
+                                                                last_seen_ms: now_epoch_ms(),
+                                                                connected_live: false,
+                                                            };
+                                                            if let Some(slot) = ui
+                                                                .registered_agents
+                                                                .iter_mut()
+                                                                .find(|a| a.id == id)
+                                                            {
+                                                                *slot = agent;
+                                                            } else {
+                                                                ui.registered_agents.push(agent);
+                                                            }
+                                                            let _ = save_registered_agents(
+                                                                &cfg_dir,
+                                                                &ui.registered_agents,
+                                                            );
+                                                            ui.manual_agent_name.clear();
+                                                            ui.manual_agent_cmd.clear();
+                                                            ui.manual_agent_desc.clear();
+                                                            ui.show_manual_agent_form = false;
+                                                            state.status_toast = Some((
+                                                                format!("Registered agent '{name}'"),
+                                                                now,
+                                                                false,
+                                                            ));
+                                                        }
+                                                    }
+                                                });
+                                        }
+
+                                        card.add_space(6.0);
+                                        let agents_list = ui.registered_agents.clone();
+                                        if agents_list.is_empty() {
+                                            card.label(
+                                                egui::RichText::new(
+                                                    "No AI agents onboarded yet. Copy the Onboarding Prompt above and paste it into any AI to connect it live!",
+                                                )
+                                                .monospace()
+                                                .size(9.5)
+                                                .color(c32(100, 116, 139, 255)),
+                                            );
+                                        } else {
+                                            let mut remove_id: Option<String> = None;
+                                            for ag in &agents_list {
+                                                card.horizontal(|h| {
+                                                    h.label(
+                                                        egui::RichText::new(if ag.connected_live {
+                                                            "●"
+                                                        } else {
+                                                            "■"
+                                                        })
+                                                        .color(if ag.connected_live {
+                                                            c32(127, 227, 181, 255)
+                                                        } else {
+                                                            c32(192, 132, 252, 255)
+                                                        }),
+                                                    );
+                                                    h.label(
+                                                        egui::RichText::new(truncate_str(
+                                                            &ag.name, 16,
+                                                        ))
+                                                        .strong()
+                                                        .size(10.5)
+                                                        .color(c32(248, 250, 252, 255)),
+                                                    )
+                                                    .on_hover_text(format!(
+                                                        "{} · cmd: {}",
+                                                        ag.description, ag.command
+                                                    ));
+                                                    h.with_layout(
+                                                        egui::Layout::right_to_left(
+                                                            egui::Align::Center,
+                                                        ),
+                                                        |r| {
+                                                            if r.small_button("✕")
+                                                                .on_hover_text("Unregister agent")
+                                                                .clicked()
+                                                            {
+                                                                remove_id = Some(ag.id.clone());
+                                                            }
+                                                            if !ag.command.trim().is_empty()
+                                                                && r.small_button("▸ Launch")
+                                                                    .on_hover_text(format!(
+                                                                        "Open terminal in {} running `{}`",
+                                                                        active_node.name,
+                                                                        ag.command
+                                                                    ))
+                                                                    .clicked()
+                                                            {
+                                                                match platform
+                                                                    .0
+                                                                    .open_terminal_with_command(
+                                                                        &active_node.full_path,
+                                                                        &ag.command,
+                                                                    ) {
+                                                                    Ok(_) => {
+                                                                        state.record_activity(
+                                                                            &active_node.full_path,
+                                                                            ActivityKind::Agent,
+                                                                            format!(
+                                                                                "Launched {}",
+                                                                                ag.name
+                                                                            ),
+                                                                        );
+                                                                        state.status_toast = Some((
+                                                                            format!(
+                                                                                "Launched {} in {}",
+                                                                                ag.name,
+                                                                                active_node.name
+                                                                            ),
+                                                                            now,
+                                                                            false,
+                                                                        ));
+                                                                    }
+                                                                    Err(e) => {
+                                                                        state.status_toast =
+                                                                            Some((e, now, true));
+                                                                    }
+                                                                }
+                                                            }
+                                                        },
+                                                    );
+                                                });
+                                            }
+                                            if let Some(rid) = remove_id {
+                                                ui.registered_agents.retain(|a| a.id != rid);
+                                                let _ = save_registered_agents(
+                                                    &cfg_dir,
+                                                    &ui.registered_agents,
+                                                );
+                                            }
+                                        }
+                                    });
+
+                                sc.add_space(8.0);
+
+                                // CARD 2: Live 3D Pipe Activity Log
+                                egui::Frame::NONE
+                                    .fill(c32(10, 16, 27, 228))
+                                    .corner_radius(egui::CornerRadius::ZERO)
+                                    .stroke(egui::Stroke::new(1.0_f32, c32(127, 227, 181, 100)))
+                                    .inner_margin(egui::Margin::same(10))
+                                    .show(sc, |card| {
+                                        card.set_width(card_inner_w);
+                                        card.horizontal(|h| {
+                                            h.label(
+                                                egui::RichText::new("■ LIVE 3D PIPE ACTIVITY")
+                                                    .monospace()
+                                                    .size(10.0)
+                                                    .strong()
+                                                    .color(c32(127, 227, 181, 255)),
                                             );
                                             h.with_layout(
                                                 egui::Layout::right_to_left(egui::Align::Center),
@@ -5839,46 +6357,13 @@ pub fn render_hud_system(
                                                 },
                                             );
                                         });
-                                        card.label(
-                                            egui::RichText::new(
-                                                "Disk writes and AI agent edits automatically pulse glowing orbs along the 90° glass pipes and light up touched voxels.",
-                                            )
-                                            .size(10.2)
-                                            .color(c32(148, 163, 184, 255)),
-                                        );
                                         card.add_space(4.0);
-                                        card.horizontal_wrapped(|h| {
-                                            if h.small_button("▸ Copy Agent Hook")
-                                                .on_hover_text(format!(
-                                                    "Copy hook command that appends JSONL events to {}",
-                                                    agent_events_file_path(&cfg_dir).display()
-                                                ))
-                                                .clicked()
-                                            {
-                                                ctx.copy_text(agent_hook_snippet(&cfg_dir));
-                                                state.status_toast = Some((
-                                                    format!(
-                                                        "Copied agent hook -> {}",
-                                                        agent_events_file_path(&cfg_dir).display()
-                                                    ),
-                                                    now,
-                                                    false,
-                                                ));
-                                            }
-                                            if h.small_button("↻ Rescan AI Stack")
-                                                .on_hover_text("Re-detect IDEs, agent CLIs, local AI runtimes & MCP configs")
-                                                .clicked()
-                                            {
-                                                ui.trigger_ai_rescan();
-                                            }
-                                        });
-                                        card.add_space(5.0);
                                         let recent_acts: Vec<_> =
                                             state.activity_log.iter().take(7).cloned().collect();
                                         if recent_acts.is_empty() {
                                             card.label(
                                                 egui::RichText::new(
-                                                    "Waiting for disk writes or agent events… (click ⚡ Pulse to preview pipe flow)",
+                                                    "Disk writes & agent /event calls animate live orbs inside the 90° pipes.",
                                                 )
                                                 .monospace()
                                                 .size(9.5)
@@ -5918,227 +6403,126 @@ pub fn render_hud_system(
 
                                 sc.add_space(8.0);
 
-                                // CARD 2: AI Coding Agents & IDEs on Focused Voxel
+                                // CARD 3: MCP Servers & Real OS Filesystem Mounting (Windows mcpmount/WinFsp OR Linux mcpfs FUSE/virtio-fs)
                                 egui::Frame::NONE
                                     .fill(c32(10, 16, 27, 228))
                                     .corner_radius(egui::CornerRadius::ZERO)
-                                    .stroke(egui::Stroke::new(1.0_f32, c32(125, 211, 252, 95)))
-                                    .inner_margin(egui::Margin::same(10))
-                                    .show(sc, |card| {
-                                        card.set_width(card_inner_w);
-                                        card.label(
-                                            egui::RichText::new("■ AI AGENT HARNESSES & IDES (THIS VOXEL)")
-                                                .monospace()
-                                                .size(10.0)
-                                                .strong()
-                                                .color(c32(125, 211, 252, 255)),
-                                        );
-                                        card.add_space(4.0);
-                                        let harnesses = ui.ai_snapshot.harnesses.clone();
-                                        if harnesses.is_empty() {
-                                            card.label(
-                                                egui::RichText::new(
-                                                    "No agent CLIs detected in PATH (supports claude, codex, gemini, agy, aider, opencode, goose).",
-                                                )
-                                                .size(10.0)
-                                                .color(c32(148, 163, 184, 255)),
-                                            );
-                                        } else {
-                                            card.horizontal_wrapped(|w| {
-                                                for h in &harnesses {
-                                                    let btn = egui::Button::new(
-                                                        egui::RichText::new(format!("⚡ {}", h.name))
-                                                            .size(10.5)
-                                                            .color(c32(233, 213, 255, 255)),
-                                                    )
-                                                    .fill(c32(192, 132, 252, 42))
-                                                    .stroke(egui::Stroke::new(
-                                                        1.0_f32,
-                                                        c32(192, 132, 252, 150),
-                                                    ));
-                                                    if w.add(btn)
-                                                        .on_hover_text(format!(
-                                                            "Launch `{}` in {}",
-                                                            h.command_name,
-                                                            active_node.full_path.display()
-                                                        ))
-                                                        .clicked()
-                                                    {
-                                                        match platform.0.open_terminal_with_command(
-                                                            &active_node.full_path,
-                                                            h.command_name,
-                                                        ) {
-                                                            Ok(_) => {
-                                                                state.record_activity(
-                                                                    &active_node.full_path,
-                                                                    ActivityKind::Agent,
-                                                                    format!("Launched {}", h.name),
-                                                                );
-                                                                state.status_toast = Some((
-                                                                    format!(
-                                                                        "Launched {} in {}",
-                                                                        h.name, active_node.name
-                                                                    ),
-                                                                    now,
-                                                                    false,
-                                                                ));
-                                                            }
-                                                            Err(e) => {
-                                                                state.status_toast =
-                                                                    Some((e, now, true));
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            });
-                                        }
-                                        card.add_space(6.0);
-                                        let ides = ui.ai_snapshot.ides.clone();
-                                        if !ides.is_empty() {
-                                            card.label(
-                                                egui::RichText::new("OPEN IN IDE:")
-                                                    .monospace()
-                                                    .size(9.5)
-                                                    .color(c32(148, 163, 184, 255)),
-                                            );
-                                            card.horizontal_wrapped(|w| {
-                                                for ide in &ides {
-                                                    if w.small_button(format!("▸ {}", ide.name))
-                                                        .clicked()
-                                                    {
-                                                        match launch_ide_target(
-                                                            ide,
-                                                            &active_node.full_path,
-                                                        ) {
-                                                            Ok(_) => {
-                                                                state.record_activity(
-                                                                    &active_node.full_path,
-                                                                    ActivityKind::Agent,
-                                                                    format!("Opened in {}", ide.name),
-                                                                );
-                                                                state.status_toast = Some((
-                                                                    format!(
-                                                                        "Opened {} in {}",
-                                                                        active_node.name, ide.name
-                                                                    ),
-                                                                    now,
-                                                                    false,
-                                                                ));
-                                                            }
-                                                            Err(e) => {
-                                                                state.status_toast =
-                                                                    Some((e, now, true));
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            });
-                                        }
-                                    });
-
-                                sc.add_space(8.0);
-
-                                // CARD 3: Local AI Runtimes
-                                egui::Frame::NONE
-                                    .fill(c32(10, 16, 27, 228))
-                                    .corner_radius(egui::CornerRadius::ZERO)
-                                    .stroke(egui::Stroke::new(1.0_f32, c32(127, 227, 181, 95)))
+                                    .stroke(egui::Stroke::new(1.0_f32, c32(56, 189, 248, 115)))
                                     .inner_margin(egui::Margin::same(10))
                                     .show(sc, |card| {
                                         card.set_width(card_inner_w);
                                         card.horizontal(|h| {
                                             h.label(
-                                                egui::RichText::new("■ LOCAL AI RUNTIMES")
-                                                    .monospace()
-                                                    .size(10.0)
-                                                    .strong()
-                                                    .color(c32(127, 227, 181, 255)),
+                                                egui::RichText::new(if cfg!(windows) {
+                                                    "■ MCP MOUNTS (WINDOWS WINFSP / MCPMOUNT)"
+                                                } else {
+                                                    "■ MCP MOUNTS (LINUX MCPFS FUSE / VIRTIO-FS)"
+                                                })
+                                                .monospace()
+                                                .size(9.8)
+                                                .strong()
+                                                .color(c32(56, 189, 248, 255)),
                                             );
                                             h.with_layout(
                                                 egui::Layout::right_to_left(egui::Align::Center),
                                                 |r| {
-                                                    if ui.ai_scan_in_progress {
-                                                        r.label(
-                                                            egui::RichText::new("Scanning…")
-                                                                .monospace()
-                                                                .size(9.5)
-                                                                .color(c32(125, 211, 252, 255)),
-                                                        );
-                                                    } else if r.small_button("↻").clicked() {
-                                                        ui.trigger_ai_rescan();
+                                                    if r.small_button("↻")
+                                                        .on_hover_text("Re-check WinFsp / mcpmount / MCP configs")
+                                                        .clicked()
+                                                    {
+                                                        ui.trigger_ai_rescan(cfg_dir.clone());
+                                                        ui.vfs_mounts_cache =
+                                                            platform.0.list_virtual_mounts();
                                                     }
                                                 },
                                             );
                                         });
                                         card.add_space(4.0);
-                                        for rt in &ui.ai_snapshot.runtimes {
-                                            card.horizontal(|h| {
-                                                h.label(
-                                                    egui::RichText::new(if rt.online { "●" } else { "○" })
-                                                        .color(if rt.online {
-                                                            c32(127, 227, 181, 255)
-                                                        } else {
-                                                            c32(71, 85, 105, 255)
-                                                        }),
-                                                );
-                                                h.label(
-                                                    egui::RichText::new(rt.name)
-                                                        .strong()
-                                                        .size(10.8)
-                                                        .color(if rt.online {
-                                                            c32(248, 250, 252, 255)
-                                                        } else {
-                                                            c32(148, 163, 184, 255)
-                                                        }),
-                                                );
-                                                h.label(
-                                                    egui::RichText::new(&rt.detail)
-                                                        .monospace()
-                                                        .size(9.8)
-                                                        .color(if rt.online {
-                                                            c32(127, 227, 181, 255)
-                                                        } else {
-                                                            c32(100, 116, 139, 255)
-                                                        }),
-                                                );
-                                            });
-                                            if rt.online && !rt.models.is_empty() {
-                                                let preview = rt
-                                                    .models
-                                                    .iter()
-                                                    .take(4)
-                                                    .cloned()
-                                                    .collect::<Vec<_>>()
-                                                    .join(" · ");
-                                                card.label(
-                                                    egui::RichText::new(format!("   {preview}"))
-                                                        .monospace()
-                                                        .size(9.3)
-                                                        .color(c32(125, 211, 252, 255)),
-                                                );
-                                            }
-                                        }
-                                    });
 
-                                sc.add_space(8.0);
-
-                                // CARD 4: MCP Servers & OpenAI MCPFS (FUSE / virtio-fs)
-                                egui::Frame::NONE
-                                    .fill(c32(10, 16, 27, 228))
-                                    .corner_radius(egui::CornerRadius::ZERO)
-                                    .stroke(egui::Stroke::new(1.0_f32, c32(56, 189, 248, 110)))
-                                    .inner_margin(egui::Margin::same(10))
-                                    .show(sc, |card| {
-                                        card.set_width(card_inner_w);
-                                        card.label(
-                                            egui::RichText::new("■ MCP SERVERS & OPENAI MCPFS")
+                                        if cfg!(windows) {
+                                            let winfsp_ok = ui.ai_snapshot.winfsp_installed;
+                                            let mcpm_ok = ui.ai_snapshot.mcpmount_bin.is_some();
+                                            card.label(
+                                                egui::RichText::new(format!(
+                                                    "WinFsp 2.x: {}  ·  mcpmount.exe: {}",
+                                                    if winfsp_ok { "ready" } else { "not installed" },
+                                                    if mcpm_ok {
+                                                        "ready"
+                                                    } else if ui.mcpmount_installing {
+                                                        "downloading…"
+                                                    } else {
+                                                        "not installed"
+                                                    }
+                                                ))
                                                 .monospace()
-                                                .size(10.0)
-                                                .strong()
-                                                .color(c32(56, 189, 248, 255)),
-                                        );
-                                        card.add_space(4.0);
-                                        if platform.0.supports_virtual_folders() {
+                                                .size(9.6)
+                                                .color(if winfsp_ok && mcpm_ok {
+                                                    c32(127, 227, 181, 255)
+                                                } else {
+                                                    c32(251, 191, 36, 255)
+                                                }),
+                                            );
+                                            card.add_space(4.0);
+                                            card.horizontal_wrapped(|h| {
+                                                if !winfsp_ok {
+                                                    if h.small_button("▸ Install WinFsp (winget)")
+                                                        .on_hover_text(
+                                                            "Opens terminal to install WinFsp 2.x (required by mcpmount on Windows)",
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        let _ = platform
+                                                            .0
+                                                            .open_terminal_with_command(
+                                                                &active_node.full_path,
+                                                                "winget install --id WinFsp.WinFsp -e",
+                                                            );
+                                                    }
+                                                }
+                                                if !mcpm_ok && !ui.mcpmount_installing {
+                                                    if h.small_button("▸ Download mcpmount")
+                                                        .on_hover_text(
+                                                            "Downloads official Xopoko/mcpmount v0.3.2 (mcpmount.exe + mcpfs.exe) into VEXPL's tools folder",
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        ui.mcpmount_installing = true;
+                                                        let tx_msg = ui.async_msg_tx.clone();
+                                                        let tx_ai = ui.ai_scan_tx.clone();
+                                                        let cfg_dl = cfg_dir.clone();
+                                                        std::thread::spawn(move || {
+                                                            match install_mcpmount_windows(&cfg_dl) {
+                                                                Ok(exe) => {
+                                                                    let _ = tx_msg.send((
+                                                                        format!(
+                                                                            "Installed mcpmount -> {}",
+                                                                            exe.display()
+                                                                        ),
+                                                                        false,
+                                                                    ));
+                                                                }
+                                                                Err(err) => {
+                                                                    let _ = tx_msg.send((err, true));
+                                                                }
+                                                            }
+                                                            let snap =
+                                                                scan_ai_ecosystem_blocking(&cfg_dl);
+                                                            let _ = tx_ai.send(snap);
+                                                        });
+                                                    }
+                                                }
+                                                if h.small_button("▸ Mount MCP Server…").clicked() {
+                                                    ui.vfs_mode = VirtualFolderMode::McpmountWinFsp;
+                                                    if ui.vfs_mount_input.trim().is_empty() {
+                                                        ui.vfs_mount_input =
+                                                            pick_free_windows_drive_letter();
+                                                    }
+                                                    ui.vfs_mounts_cache =
+                                                        platform.0.list_virtual_mounts();
+                                                    ui.show_virtual_folders_modal = true;
+                                                }
+                                            });
+                                        } else {
                                             let fuse_ok = ui.ai_snapshot.mcpfs_fuse_bin.is_some();
                                             let virt_ok = ui.ai_snapshot.mcpfs_virtio_bin.is_some();
                                             card.label(
@@ -6174,24 +6558,16 @@ pub fn render_hud_system(
                                                     platform.0.list_virtual_mounts();
                                                 ui.show_virtual_folders_modal = true;
                                             }
-                                            card.add_space(4.0);
-                                        } else {
-                                            card.label(
-                                                egui::RichText::new(
-                                                    "MCPFS FUSE / virtio-fs mounting runs natively in VEXPL [Linux] (WSL 2 / Linux).",
-                                                )
-                                                .size(9.8)
-                                                .color(c32(148, 163, 184, 255)),
-                                            );
-                                            card.add_space(4.0);
                                         }
+
+                                        card.add_space(5.0);
                                         let servers = ui.ai_snapshot.mcp_servers.clone();
                                         if servers.is_empty() {
                                             card.label(
                                                 egui::RichText::new(
                                                     "No local MCP configs discovered yet (scans Antigravity, Gemini, Claude, Codex, Cursor, Windsurf).",
                                                 )
-                                                .size(10.0)
+                                                .size(9.8)
                                                 .color(c32(100, 116, 139, 255)),
                                             );
                                         } else {
@@ -6203,21 +6579,30 @@ pub fn render_hud_system(
                                                             srv.source_tool
                                                         ))
                                                         .monospace()
-                                                        .size(9.3)
+                                                        .size(9.2)
                                                         .color(c32(125, 211, 252, 255)),
                                                     );
+                                                    let tip = if srv.args.is_empty() {
+                                                        srv.target.clone()
+                                                    } else {
+                                                        format!(
+                                                            "{} {}",
+                                                            srv.target,
+                                                            srv.args.join(" ")
+                                                        )
+                                                    };
                                                     h.label(
                                                         egui::RichText::new(truncate_str(
-                                                            &srv.name, 16,
+                                                            &srv.name, 15,
                                                         ))
                                                         .strong()
                                                         .size(10.2)
                                                         .color(c32(248, 250, 252, 255)),
                                                     )
-                                                    .on_hover_text(&srv.target);
-                                                    if srv.is_remote_url
-                                                        && platform.0.supports_virtual_folders()
-                                                    {
+                                                    .on_hover_text(tip);
+                                                    let can_mount =
+                                                        cfg!(windows) || srv.is_remote_url;
+                                                    if can_mount {
                                                         h.with_layout(
                                                             egui::Layout::right_to_left(
                                                                 egui::Align::Center,
@@ -6225,14 +6610,34 @@ pub fn render_hud_system(
                                                             |r| {
                                                                 if r.small_button("Mount").clicked()
                                                                 {
-                                                                    ui.vfs_mode =
-                                                                        VirtualFolderMode::McpfsFuse;
-                                                                    ui.vfs_mcp_url_input =
-                                                                        srv.target.clone();
-                                                                    ui.vfs_mount_input = format!(
-                                                                        "/tmp/mcpfs-{}",
-                                                                        srv.name
-                                                                    );
+                                                                    if cfg!(windows) {
+                                                                        ui.vfs_mode =
+                                                                            VirtualFolderMode::McpmountWinFsp;
+                                                                        ui.vfs_mount_input =
+                                                                            pick_free_windows_drive_letter();
+                                                                        ui.vfs_mcp_server_name =
+                                                                            srv.name.clone();
+                                                                        ui.vfs_mcp_is_remote =
+                                                                            srv.is_remote_url;
+                                                                        if srv.is_remote_url {
+                                                                            ui.vfs_mcp_url_input =
+                                                                                srv.target.clone();
+                                                                        } else {
+                                                                            ui.vfs_mcp_cmd_input =
+                                                                                srv.target.clone();
+                                                                            ui.vfs_mcp_args_input =
+                                                                                srv.args.join(" ");
+                                                                        }
+                                                                    } else {
+                                                                        ui.vfs_mode =
+                                                                            VirtualFolderMode::McpfsFuse;
+                                                                        ui.vfs_mcp_url_input =
+                                                                            srv.target.clone();
+                                                                        ui.vfs_mount_input = format!(
+                                                                            "/tmp/mcpfs-{}",
+                                                                            srv.name
+                                                                        );
+                                                                    }
                                                                     ui.vfs_mounts_cache = platform
                                                                         .0
                                                                         .list_virtual_mounts();
@@ -6249,17 +6654,90 @@ pub fn render_hud_system(
 
                                 sc.add_space(8.0);
 
-                                // CARD 5: Markdown Vault & Docs Scanner
+                                // CARD 4: Open Focused Voxel in Installed IDEs
+                                let ides = ui.ai_snapshot.ides.clone();
+                                if !ides.is_empty() {
+                                    egui::Frame::NONE
+                                        .fill(c32(10, 16, 27, 224))
+                                        .corner_radius(egui::CornerRadius::ZERO)
+                                        .stroke(egui::Stroke::new(1.0_f32, c32(125, 211, 252, 80)))
+                                        .inner_margin(egui::Margin::same(10))
+                                        .show(sc, |card| {
+                                            card.set_width(card_inner_w);
+                                            card.label(
+                                                egui::RichText::new("■ OPEN THIS VOXEL IN IDE")
+                                                    .monospace()
+                                                    .size(9.8)
+                                                    .strong()
+                                                    .color(c32(125, 211, 252, 255)),
+                                            );
+                                            card.add_space(4.0);
+                                            card.horizontal_wrapped(|w| {
+                                                for ide in &ides {
+                                                    if w.small_button(format!("▸ {}", ide.name))
+                                                        .clicked()
+                                                    {
+                                                        match launch_ide_target(
+                                                            ide,
+                                                            &active_node.full_path,
+                                                        ) {
+                                                            Ok(_) => {
+                                                                state.record_activity(
+                                                                    &active_node.full_path,
+                                                                    ActivityKind::Agent,
+                                                                    format!(
+                                                                        "Opened in {}",
+                                                                        ide.name
+                                                                    ),
+                                                                );
+                                                                state.status_toast = Some((
+                                                                    format!(
+                                                                        "Opened {} in {}",
+                                                                        active_node.name, ide.name
+                                                                    ),
+                                                                    now,
+                                                                    false,
+                                                                ));
+                                                            }
+                                                            Err(e) => {
+                                                                state.status_toast =
+                                                                    Some((e, now, true));
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            });
+                                        });
+                                }
+                            });
+                    }
+                    DrawerTab::Markdown => {
+                        let scan_target = if ui.md_scope_entire_root {
+                            tree.root_path.clone()
+                        } else {
+                            active_node.full_path.clone()
+                        };
+                        if ui.md_cache_folder != scan_target {
+                            ui.md_cache_folder = scan_target.clone();
+                            ui.md_docs = scan_markdown_folder(&scan_target);
+                        }
+                        egui::ScrollArea::vertical()
+                            .id_salt("left_markdown_hub_scroll")
+                            .auto_shrink([false, false])
+                            .show(panel, |sc| {
+                                let card_inner_w = (sc.available_width() - 24.0).max(180.0);
+
+                                // Header + Scope + Quick AI Markdown Creators
                                 egui::Frame::NONE
-                                    .fill(c32(10, 16, 27, 228))
+                                    .fill(c32(10, 16, 27, 232))
                                     .corner_radius(egui::CornerRadius::ZERO)
-                                    .stroke(egui::Stroke::new(1.0_f32, c32(163, 230, 53, 95)))
+                                    .stroke(egui::Stroke::new(1.0_f32, c32(163, 230, 53, 120)))
                                     .inner_margin(egui::Margin::same(10))
                                     .show(sc, |card| {
                                         card.set_width(card_inner_w);
                                         card.horizontal(|h| {
                                             h.label(
-                                                egui::RichText::new("■ MARKDOWN VAULT & DOCS SCANNER")
+                                                egui::RichText::new("■ AI MARKDOWN SCANNER & EDITOR")
                                                     .monospace()
                                                     .size(10.0)
                                                     .strong()
@@ -6268,126 +6746,739 @@ pub fn render_hud_system(
                                             h.with_layout(
                                                 egui::Layout::right_to_left(egui::Align::Center),
                                                 |r| {
-                                                    if r.small_button("↻")
-                                                        .on_hover_text("Rescan Markdown docs in this voxel")
-                                                        .clicked()
-                                                    {
-                                                        ui.md_docs = scan_markdown_folder(
-                                                            &active_node.full_path,
-                                                        );
+                                                    if r.small_button("↻ Rescan").clicked() {
+                                                        ui.md_docs =
+                                                            scan_markdown_folder(&scan_target);
                                                     }
                                                 },
                                             );
                                         });
-                                        let total_words: usize =
-                                            ui.md_docs.iter().map(|d| d.words).sum();
-                                        let total_open: usize =
-                                            ui.md_docs.iter().map(|d| d.tasks_open).sum();
-                                        let total_done: usize =
-                                            ui.md_docs.iter().map(|d| d.tasks_done).sum();
-                                        let total_links: usize =
-                                            ui.md_docs.iter().map(|d| d.wikilinks).sum();
-                                        card.label(
-                                            egui::RichText::new(format!(
-                                                "{} docs · {} words · {}/{} tasks done · {} [[links]]",
-                                                ui.md_docs.len(),
-                                                format_number(total_words as u64),
-                                                total_done,
-                                                total_open + total_done,
-                                                total_links
-                                            ))
-                                            .monospace()
-                                            .size(9.8)
-                                            .color(c32(148, 163, 184, 255)),
-                                        );
                                         card.add_space(4.0);
                                         card.horizontal_wrapped(|h| {
-                                            if h.small_button("↻ Rebuild docs/INDEX.md").clicked() {
+                                            if h.selectable_label(
+                                                ui.md_scope_entire_root,
+                                                "Entire Workspace",
+                                            )
+                                            .clicked()
+                                            {
+                                                ui.md_scope_entire_root = true;
+                                                ui.md_cache_folder.clear();
+                                            }
+                                            if h.selectable_label(
+                                                !ui.md_scope_entire_root,
+                                                "This Voxel Only",
+                                            )
+                                            .clicked()
+                                            {
+                                                ui.md_scope_entire_root = false;
+                                                ui.md_cache_folder.clear();
+                                            }
+                                            h.separator();
+                                            if h.selectable_label(
+                                                !ui.md_filter_ai_only,
+                                                format!("All ({})", ui.md_docs.len()),
+                                            )
+                                            .clicked()
+                                            {
+                                                ui.md_filter_ai_only = false;
+                                            }
+                                            let ai_cnt = ui
+                                                .md_docs
+                                                .iter()
+                                                .filter(|d| d.role.is_ai_context())
+                                                .count();
+                                            if h.selectable_label(
+                                                ui.md_filter_ai_only,
+                                                format!("AI Context ({ai_cnt})"),
+                                            )
+                                            .on_hover_text(
+                                                "AGENTS.md, CLAUDE.md, GEMINI.md, SKILL.md, .cursorrules & prompts/",
+                                            )
+                                            .clicked()
+                                            {
+                                                ui.md_filter_ai_only = true;
+                                            }
+                                        });
+                                        card.add_space(5.0);
+                                        card.add(
+                                            egui::TextEdit::singleline(&mut ui.md_search_query)
+                                                .desired_width(card_inner_w - 8.0)
+                                                .hint_text("Filter by filename, heading, or #tag…"),
+                                        );
+                                        card.add_space(5.0);
+                                        card.horizontal_wrapped(|h| {
+                                            for (fname, template) in [
+                                                (
+                                                    "AGENTS.md",
+                                                    "# Agent Instructions\n\n## Project Rules\n- \n\n## Build & Verify\n- \n",
+                                                ),
+                                                (
+                                                    "CLAUDE.md",
+                                                    "# Claude Context\n\nSee `AGENTS.md` for shared rules.\n",
+                                                ),
+                                                (
+                                                    "GEMINI.md",
+                                                    "# Gemini Context\n\nSee `AGENTS.md` for shared rules.\n",
+                                                ),
+                                                (
+                                                    "SKILL.md",
+                                                    "---\nname: new-skill\ndescription: Describe when an agent should load this skill.\n---\n\n# Instructions\n\n1. \n",
+                                                ),
+                                            ] {
+                                                if h.small_button(format!("+ {fname}"))
+                                                    .on_hover_text(format!(
+                                                        "Create/open {fname} in {} and launch built-in Markdown editor",
+                                                        active_node.name
+                                                    ))
+                                                    .clicked()
+                                                {
+                                                    let p = active_node.full_path.join(fname);
+                                                    if !p.exists() {
+                                                        let _ = fs::write(&p, template);
+                                                        state.record_activity(
+                                                            &active_node.full_path,
+                                                            ActivityKind::Created,
+                                                            format!("Created {fname}"),
+                                                        );
+                                                        trigger_rescan = true;
+                                                        ui.md_cache_folder.clear();
+                                                    }
+                                                    if let Ok(txt) = fs::read_to_string(&p) {
+                                                        ui.md_editor_path = Some(p);
+                                                        ui.md_editor_content = txt;
+                                                        ui.md_editor_dirty = false;
+                                                    }
+                                                }
+                                            }
+                                            if h.small_button("↻ INDEX.md").clicked() {
                                                 match scaffold_workspace_blueprint(
                                                     &active_node.full_path,
                                                     WorkspaceBlueprint::MarkdownDocs,
                                                 ) {
                                                     Ok(msg) => {
-                                                        state.record_activity(
-                                                            &active_node.full_path,
-                                                            ActivityKind::Created,
-                                                            "Generated docs/INDEX.md".to_string(),
-                                                        );
-                                                        state.status_toast = Some((msg, now, false));
-                                                        ui.md_docs = scan_markdown_folder(
-                                                            &active_node.full_path,
-                                                        );
+                                                        state.status_toast =
+                                                            Some((msg, now, false));
+                                                        ui.md_cache_folder.clear();
                                                         trigger_rescan = true;
                                                     }
-                                                    Err(e) => state.status_toast = Some((e, now, true)),
-                                                }
-                                            }
-                                            if h.small_button("+ Setup Vault").clicked() {
-                                                match scaffold_workspace_blueprint(
-                                                    &active_node.full_path,
-                                                    WorkspaceBlueprint::KnowledgeVault,
-                                                ) {
-                                                    Ok(msg) => {
-                                                        state.record_activity(
-                                                            &active_node.full_path,
-                                                            ActivityKind::Created,
-                                                            "Knowledge Vault setup".to_string(),
-                                                        );
-                                                        state.status_toast = Some((msg, now, false));
-                                                        ui.md_docs = scan_markdown_folder(
-                                                            &active_node.full_path,
-                                                        );
-                                                        trigger_rescan = true;
-                                                    }
-                                                    Err(e) => state.status_toast = Some((e, now, true)),
-                                                }
-                                            }
-                                            for app in &ui.ai_snapshot.markdown_apps.clone() {
-                                                if h.small_button(format!("▸ {}", app.name)).clicked() {
-                                                    if let Err(e) = launch_markdown_app(
-                                                        app,
-                                                        &active_node.full_path,
-                                                    ) {
+                                                    Err(e) => {
                                                         state.status_toast = Some((e, now, true));
                                                     }
                                                 }
                                             }
                                         });
-                                        card.add_space(4.0);
-                                        let docs_preview = ui.md_docs.clone();
-                                        for doc in docs_preview.iter().take(12) {
-                                            let meta_str = format!(
-                                                "{}w · {} todo {}",
-                                                doc.words,
-                                                doc.tasks_open,
-                                                doc.tags.join(" ")
-                                            );
-                                            if card
-                                                .add(
-                                                    egui::Button::new(
+                                    });
+
+                                sc.add_space(6.0);
+
+                                let q = ui.md_search_query.trim().to_ascii_lowercase();
+                                let filtered: Vec<MarkdownDocSummary> = ui
+                                    .md_docs
+                                    .iter()
+                                    .filter(|d| !ui.md_filter_ai_only || d.role.is_ai_context())
+                                    .filter(|d| {
+                                        q.is_empty()
+                                            || d.rel_name.to_ascii_lowercase().contains(&q)
+                                            || d.title.to_ascii_lowercase().contains(&q)
+                                            || d.tags
+                                                .iter()
+                                                .any(|t| t.to_ascii_lowercase().contains(&q))
+                                    })
+                                    .cloned()
+                                    .collect();
+
+                                if filtered.is_empty() {
+                                    sc.label(
+                                        egui::RichText::new(
+                                            "No Markdown files matched. Try 'Entire Workspace' or click + AGENTS.md above.",
+                                        )
+                                        .monospace()
+                                        .size(10.0)
+                                        .color(c32(148, 163, 184, 255)),
+                                    );
+                                } else {
+                                    for doc in filtered {
+                                        let [r, g, b] = doc.role.rgb();
+                                        egui::Frame::NONE
+                                            .fill(c32(12, 19, 32, 224))
+                                            .corner_radius(egui::CornerRadius::ZERO)
+                                            .stroke(egui::Stroke::new(
+                                                1.0_f32,
+                                                c32(r, g, b, 85),
+                                            ))
+                                            .inner_margin(egui::Margin::symmetric(8, 6))
+                                            .show(sc, |row| {
+                                                row.set_width(card_inner_w);
+                                                row.horizontal(|h| {
+                                                    h.label(
                                                         egui::RichText::new(format!(
-                                                            "▸ {}  [{}]",
-                                                            truncate_str(&doc.title, 22),
-                                                            truncate_str(&meta_str, 22)
+                                                            "[{}]",
+                                                            doc.role.badge()
                                                         ))
                                                         .monospace()
-                                                        .size(9.8)
-                                                        .color(c32(226, 232, 240, 255)),
+                                                        .strong()
+                                                        .size(9.3)
+                                                        .color(c32(r, g, b, 255)),
+                                                    );
+                                                    if h.link(
+                                                        egui::RichText::new(truncate_str(
+                                                            &doc.rel_name,
+                                                            32,
+                                                        ))
+                                                        .monospace()
+                                                        .strong()
+                                                        .size(10.5)
+                                                        .color(c32(248, 250, 252, 255)),
                                                     )
-                                                    .fill(c32(15, 23, 42, 165)),
-                                                )
-                                                .on_hover_text(format!(
-                                                    "{} — click to edit inline",
-                                                    doc.rel_name
+                                                    .on_hover_text(format!(
+                                                        "Open '{}' in built-in Markdown Editor & Preview",
+                                                        doc.rel_name
+                                                    ))
+                                                    .clicked()
+                                                    {
+                                                        if let Ok(txt) =
+                                                            fs::read_to_string(&doc.path)
+                                                        {
+                                                            ui.md_editor_path =
+                                                                Some(doc.path.clone());
+                                                            ui.md_editor_content = txt;
+                                                            ui.md_editor_dirty = false;
+                                                        }
+                                                    }
+                                                });
+                                                row.label(
+                                                    egui::RichText::new(format!(
+                                                        "{} · {}w · {}/{} tasks {}",
+                                                        truncate_str(&doc.title, 26),
+                                                        doc.words,
+                                                        doc.tasks_done,
+                                                        doc.tasks_open + doc.tasks_done,
+                                                        doc.tags.join(" ")
+                                                    ))
+                                                    .monospace()
+                                                    .size(9.3)
+                                                    .color(c32(148, 163, 184, 255)),
+                                                );
+                                            });
+                                        sc.add_space(4.0);
+                                    }
+                                }
+                            });
+                    }
+                    DrawerTab::Vault => {
+                        let cfg_dir = platform.0.config_dir();
+                        if !ui.vault_loaded {
+                            ui.vault_loaded = true;
+                            match load_vault(&cfg_dir) {
+                                Ok(entries) => {
+                                    ui.vault_entries = entries;
+                                    ui.vault_error = None;
+                                }
+                                Err(e) => {
+                                    ui.vault_error = Some(e);
+                                }
+                            }
+                        }
+                        if ui.vault_audit_folder != active_node.full_path {
+                            ui.vault_audit_folder = active_node.full_path.clone();
+                            ui.vault_audit = audit_folder_secrets(&active_node.full_path);
+                        }
+                        egui::ScrollArea::vertical()
+                            .id_salt("left_secrets_vault_scroll")
+                            .auto_shrink([false, false])
+                            .show(panel, |sc| {
+                                let card_inner_w = (sc.available_width() - 24.0).max(180.0);
+
+                                // CARD 1: Encrypted Vault Status + Folder .env / .gitignore Safety Audit
+                                egui::Frame::NONE
+                                    .fill(c32(10, 16, 27, 232))
+                                    .corner_radius(egui::CornerRadius::ZERO)
+                                    .stroke(egui::Stroke::new(1.0_f32, c32(245, 158, 11, 130)))
+                                    .inner_margin(egui::Margin::same(10))
+                                    .show(sc, |card| {
+                                        card.set_width(card_inner_w);
+                                        card.horizontal(|h| {
+                                            h.label(
+                                                egui::RichText::new("■ SECRETS VAULT (GIT · .ENV · AI)")
+                                                    .monospace()
+                                                    .size(10.0)
+                                                    .strong()
+                                                    .color(c32(251, 191, 36, 255)),
+                                            );
+                                            h.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |r| {
+                                                    if r.small_button("↻").clicked() {
+                                                        ui.vault_loaded = false;
+                                                        ui.vault_audit_folder.clear();
+                                                    }
+                                                },
+                                            );
+                                        });
+                                        card.label(
+                                            egui::RichText::new(format!(
+                                                "Encryption: {}",
+                                                encryption_backend_label()
+                                            ))
+                                            .monospace()
+                                            .size(9.3)
+                                            .color(c32(127, 227, 181, 255)),
+                                        );
+                                        if let Some(ref verr) = ui.vault_error {
+                                            card.label(
+                                                egui::RichText::new(verr)
+                                                    .size(9.8)
+                                                    .color(c32(248, 113, 113, 255)),
+                                            );
+                                        }
+                                        card.add_space(5.0);
+                                        let aud = ui.vault_audit.clone();
+                                        let unshielded =
+                                            aud.has_dotenv && !aud.dotenv_ignored_by_git;
+                                        card.label(
+                                            egui::RichText::new(format!(
+                                                "Folder '{}': .env={} ({} keys) · .gitignore={}",
+                                                truncate_str(&active_node.name, 16),
+                                                if aud.has_dotenv { "present" } else { "none" },
+                                                aud.dotenv_key_count,
+                                                if aud.dotenv_ignored_by_git {
+                                                    "SHIELDED"
+                                                } else if aud.has_dotenv {
+                                                    "UNPROTECTED!"
+                                                } else {
+                                                    "not configured"
+                                                }
+                                            ))
+                                            .monospace()
+                                            .size(9.5)
+                                            .color(if unshielded {
+                                                c32(248, 113, 113, 255)
+                                            } else if aud.dotenv_ignored_by_git {
+                                                c32(127, 227, 181, 255)
+                                            } else {
+                                                c32(148, 163, 184, 255)
+                                            }),
+                                        );
+                                        if !aud.sensitive_files.is_empty() {
+                                            card.label(
+                                                egui::RichText::new(format!(
+                                                    "Sensitive files: {}",
+                                                    aud.sensitive_files.join(", ")
                                                 ))
+                                                .monospace()
+                                                .size(9.3)
+                                                .color(c32(251, 191, 36, 255)),
+                                            );
+                                        }
+                                        card.add_space(5.0);
+                                        card.horizontal_wrapped(|h| {
+                                            if !aud.dotenv_ignored_by_git {
+                                                let sh_btn = egui::Button::new(
+                                                    egui::RichText::new(
+                                                        "▸ Shield .env in .gitignore",
+                                                    )
+                                                    .strong()
+                                                    .size(10.0)
+                                                    .color(c32(248, 250, 252, 255)),
+                                                )
+                                                .fill(c32(245, 158, 11, 75))
+                                                .stroke(egui::Stroke::new(
+                                                    1.0_f32,
+                                                    c32(251, 191, 36, 200),
+                                                ));
+                                                if h.add(sh_btn).clicked() {
+                                                    match shield_gitignore(&active_node.full_path) {
+                                                        Ok(msg) => {
+                                                            ui.vault_audit_folder.clear();
+                                                            state.status_toast =
+                                                                Some((msg, now, false));
+                                                            trigger_rescan = true;
+                                                        }
+                                                        Err(e) => {
+                                                            state.status_toast =
+                                                                Some((e, now, true));
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            if aud.has_dotenv
+                                                && h.small_button("▸ Import .env").clicked()
+                                            {
+                                                match import_dotenv_into_vault(
+                                                    &active_node.full_path,
+                                                    &mut ui.vault_entries,
+                                                ) {
+                                                    Ok(cnt) => {
+                                                        match save_vault(
+                                                            &cfg_dir,
+                                                            &ui.vault_entries,
+                                                        ) {
+                                                            Ok(_) => {
+                                                                state.status_toast = Some((
+                                                                    format!(
+                                                                        "Imported & encrypted {cnt} key(s) from .env"
+                                                                    ),
+                                                                    now,
+                                                                    false,
+                                                                ));
+                                                            }
+                                                            Err(e) => {
+                                                                state.status_toast =
+                                                                    Some((e, now, true));
+                                                            }
+                                                        }
+                                                    }
+                                                    Err(e) => {
+                                                        state.status_toast = Some((e, now, true));
+                                                    }
+                                                }
+                                            }
+                                            let export_owned: Vec<SecretEntry> = {
+                                                let checked: Vec<SecretEntry> = ui
+                                                    .vault_entries
+                                                    .iter()
+                                                    .filter(|e| {
+                                                        ui.vault_selected_keys.contains(&e.key)
+                                                    })
+                                                    .cloned()
+                                                    .collect();
+                                                if checked.is_empty() {
+                                                    ui.vault_entries.clone()
+                                                } else {
+                                                    checked
+                                                }
+                                            };
+                                            let export_set: Vec<&SecretEntry> =
+                                                export_owned.iter().collect();
+                                            if !export_set.is_empty()
+                                                && h.small_button(if ui
+                                                    .vault_selected_keys
+                                                    .is_empty()
+                                                {
+                                                    "▸ Export All -> .env"
+                                                } else {
+                                                    "▸ Export Checked -> .env"
+                                                })
+                                                .on_hover_text(
+                                                    "Writes selected secrets to .env AND automatically shields .env in .gitignore",
+                                                )
                                                 .clicked()
                                             {
-                                                if let Ok(txt) = fs::read_to_string(&doc.path) {
-                                                    ui.editing_file_path = Some(doc.path.clone());
-                                                    ui.editing_file_content = txt;
-                                                    ui.editing_file_dirty = false;
-                                                    ui.drawer_tab = DrawerTab::Files;
+                                                match export_vault_to_dotenv(
+                                                    &active_node.full_path,
+                                                    &export_set,
+                                                    true,
+                                                ) {
+                                                    Ok(msg) => {
+                                                        ui.vault_audit_folder.clear();
+                                                        state.record_activity(
+                                                            &active_node.full_path,
+                                                            ActivityKind::Created,
+                                                            "Exported .env from Vault".to_string(),
+                                                        );
+                                                        state.status_toast =
+                                                            Some((msg, now, false));
+                                                        trigger_rescan = true;
+                                                    }
+                                                    Err(e) => {
+                                                        state.status_toast = Some((e, now, true));
+                                                    }
                                                 }
+                                            }
+                                            if h.small_button("▸ .env.example")
+                                                .on_hover_text(
+                                                    "Writes key names only (zero values) to .env.example — safe to commit to Git",
+                                                )
+                                                .clicked()
+                                            {
+                                                match generate_dotenv_example(
+                                                    &active_node.full_path,
+                                                    &export_set,
+                                                ) {
+                                                    Ok(msg) => {
+                                                        ui.vault_audit_folder.clear();
+                                                        state.status_toast =
+                                                            Some((msg, now, false));
+                                                        trigger_rescan = true;
+                                                    }
+                                                    Err(e) => {
+                                                        state.status_toast = Some((e, now, true));
+                                                    }
+                                                }
+                                            }
+                                            if vault_dir(&cfg_dir).exists()
+                                                && h.small_button("📂 Vault Dir").clicked()
+                                            {
+                                                platform.0.open_in_file_manager(&vault_dir(&cfg_dir));
+                                            }
+                                        });
+                                    });
+
+                                sc.add_space(8.0);
+
+                                // CARD 2: Add / Update Encrypted Secret
+                                egui::Frame::NONE
+                                    .fill(c32(10, 16, 27, 228))
+                                    .corner_radius(egui::CornerRadius::ZERO)
+                                    .stroke(egui::Stroke::new(1.0_f32, c32(125, 211, 252, 95)))
+                                    .inner_margin(egui::Margin::same(10))
+                                    .show(sc, |card| {
+                                        card.set_width(card_inner_w);
+                                        card.label(
+                                            egui::RichText::new("+ ADD / UPDATE ENCRYPTED SECRET")
+                                                .monospace()
+                                                .size(9.8)
+                                                .strong()
+                                                .color(c32(125, 211, 252, 255)),
+                                        );
+                                        card.add_space(4.0);
+                                        card.horizontal_wrapped(|p| {
+                                            for (preset_k, grp) in [
+                                                ("OPENAI_API_KEY", SecretGroup::AiApiKeys),
+                                                ("ANTHROPIC_API_KEY", SecretGroup::AiApiKeys),
+                                                ("GEMINI_API_KEY", SecretGroup::AiApiKeys),
+                                                ("GITHUB_TOKEN", SecretGroup::GitAndSsh),
+                                                ("HF_TOKEN", SecretGroup::AiApiKeys),
+                                            ] {
+                                                if p.small_button(preset_k).clicked() {
+                                                    ui.vault_new_key = preset_k.to_string();
+                                                    ui.vault_new_group = grp;
+                                                }
+                                            }
+                                        });
+                                        card.add_space(4.0);
+                                        card.horizontal(|r| {
+                                            r.label("Key:");
+                                            r.add(
+                                                egui::TextEdit::singleline(&mut ui.vault_new_key)
+                                                    .desired_width((card_inner_w - 50.0).max(120.0))
+                                                    .hint_text("OPENAI_API_KEY"),
+                                            );
+                                        });
+                                        card.horizontal(|r| {
+                                            r.label("Val:");
+                                            let hide_val = !ui.vault_new_value_visible;
+                                            r.add(
+                                                egui::TextEdit::singleline(&mut ui.vault_new_value)
+                                                    .password(hide_val)
+                                                    .desired_width((card_inner_w - 92.0).max(100.0))
+                                                    .hint_text("Secret token / key"),
+                                            );
+                                            if r.small_button(if ui.vault_new_value_visible {
+                                                "Hide"
+                                            } else {
+                                                "Show"
+                                            })
+                                            .clicked()
+                                            {
+                                                ui.vault_new_value_visible =
+                                                    !ui.vault_new_value_visible;
+                                            }
+                                        });
+                                        card.horizontal_wrapped(|r| {
+                                            for g in ALL_SECRET_GROUPS {
+                                                r.selectable_value(
+                                                    &mut ui.vault_new_group,
+                                                    g,
+                                                    g.label(),
+                                                );
+                                            }
+                                        });
+                                        card.add_space(4.0);
+                                        if card.button("✓ Save to Encrypted Vault").clicked() {
+                                            let key = ui.vault_new_key.trim().to_string();
+                                            let val = ui.vault_new_value.trim().to_string();
+                                            if key.is_empty() || val.is_empty() {
+                                                state.status_toast = Some((
+                                                    "Enter both a Key name and Secret value."
+                                                        .to_string(),
+                                                    now,
+                                                    true,
+                                                ));
+                                            } else {
+                                                let ts = now_epoch_ms();
+                                                let new_grp = ui.vault_new_group;
+                                                let new_note = ui.vault_new_note.trim().to_string();
+                                                if let Some(ex) = ui
+                                                    .vault_entries
+                                                    .iter_mut()
+                                                    .find(|e| e.key == key)
+                                                {
+                                                    ex.value = val;
+                                                    ex.group = new_grp;
+                                                    ex.note = new_note;
+                                                    ex.updated_ms = ts;
+                                                } else {
+                                                    ui.vault_entries.push(SecretEntry {
+                                                        key: key.clone(),
+                                                        value: val,
+                                                        group: new_grp,
+                                                        note: new_note,
+                                                        updated_ms: ts,
+                                                    });
+                                                    ui.vault_entries
+                                                        .sort_by(|a, b| a.key.cmp(&b.key));
+                                                }
+                                                match save_vault(&cfg_dir, &ui.vault_entries) {
+                                                    Ok(_) => {
+                                                        ui.vault_new_key.clear();
+                                                        ui.vault_new_value.clear();
+                                                        ui.vault_new_note.clear();
+                                                        ui.vault_error = None;
+                                                        state.status_toast = Some((
+                                                            format!(
+                                                                "Encrypted & stored secret '{key}'"
+                                                            ),
+                                                            now,
+                                                            false,
+                                                        ));
+                                                    }
+                                                    Err(e) => {
+                                                        ui.vault_error = Some(e.clone());
+                                                        state.status_toast = Some((e, now, true));
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    });
+
+                                sc.add_space(8.0);
+
+                                // CARD 3: Stored Secrets List (Masked by default)
+                                egui::Frame::NONE
+                                    .fill(c32(10, 16, 27, 224))
+                                    .corner_radius(egui::CornerRadius::ZERO)
+                                    .stroke(egui::Stroke::new(1.0_f32, c32(148, 163, 184, 70)))
+                                    .inner_margin(egui::Margin::same(10))
+                                    .show(sc, |card| {
+                                        card.set_width(card_inner_w);
+                                        card.horizontal_wrapped(|h| {
+                                            if h.selectable_label(
+                                                ui.vault_filter_group.is_none(),
+                                                format!("All ({})", ui.vault_entries.len()),
+                                            )
+                                            .clicked()
+                                            {
+                                                ui.vault_filter_group = None;
+                                            }
+                                            for g in ALL_SECRET_GROUPS {
+                                                if h.selectable_label(
+                                                    ui.vault_filter_group == Some(g),
+                                                    g.label(),
+                                                )
+                                                .clicked()
+                                                {
+                                                    ui.vault_filter_group = Some(g);
+                                                }
+                                            }
+                                        });
+                                        card.add_space(4.0);
+                                        let list = ui.vault_entries.clone();
+                                        let mut delete_key: Option<String> = None;
+                                        if list.is_empty() {
+                                            card.label(
+                                                egui::RichText::new(
+                                                    "Vault is empty. Add an AI/Git/MCP key above or click 'Import .env'.",
+                                                )
+                                                .monospace()
+                                                .size(9.5)
+                                                .color(c32(100, 116, 139, 255)),
+                                            );
+                                        } else {
+                                            for item in list {
+                                                if let Some(fg) = ui.vault_filter_group {
+                                                    if item.group != fg {
+                                                        continue;
+                                                    }
+                                                }
+                                                let mut checked =
+                                                    ui.vault_selected_keys.contains(&item.key);
+                                                let revealed =
+                                                    ui.vault_revealed_keys.contains(&item.key);
+                                                card.horizontal(|h| {
+                                                    if h.checkbox(&mut checked, "").changed() {
+                                                        if checked {
+                                                            ui.vault_selected_keys
+                                                                .push(item.key.clone());
+                                                        } else {
+                                                            ui.vault_selected_keys
+                                                                .retain(|k| k != &item.key);
+                                                        }
+                                                    }
+                                                    h.vertical(|v| {
+                                                        v.label(
+                                                            egui::RichText::new(&item.key)
+                                                                .monospace()
+                                                                .strong()
+                                                                .size(10.2)
+                                                                .color(c32(253, 230, 138, 255)),
+                                                        );
+                                                        v.label(
+                                                            egui::RichText::new(if revealed {
+                                                                item.value.clone()
+                                                            } else {
+                                                                item.masked_value()
+                                                            })
+                                                            .monospace()
+                                                            .size(9.3)
+                                                            .color(c32(148, 163, 184, 255)),
+                                                        );
+                                                    });
+                                                    h.with_layout(
+                                                        egui::Layout::right_to_left(
+                                                            egui::Align::Center,
+                                                        ),
+                                                        |r| {
+                                                            if r.small_button("✕")
+                                                                .on_hover_text("Delete secret")
+                                                                .clicked()
+                                                            {
+                                                                delete_key = Some(item.key.clone());
+                                                            }
+                                                            if r.small_button("Copy")
+                                                                .on_hover_text("Copy secret value")
+                                                                .clicked()
+                                                            {
+                                                                ctx.copy_text(item.value.clone());
+                                                                state.status_toast = Some((
+                                                                    format!(
+                                                                        "Copied '{}' to clipboard",
+                                                                        item.key
+                                                                    ),
+                                                                    now,
+                                                                    false,
+                                                                ));
+                                                            }
+                                                            if r.small_button(if revealed {
+                                                                "Hide"
+                                                            } else {
+                                                                "Show"
+                                                            })
+                                                            .clicked()
+                                                            {
+                                                                if revealed {
+                                                                    ui.vault_revealed_keys
+                                                                        .retain(|k| k != &item.key);
+                                                                } else {
+                                                                    ui.vault_revealed_keys
+                                                                        .push(item.key.clone());
+                                                                }
+                                                            }
+                                                        },
+                                                    );
+                                                });
+                                                card.separator();
+                                            }
+                                            if let Some(dk) = delete_key {
+                                                ui.vault_entries.retain(|e| e.key != dk);
+                                                ui.vault_selected_keys.retain(|k| k != &dk);
+                                                ui.vault_revealed_keys.retain(|k| k != &dk);
+                                                let _ = save_vault(&cfg_dir, &ui.vault_entries);
+                                                state.status_toast = Some((
+                                                    format!("Removed secret '{dk}' from Vault"),
+                                                    now,
+                                                    false,
+                                                ));
                                             }
                                         }
                                     });
@@ -7834,24 +8925,33 @@ fn render_modals(
         }
     }
 
-    // ⚙ Linux Virtual Folders Manager (FUSE & virtio-fs)
+    // ⚙ Virtual Folders & MCP Mount Manager (Windows mcpmount/WinFsp + Linux FUSE/virtio-fs/MCPFS)
     if ui.show_virtual_folders_modal && platform.0.supports_virtual_folders() {
         let mut open = ui.show_virtual_folders_modal;
-        egui::Window::new("⚙ Virtual Folders (FUSE / virtio-fs)")
+        let win_title = if cfg!(windows) {
+            "⚙ MCP Mounts (Windows WinFsp / mcpmount)"
+        } else {
+            "⚙ Virtual Folders (FUSE / virtio-fs / MCPFS)"
+        };
+        egui::Window::new(win_title)
             .open(&mut open)
             .collapsible(false)
             .resizable(true)
-            .default_width(560.0)
-            .default_height(500.0)
+            .default_width(590.0)
+            .default_height(520.0)
             .anchor(egui::Align2::LEFT_TOP, [16.0, 82.0])
             .show(ctx, |w| {
                 w.horizontal(|h| {
                     h.label(
-                        egui::RichText::new("ACTIVE FUSE & VIRTIO-FS MOUNTS")
-                            .monospace()
-                            .size(10.5)
-                            .strong()
-                            .color(c32(52, 211, 153, 255)),
+                        egui::RichText::new(if cfg!(windows) {
+                            "ACTIVE WINDOWS MCPMOUNT (WINFSP) VOLUMES"
+                        } else {
+                            "ACTIVE FUSE, MCPFS & VIRTIO-FS MOUNTS"
+                        })
+                        .monospace()
+                        .size(10.5)
+                        .strong()
+                        .color(c32(52, 211, 153, 255)),
                     );
                     h.with_layout(egui::Layout::right_to_left(egui::Align::Center), |r| {
                         if r.small_button("↻ Refresh Mounts").clicked() {
@@ -7867,9 +8967,13 @@ fn render_modals(
                     .show(w, |sc| {
                         if ui.vfs_mounts_cache.is_empty() {
                             sc.label(
-                                egui::RichText::new("No active FUSE or virtio-fs mounts detected in /proc/mounts.")
-                                    .size(11.5)
-                                    .color(c32(148, 163, 184, 255)),
+                                egui::RichText::new(if cfg!(windows) {
+                                    "No active mcpmount volumes yet. Mount an MCP server below to explore its tools/, resources/ & skills/ as 3D voxels."
+                                } else {
+                                    "No active FUSE or virtio-fs mounts detected in /proc/mounts."
+                                })
+                                .size(11.0)
+                                .color(c32(148, 163, 184, 255)),
                             );
                         } else {
                             let mounts = ui.vfs_mounts_cache.clone();
@@ -7885,7 +8989,7 @@ fn render_modals(
                                                     .monospace()
                                                     .strong()
                                                     .size(10.5)
-                                                    .color(if m.badge == "MCPFS" {
+                                                    .color(if m.badge == "MCPFS" || m.badge == "MCPMOUNT" {
                                                         c32(125, 211, 252, 255)
                                                     } else if m.badge == "virtio-fs" {
                                                         c32(192, 132, 252, 255)
@@ -7947,33 +9051,135 @@ fn render_modals(
                 w.add_space(4.0);
 
                 w.label(
-                    egui::RichText::new("CREATE / MOUNT A VIRTUAL FOLDER")
-                        .monospace()
-                        .size(10.5)
-                        .strong()
-                        .color(c32(56, 189, 248, 255)),
+                    egui::RichText::new(if cfg!(windows) {
+                        "MOUNT AN MCP SERVER AS A WINDOWS DRIVE OR FOLDER (MCPMOUNT + WINFSP)"
+                    } else {
+                        "CREATE / MOUNT A VIRTUAL FOLDER"
+                    })
+                    .monospace()
+                    .size(10.5)
+                    .strong()
+                    .color(c32(56, 189, 248, 255)),
                 );
                 w.add_space(4.0);
-                w.horizontal_wrapped(|modes| {
-                    modes.selectable_value(&mut ui.vfs_mode, VirtualFolderMode::McpfsFuse, "MCPFS (FUSE)");
-                    modes.selectable_value(&mut ui.vfs_mode, VirtualFolderMode::McpfsVirtioFs, "MCPFS (virtio-fs)");
-                    modes.selectable_value(&mut ui.vfs_mode, VirtualFolderMode::FuseOverlay, "FUSE Merged Overlay");
-                    modes.selectable_value(&mut ui.vfs_mode, VirtualFolderMode::FuseBind, "FUSE Bind Mirror");
-                    modes.selectable_value(&mut ui.vfs_mode, VirtualFolderMode::VirtioFs, "virtio-fs Host Share");
-                    modes.selectable_value(&mut ui.vfs_mode, VirtualFolderMode::SymlinkCollection, "Symlink Virtual Folder");
-                });
-                w.add_space(6.0);
+                if cfg!(windows) {
+                    ui.vfs_mode = VirtualFolderMode::McpmountWinFsp;
+                } else {
+                    w.horizontal_wrapped(|modes| {
+                        modes.selectable_value(&mut ui.vfs_mode, VirtualFolderMode::McpfsFuse, "MCPFS (FUSE)");
+                        modes.selectable_value(&mut ui.vfs_mode, VirtualFolderMode::McpfsVirtioFs, "MCPFS (virtio-fs)");
+                        modes.selectable_value(&mut ui.vfs_mode, VirtualFolderMode::FuseOverlay, "FUSE Merged Overlay");
+                        modes.selectable_value(&mut ui.vfs_mode, VirtualFolderMode::FuseBind, "FUSE Bind Mirror");
+                        modes.selectable_value(&mut ui.vfs_mode, VirtualFolderMode::VirtioFs, "virtio-fs Host Share");
+                        modes.selectable_value(&mut ui.vfs_mode, VirtualFolderMode::SymlinkCollection, "Symlink Virtual Folder");
+                    });
+                    w.add_space(6.0);
+                }
 
                 w.horizontal(|r| {
-                    r.label("Virtual Folder / Mountpoint:");
+                    r.label(if cfg!(windows) {
+                        "Drive Letter or New Folder:"
+                    } else {
+                        "Virtual Folder / Mountpoint:"
+                    });
                     r.add(
                         egui::TextEdit::singleline(&mut ui.vfs_mount_input)
-                            .desired_width(340.0)
-                            .hint_text("/tmp/mcpfs-openai-docs"),
+                            .desired_width(300.0)
+                            .hint_text(if cfg!(windows) {
+                                "M:  (or C:\\path\\new-mcp-dir)"
+                            } else {
+                                "/tmp/mcpfs-openai-docs"
+                            }),
                     );
+                    if cfg!(windows) && r.small_button("Free Drive").clicked() {
+                        ui.vfs_mount_input = pick_free_windows_drive_letter();
+                    }
                 });
 
                 match ui.vfs_mode {
+                    VirtualFolderMode::McpmountWinFsp => {
+                        w.add_space(4.0);
+                        w.horizontal(|r| {
+                            r.label("Transport:");
+                            r.selectable_value(&mut ui.vfs_mcp_is_remote, true, "Remote HTTP / SSE URL");
+                            r.selectable_value(&mut ui.vfs_mcp_is_remote, false, "Local Stdio Command");
+                        });
+                        if ui.vfs_mcp_is_remote {
+                            w.horizontal(|r| {
+                                r.label("MCP Server URL:");
+                                r.add(
+                                    egui::TextEdit::singleline(&mut ui.vfs_mcp_url_input)
+                                        .desired_width(380.0)
+                                        .hint_text("https://developers.openai.com/mcp"),
+                                );
+                            });
+                        } else {
+                            w.horizontal(|r| {
+                                r.label("Server Name:");
+                                r.add(
+                                    egui::TextEdit::singleline(&mut ui.vfs_mcp_server_name)
+                                        .desired_width(180.0)
+                                        .hint_text("e.g. eden"),
+                                );
+                            });
+                            w.horizontal(|r| {
+                                r.label("Command:");
+                                r.add(
+                                    egui::TextEdit::singleline(&mut ui.vfs_mcp_cmd_input)
+                                        .desired_width(380.0)
+                                        .hint_text("e.g. npx  or  uvx  or  python"),
+                                );
+                            });
+                            w.horizontal(|r| {
+                                r.label("Arguments:");
+                                r.add(
+                                    egui::TextEdit::singleline(&mut ui.vfs_mcp_args_input)
+                                        .desired_width(380.0)
+                                        .hint_text("Space-separated args, e.g. -y @modelcontextprotocol/server-filesystem"),
+                                );
+                            });
+                        }
+                        w.add_space(4.0);
+                        w.horizontal_wrapped(|q| {
+                            q.label(
+                                egui::RichText::new("Presets:")
+                                    .monospace()
+                                    .size(10.0)
+                                    .color(c32(148, 163, 184, 255)),
+                            );
+                            if q.small_button("OpenAI Docs MCP").clicked() {
+                                ui.vfs_mcp_is_remote = true;
+                                ui.vfs_mcp_server_name = "openai-docs".to_string();
+                                ui.vfs_mcp_url_input =
+                                    "https://developers.openai.com/mcp".to_string();
+                                if ui.vfs_mount_input.trim().is_empty() {
+                                    ui.vfs_mount_input = pick_free_windows_drive_letter();
+                                }
+                            }
+                            for srv in ui.ai_snapshot.mcp_servers.iter().take(6).cloned().collect::<Vec<_>>() {
+                                if q.small_button(&srv.name).clicked() {
+                                    ui.vfs_mcp_server_name = srv.name.clone();
+                                    ui.vfs_mcp_is_remote = srv.is_remote_url;
+                                    if srv.is_remote_url {
+                                        ui.vfs_mcp_url_input = srv.target.clone();
+                                    } else {
+                                        ui.vfs_mcp_cmd_input = srv.target.clone();
+                                        ui.vfs_mcp_args_input = srv.args.join(" ");
+                                    }
+                                    if ui.vfs_mount_input.trim().is_empty() {
+                                        ui.vfs_mount_input = pick_free_windows_drive_letter();
+                                    }
+                                }
+                            }
+                        });
+                        w.label(
+                            egui::RichText::new(
+                                "Uses Xopoko/mcpmount + WinFsp 2.x to mount tools\\*.exe, resources\\ & skills\\ natively on Windows.",
+                            )
+                            .size(10.2)
+                            .color(c32(125, 211, 252, 255)),
+                        );
+                    }
                     VirtualFolderMode::McpfsFuse => {
                         w.horizontal(|r| {
                             r.label("MCP Server URL:");
@@ -8082,6 +9288,24 @@ fn render_modals(
                         .map(PathBuf::from)
                         .collect();
                     let spec = match ui.vfs_mode {
+                        VirtualFolderMode::McpmountWinFsp => VirtualFolderSpec::McpmountWinFsp {
+                            mount_point: mount_pt.clone(),
+                            server_name: ui.vfs_mcp_server_name.trim().to_string(),
+                            server_target: if ui.vfs_mcp_is_remote {
+                                ui.vfs_mcp_url_input.trim().to_string()
+                            } else {
+                                ui.vfs_mcp_cmd_input.trim().to_string()
+                            },
+                            server_args: if ui.vfs_mcp_is_remote {
+                                Vec::new()
+                            } else {
+                                ui.vfs_mcp_args_input
+                                    .split_whitespace()
+                                    .map(|s| s.to_string())
+                                    .collect()
+                            },
+                            is_remote_url: ui.vfs_mcp_is_remote,
+                        },
                         VirtualFolderMode::McpfsFuse => VirtualFolderSpec::McpfsFuse {
                             mount_point: mount_pt.clone(),
                             server_url: ui.vfs_mcp_url_input.trim().to_string(),
@@ -8124,6 +9348,235 @@ fn render_modals(
             });
         if !open {
             ui.show_virtual_folders_modal = false;
+        }
+    }
+
+    // ■ Built-In AI Markdown Editor & Live Preview Modal
+    if let Some(md_path) = ui.md_editor_path.clone() {
+        let mut open = true;
+        let fname = md_path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| "Markdown".to_string());
+        let title = if ui.md_editor_dirty {
+            format!("■ Markdown Editor · {fname} *")
+        } else {
+            format!("■ Markdown Editor · {fname}")
+        };
+        egui::Window::new(title)
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_width(860.0)
+            .default_height(560.0)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |w| {
+                w.horizontal_wrapped(|bar| {
+                    bar.selectable_value(&mut ui.md_editor_view_mode, 0, "Split");
+                    bar.selectable_value(&mut ui.md_editor_view_mode, 1, "Edit");
+                    bar.selectable_value(&mut ui.md_editor_view_mode, 2, "Preview");
+                    bar.separator();
+                    let save_btn = egui::Button::new(
+                        egui::RichText::new("✓ Save")
+                            .strong()
+                            .color(c32(248, 250, 252, 255)),
+                    )
+                    .fill(if ui.md_editor_dirty {
+                        c32(127, 227, 181, 75)
+                    } else {
+                        c32(30, 41, 59, 185)
+                    });
+                    if bar.add(save_btn).clicked() {
+                        match fs::write(&md_path, &ui.md_editor_content) {
+                            Ok(_) => {
+                                ui.md_editor_dirty = false;
+                                ui.md_cache_folder.clear();
+                                if let Some(parent) = md_path.parent() {
+                                    state.record_activity(
+                                        parent,
+                                        ActivityKind::Modified,
+                                        format!("Saved {fname}"),
+                                    );
+                                }
+                                state.status_toast = Some((
+                                    format!("Saved {}", md_path.display()),
+                                    now,
+                                    false,
+                                ));
+                            }
+                            Err(e) => {
+                                state.status_toast =
+                                    Some((format!("Save failed: {e}"), now, true));
+                            }
+                        }
+                    }
+                    if let Some(app) = ui.ai_snapshot.markdown_apps.first().cloned() {
+                        if bar.small_button(format!("▸ Open in {}", app.name)).clicked() {
+                            if let Err(e) = launch_markdown_app(&app, &md_path) {
+                                state.status_toast = Some((e, now, true));
+                            }
+                        }
+                    }
+                    if let Some(ide) = ui.ai_snapshot.ides.first().cloned() {
+                        if bar.small_button(format!("▸ Open in {}", ide.name)).clicked() {
+                            if let Err(e) = launch_ide_target(&ide, &md_path) {
+                                state.status_toast = Some((e, now, true));
+                            }
+                        }
+                    }
+                    bar.label(
+                        egui::RichText::new(truncate_str(&md_path.to_string_lossy(), 54))
+                            .monospace()
+                            .size(9.5)
+                            .color(c32(148, 163, 184, 255)),
+                    );
+                });
+                w.separator();
+
+                let avail = w.available_size();
+                let body_h = (avail.y - 8.0).max(240.0);
+                let render_preview = |p_ui: &mut egui::Ui, content: &str| {
+                    let mut in_code = false;
+                    for raw_line in content.lines() {
+                        let line = raw_line.trim_end();
+                        if line.trim_start().starts_with("```") {
+                            in_code = !in_code;
+                            p_ui.separator();
+                            continue;
+                        }
+                        if in_code {
+                            p_ui.label(
+                                egui::RichText::new(line)
+                                    .monospace()
+                                    .size(11.0)
+                                    .color(c32(125, 211, 252, 255)),
+                            );
+                        } else if let Some(h1) = line.strip_prefix("# ") {
+                            p_ui.add_space(4.0);
+                            p_ui.label(
+                                egui::RichText::new(h1)
+                                    .strong()
+                                    .size(18.0)
+                                    .color(c32(248, 250, 252, 255)),
+                            );
+                            p_ui.separator();
+                        } else if let Some(h2) = line.strip_prefix("## ") {
+                            p_ui.add_space(4.0);
+                            p_ui.label(
+                                egui::RichText::new(h2)
+                                    .strong()
+                                    .size(14.5)
+                                    .color(c32(127, 227, 181, 255)),
+                            );
+                        } else if let Some(h3) = line.strip_prefix("### ") {
+                            p_ui.label(
+                                egui::RichText::new(h3)
+                                    .strong()
+                                    .size(12.5)
+                                    .color(c32(192, 132, 252, 255)),
+                            );
+                        } else if let Some(t) = line.trim_start().strip_prefix("- [ ] ") {
+                            p_ui.label(
+                                egui::RichText::new(format!("☐ {t}"))
+                                    .size(11.5)
+                                    .color(c32(253, 230, 138, 255)),
+                            );
+                        } else if let Some(t) = line
+                            .trim_start()
+                            .strip_prefix("- [x] ")
+                            .or_else(|| line.trim_start().strip_prefix("- [X] "))
+                        {
+                            p_ui.label(
+                                egui::RichText::new(format!("☑ {t}"))
+                                    .size(11.5)
+                                    .color(c32(127, 227, 181, 255)),
+                            );
+                        } else if let Some(b) = line.trim_start().strip_prefix("- ") {
+                            p_ui.label(
+                                egui::RichText::new(format!("• {b}"))
+                                    .size(11.5)
+                                    .color(c32(226, 232, 240, 255)),
+                            );
+                        } else if let Some(q) = line.trim_start().strip_prefix("> ") {
+                            p_ui.label(
+                                egui::RichText::new(format!("│ {q}"))
+                                    .italics()
+                                    .size(11.2)
+                                    .color(c32(148, 163, 184, 255)),
+                            );
+                        } else if line.is_empty() {
+                            p_ui.add_space(4.0);
+                        } else {
+                            p_ui.label(
+                                egui::RichText::new(line)
+                                    .size(11.5)
+                                    .color(c32(226, 232, 240, 255)),
+                            );
+                        }
+                    }
+                };
+
+                match ui.md_editor_view_mode {
+                    1 => {
+                        egui::ScrollArea::vertical()
+                            .id_salt("md_editor_only_scroll")
+                            .max_height(body_h)
+                            .show(w, |sc| {
+                                let resp = sc.add(
+                                    egui::TextEdit::multiline(&mut ui.md_editor_content)
+                                        .code_editor()
+                                        .desired_width(f32::INFINITY)
+                                        .desired_rows(28),
+                                );
+                                if resp.changed() {
+                                    ui.md_editor_dirty = true;
+                                }
+                            });
+                    }
+                    2 => {
+                        egui::ScrollArea::vertical()
+                            .id_salt("md_preview_only_scroll")
+                            .max_height(body_h)
+                            .show(w, |sc| {
+                                render_preview(sc, &ui.md_editor_content);
+                            });
+                    }
+                    _ => {
+                        let col_w = ((avail.x - 22.0) * 0.5).max(200.0);
+                        w.horizontal_top(|cols| {
+                            cols.vertical(|left| {
+                                left.set_width(col_w);
+                                egui::ScrollArea::vertical()
+                                    .id_salt("md_split_edit_scroll")
+                                    .max_height(body_h)
+                                    .show(left, |sc| {
+                                        let resp = sc.add(
+                                            egui::TextEdit::multiline(&mut ui.md_editor_content)
+                                                .code_editor()
+                                                .desired_width(col_w - 14.0)
+                                                .desired_rows(28),
+                                        );
+                                        if resp.changed() {
+                                            ui.md_editor_dirty = true;
+                                        }
+                                    });
+                            });
+                            cols.separator();
+                            cols.vertical(|right| {
+                                right.set_width(col_w);
+                                egui::ScrollArea::vertical()
+                                    .id_salt("md_split_preview_scroll")
+                                    .max_height(body_h)
+                                    .show(right, |sc| {
+                                        render_preview(sc, &ui.md_editor_content);
+                                    });
+                            });
+                        });
+                    }
+                }
+            });
+        if !open {
+            ui.md_editor_path = None;
         }
     }
 

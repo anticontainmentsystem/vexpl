@@ -254,18 +254,22 @@ pub fn launch_ide_target(ide: &DetectedIde, target: &Path) -> Result<(), String>
             .and_then(|e| e.to_str())
             .unwrap_or("")
             .to_ascii_lowercase();
-        let mut cmd = if ext == "cmd" || ext == "bat" {
-            let mut c = Command::new("cmd");
-            c.args(["/C"]).arg(&ide.executable).arg(target);
-            c.creation_flags(CREATE_NO_WINDOW);
-            c
+        if ext == "cmd" || ext == "bat" {
+            // Avoid cmd.exe /C double-quote stripping bug when paths contain spaces (e.g. `C:\Program Files\cursor\...`)
+            let exe_s = ide.executable.to_string_lossy().replace('\'', "''");
+            let tgt_s = target.to_string_lossy().replace('\'', "''");
+            let ps = format!("& '{exe_s}' '{tgt_s}'");
+            Command::new("powershell.exe")
+                .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps])
+                .creation_flags(CREATE_NO_WINDOW)
+                .spawn()
+                .map_err(|e| format!("Failed to launch {}: {e}", ide.name))?;
         } else {
-            let mut c = Command::new(&ide.executable);
-            c.arg(target);
-            c
-        };
-        cmd.spawn()
-            .map_err(|e| format!("Failed to launch {}: {e}", ide.name))?;
+            Command::new(&ide.executable)
+                .arg(target)
+                .spawn()
+                .map_err(|e| format!("Failed to launch {}: {e}", ide.name))?;
+        }
         Ok(())
     }
 
@@ -362,6 +366,136 @@ pub fn detect_mcpfs_binaries() -> (Option<PathBuf>, Option<PathBuf>) {
     let fuse = find_in_path(&["mcpfs-fusefs", "mcpfs"]);
     let virtio = find_in_path(&["mcpfs-virtiofs"]);
     (fuse, virtio)
+}
+
+/// Checks if the WinFsp 2.x user-mode filesystem runtime is installed on Windows.
+pub fn detect_winfsp_installed() -> bool {
+    #[cfg(windows)]
+    {
+        let mut candidates = Vec::new();
+        for env_key in ["ProgramFiles(x86)", "ProgramFiles"] {
+            if let Ok(base) = std::env::var(env_key) {
+                let bin = PathBuf::from(base).join("WinFsp").join("bin");
+                candidates.push(bin.join("winfsp-x64.dll"));
+                candidates.push(bin.join("winfsp-x86.dll"));
+                candidates.push(bin.join("winfsp-a64.dll"));
+            }
+        }
+        candidates.iter().any(|p| p.is_file())
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+/// Returns the tidy VEXPL-managed directory where `mcpmount.exe` + companion `mcpfs.exe` are installed on Windows.
+pub fn managed_mcpmount_dir(config_dir: &Path) -> PathBuf {
+    config_dir.join("tools").join("mcpmount")
+}
+
+/// Finds `mcpmount.exe` (either in PATH or VEXPL's `<config_dir>/tools/mcpmount/`), verifying companion `mcpfs.exe` sits next to it.
+pub fn detect_mcpmount_binary(config_dir: &Path) -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        let managed = managed_mcpmount_dir(config_dir).join("mcpmount.exe");
+        let cand = if managed.is_file() {
+            Some(managed)
+        } else {
+            find_in_path(&["mcpmount.exe", "mcpmount"])
+        };
+        // Per Xopoko/mcpmount docs, `mcpfs.exe` companion binary MUST sit in the same folder as `mcpmount.exe`
+        cand.filter(|p| p.parent().map_or(false, |d| d.join("mcpfs.exe").is_file()))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = config_dir;
+        None
+    }
+}
+
+/// Picks the first unused Windows drive letter starting from `M:` through `Z:` (falls back to `M:`).
+pub fn pick_free_windows_drive_letter() -> String {
+    #[cfg(windows)]
+    {
+        for letter in b'M'..=b'Z' {
+            let root = format!("{}:\\", letter as char);
+            if !Path::new(&root).exists() {
+                return format!("{}:", letter as char);
+            }
+        }
+    }
+    "M:".to_string()
+}
+
+/// Downloads the official `Xopoko/mcpmount` Windows x64 release zip (`mcpmount.exe` + `mcpfs.exe`)
+/// cleanly into `<config_dir>/tools/mcpmount/` with zero clutter outside VEXPL's config directory.
+pub fn install_mcpmount_windows(config_dir: &Path) -> Result<PathBuf, String> {
+    #[cfg(not(windows))]
+    {
+        let _ = config_dir;
+        Err("mcpmount (WinFsp) is only needed on Windows; Linux uses native mcpfs-fusefs / mcpfs-virtiofs.".to_string())
+    }
+    #[cfg(windows)]
+    {
+        const RELEASE_ZIP_URL: &str =
+            "https://github.com/Xopoko/mcpmount/releases/download/v0.3.2/mcpmount-0.3.2-x86_64-pc-windows-msvc.zip";
+        let dest_dir = managed_mcpmount_dir(config_dir);
+        fs::create_dir_all(&dest_dir)
+            .map_err(|e| format!("Could not create {}: {e}", dest_dir.display()))?;
+
+        let zip_path = dest_dir.join("mcpmount-win.zip");
+        let tmp_extract = dest_dir.join("_extract_tmp");
+        let _ = fs::remove_dir_all(&tmp_extract);
+        let _ = fs::remove_file(&zip_path);
+
+        let ps_escape = |p: &Path| p.to_string_lossy().replace('\'', "''");
+        let script = format!(
+            "$ErrorActionPreference = 'Stop'; \
+             [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; \
+             Invoke-WebRequest -Uri '{url}' -OutFile '{zip}' -UseBasicParsing; \
+             Expand-Archive -Path '{zip}' -DestinationPath '{tmp}' -Force; \
+             $mcpm = Get-ChildItem -Path '{tmp}' -Recurse -Filter 'mcpmount.exe' | Select-Object -First 1; \
+             $shim = Get-ChildItem -Path '{tmp}' -Recurse -Filter 'mcpfs.exe' | Select-Object -First 1; \
+             if (-not $mcpm -or -not $shim) {{ throw 'Release archive missing mcpmount.exe or mcpfs.exe' }}; \
+             Copy-Item -LiteralPath $mcpm.FullName -Destination '{dst_mcpm}' -Force; \
+             Copy-Item -LiteralPath $shim.FullName -Destination '{dst_shim}' -Force; \
+             Remove-Item -LiteralPath '{zip}' -Force -ErrorAction SilentlyContinue; \
+             Remove-Item -LiteralPath '{tmp}' -Recurse -Force -ErrorAction SilentlyContinue",
+            url = RELEASE_ZIP_URL,
+            zip = ps_escape(&zip_path),
+            tmp = ps_escape(&tmp_extract),
+            dst_mcpm = ps_escape(&dest_dir.join("mcpmount.exe")),
+            dst_shim = ps_escape(&dest_dir.join("mcpfs.exe")),
+        );
+
+        let mut cmd = Command::new("powershell.exe");
+        cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &script])
+            .creation_flags(CREATE_NO_WINDOW);
+        let out = cmd
+            .output()
+            .map_err(|e| format!("Failed launching PowerShell downloader: {e}"))?;
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr);
+            let msg = err.trim();
+            return Err(format!(
+                "mcpmount download failed: {}",
+                if msg.is_empty() {
+                    String::from_utf8_lossy(&out.stdout).trim().to_string()
+                } else {
+                    msg.to_string()
+                }
+            ));
+        }
+
+        let exe = dest_dir.join("mcpmount.exe");
+        let shim = dest_dir.join("mcpfs.exe");
+        if exe.is_file() && shim.is_file() {
+            Ok(exe)
+        } else {
+            Err("Downloaded archive did not contain both mcpmount.exe and mcpfs.exe".to_string())
+        }
+    }
 }
 
 /* ---------------- 4. Local AI Runtimes (Background Fast HTTP Probe) ---------------- */
@@ -554,7 +688,75 @@ pub struct DiscoveredMcpServer {
     pub name: String,
     pub source_tool: &'static str,
     pub target: String,
+    pub args: Vec<String>,
     pub is_remote_url: bool,
+}
+
+/// Extracts a JSON string array for a given key (e.g. `"args": ["-y", "pkg"]`) from an object slice.
+fn extract_json_string_array(obj: &str, key: &str) -> Vec<String> {
+    let needle = format!("\"{key}\"");
+    let Some(idx) = obj.find(&needle) else {
+        return Vec::new();
+    };
+    let rest = &obj[idx + needle.len()..];
+    let Some(colon) = rest.find(':') else {
+        return Vec::new();
+    };
+    let after_colon = rest[colon + 1..].trim_start();
+    let Some(after_open) = after_colon.strip_prefix('[') else {
+        return Vec::new();
+    };
+    let bytes = after_open.as_bytes();
+    let mut i = 0usize;
+    let mut out = Vec::new();
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b']' {
+            break;
+        }
+        if b == b'"' {
+            i += 1;
+            let mut s = String::new();
+            while i < bytes.len() && bytes[i] != b'"' {
+                if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                    i += 1;
+                }
+                s.push(bytes[i] as char);
+                i += 1;
+            }
+            out.push(s);
+        }
+        i += 1;
+    }
+    out
+}
+
+/// Parses a single-line TOML string array like `["-y", "server.js"]`.
+fn parse_toml_string_array(val: &str) -> Vec<String> {
+    let trimmed = val.trim();
+    let Some(inner) = trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']')) else {
+        return Vec::new();
+    };
+    let bytes = inner.as_bytes();
+    let mut i = 0usize;
+    let mut out = Vec::new();
+    while i < bytes.len() {
+        if bytes[i] == b'"' || bytes[i] == b'\'' {
+            let quote = bytes[i];
+            i += 1;
+            let mut s = String::new();
+            while i < bytes.len() && bytes[i] != quote {
+                if bytes[i] == b'\\' && quote == b'"' && i + 1 < bytes.len() {
+                    i += 1;
+                }
+                s.push(bytes[i] as char);
+                i += 1;
+            }
+            out.push(s);
+        }
+        i += 1;
+    }
+    out
 }
 
 fn user_home_dir() -> Option<PathBuf> {
@@ -621,6 +823,7 @@ fn parse_mcp_servers_from_json(text: &str, source_tool: &'static str, out: &mut 
                                 let cmd = extract_json_strings_for_key(obj, "command", 1)
                                     .into_iter()
                                     .next();
+                                let args = extract_json_string_array(obj, "args");
                                 if !name.is_empty() {
                                     if let Some(u) = url {
                                         let is_remote = u.starts_with("http://") || u.starts_with("https://");
@@ -628,6 +831,7 @@ fn parse_mcp_servers_from_json(text: &str, source_tool: &'static str, out: &mut 
                                             name,
                                             source_tool,
                                             target: u,
+                                            args: Vec::new(),
                                             is_remote_url: is_remote,
                                         });
                                     } else if let Some(c) = cmd {
@@ -635,6 +839,7 @@ fn parse_mcp_servers_from_json(text: &str, source_tool: &'static str, out: &mut 
                                             name,
                                             source_tool,
                                             target: c,
+                                            args,
                                             is_remote_url: false,
                                         });
                                     }
@@ -661,10 +866,12 @@ fn parse_mcp_servers_from_json(text: &str, source_tool: &'static str, out: &mut 
 fn parse_mcp_servers_from_codex_toml(text: &str, out: &mut Vec<DiscoveredMcpServer>) {
     let mut cur_name: Option<String> = None;
     let mut cur_target: Option<String> = None;
+    let mut cur_args: Vec<String> = Vec::new();
     let mut cur_remote = false;
 
     let flush = |name: &mut Option<String>,
                  target: &mut Option<String>,
+                 args: &mut Vec<String>,
                  remote: &mut bool,
                  out: &mut Vec<DiscoveredMcpServer>| {
         if let (Some(n), Some(t)) = (name.take(), target.take()) {
@@ -672,8 +879,11 @@ fn parse_mcp_servers_from_codex_toml(text: &str, out: &mut Vec<DiscoveredMcpServ
                 name: n,
                 source_tool: "Codex",
                 target: t,
+                args: std::mem::take(args),
                 is_remote_url: *remote,
             });
+        } else {
+            args.clear();
         }
         *remote = false;
     };
@@ -681,7 +891,7 @@ fn parse_mcp_servers_from_codex_toml(text: &str, out: &mut Vec<DiscoveredMcpServ
     for raw in text.lines() {
         let line = raw.trim();
         if line.starts_with('[') && line.ends_with(']') {
-            flush(&mut cur_name, &mut cur_target, &mut cur_remote, out);
+            flush(&mut cur_name, &mut cur_target, &mut cur_args, &mut cur_remote, out);
             let sec = &line[1..line.len() - 1];
             if let Some(rest) = sec.strip_prefix("mcp_servers.") {
                 let sname = rest.split('.').next().unwrap_or("").trim_matches('"');
@@ -694,18 +904,21 @@ fn parse_mcp_servers_from_codex_toml(text: &str, out: &mut Vec<DiscoveredMcpServ
         if cur_name.is_some() {
             if let Some((k, v)) = line.split_once('=') {
                 let key = k.trim();
-                let val = v.trim().trim_matches('"');
+                let val_raw = v.trim();
+                let val = val_raw.trim_matches('"');
                 if key == "url" {
                     cur_target = Some(val.to_string());
                     cur_remote = val.starts_with("http://") || val.starts_with("https://");
                 } else if key == "command" && cur_target.is_none() {
                     cur_target = Some(val.to_string());
                     cur_remote = false;
+                } else if key == "args" {
+                    cur_args = parse_toml_string_array(val_raw);
                 }
             }
         }
     }
-    flush(&mut cur_name, &mut cur_target, &mut cur_remote, out);
+    flush(&mut cur_name, &mut cur_target, &mut cur_args, &mut cur_remote, out);
 }
 
 pub fn discover_mcp_servers() -> Vec<DiscoveredMcpServer> {
@@ -931,11 +1144,50 @@ pub fn launch_markdown_app(app: &DetectedMarkdownApp, target: &Path) -> Result<(
     Ok(())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum MarkdownRole {
+    AgentInstructions,
+    Skill,
+    Prompt,
+    Readme,
+    Docs,
+}
+
+impl MarkdownRole {
+    pub fn badge(self) -> &'static str {
+        match self {
+            MarkdownRole::AgentInstructions => "AGENT",
+            MarkdownRole::Skill => "SKILL",
+            MarkdownRole::Prompt => "PROMPT",
+            MarkdownRole::Readme => "README",
+            MarkdownRole::Docs => "DOC",
+        }
+    }
+
+    pub fn rgb(self) -> [u8; 3] {
+        match self {
+            MarkdownRole::AgentInstructions => [192, 132, 252], // violet
+            MarkdownRole::Skill => [127, 227, 181],             // mint
+            MarkdownRole::Prompt => [251, 191, 36],             // amber
+            MarkdownRole::Readme => [125, 211, 252],            // cyan
+            MarkdownRole::Docs => [148, 163, 184],              // slate
+        }
+    }
+
+    pub fn is_ai_context(self) -> bool {
+        matches!(
+            self,
+            MarkdownRole::AgentInstructions | MarkdownRole::Skill | MarkdownRole::Prompt
+        )
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct MarkdownDocSummary {
     pub path: PathBuf,
     pub rel_name: String,
     pub title: String,
+    pub role: MarkdownRole,
     pub words: usize,
     pub tasks_open: usize,
     pub tasks_done: usize,
@@ -943,27 +1195,76 @@ pub struct MarkdownDocSummary {
     pub tags: Vec<String>,
 }
 
-/// Scans `.md` / `.mdx` files inside `dir` (up to depth 3, max 40 docs) for headings, tasks, tags & [[WikiLinks]].
+fn classify_markdown_role(rel_lower: &str, name_lower: &str) -> MarkdownRole {
+    if matches!(
+        name_lower,
+        "agents.md"
+            | "claude.md"
+            | "gemini.md"
+            | "cursor.md"
+            | "copilot-instructions.md"
+            | ".cursorrules"
+            | ".windsurfrules"
+            | "system.md"
+            | "instructions.md"
+    ) {
+        MarkdownRole::AgentInstructions
+    } else if name_lower == "skill.md" || rel_lower.contains("/skills/") || rel_lower.starts_with("skills/") {
+        MarkdownRole::Skill
+    } else if rel_lower.contains("/prompts/")
+        || rel_lower.starts_with("prompts/")
+        || name_lower.contains("prompt")
+    {
+        MarkdownRole::Prompt
+    } else if name_lower == "readme.md" || name_lower == "readme.mdx" {
+        MarkdownRole::Readme
+    } else {
+        MarkdownRole::Docs
+    }
+}
+
+/// Scans `.md` / `.mdx` / `.markdown` / `.cursorrules` / `.windsurfrules` inside `dir` (up to depth 6, max 120 docs),
+/// prioritizing AI agent instructions (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `SKILL.md`, `prompts/`).
 pub fn scan_markdown_folder(dir: &Path) -> Vec<MarkdownDocSummary> {
     let mut out = Vec::new();
     fn visit(root: &Path, cur: &Path, depth: usize, out: &mut Vec<MarkdownDocSummary>) {
-        if depth > 3 || out.len() >= 40 {
+        if depth > 6 || out.len() >= 120 {
             return;
         }
         let Ok(rd) = fs::read_dir(cur) else { return };
         let mut entries: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
         entries.sort();
         for p in entries {
-            if out.len() >= 40 {
+            if out.len() >= 120 {
                 break;
             }
             let Some(name) = p.file_name().and_then(|n| n.to_str()) else {
                 continue;
             };
-            if name.starts_with('.') || name == "node_modules" || name == "target" {
+            let name_lower = name.to_ascii_lowercase();
+            if matches!(
+                name_lower.as_str(),
+                ".git"
+                    | "node_modules"
+                    | "target"
+                    | ".venv"
+                    | "venv"
+                    | "__pycache__"
+                    | ".next"
+                    | "dist"
+                    | "build"
+            ) {
                 continue;
             }
             if p.is_dir() {
+                // Allow scanning `.github` / `.claude` / `.gemini` / `.cursor` / `.codex` for AI markdown rules!
+                let allow_dot_dir = matches!(
+                    name_lower.as_str(),
+                    ".github" | ".claude" | ".gemini" | ".cursor" | ".codex" | ".agent" | ".agents"
+                );
+                if name.starts_with('.') && !allow_dot_dir {
+                    continue;
+                }
                 visit(root, &p, depth + 1, out);
             } else if p.is_file() {
                 let ext = p
@@ -971,7 +1272,12 @@ pub fn scan_markdown_folder(dir: &Path) -> Vec<MarkdownDocSummary> {
                     .and_then(|e| e.to_str())
                     .unwrap_or("")
                     .to_ascii_lowercase();
-                if ext != "md" && ext != "mdx" && ext != "markdown" {
+                let is_md_or_rule = ext == "md"
+                    || ext == "mdx"
+                    || ext == "markdown"
+                    || name_lower == ".cursorrules"
+                    || name_lower == ".windsurfrules";
+                if !is_md_or_rule {
                     continue;
                 }
                 let Ok(meta) = fs::metadata(&p) else { continue };
@@ -984,6 +1290,8 @@ pub fn scan_markdown_folder(dir: &Path) -> Vec<MarkdownDocSummary> {
                     .unwrap_or(&p)
                     .to_string_lossy()
                     .replace('\\', "/");
+                let rel_lower = rel_name.to_ascii_lowercase();
+                let role = classify_markdown_role(&rel_lower, &name_lower);
                 let mut title = name.to_string();
                 let mut tasks_open = 0usize;
                 let mut tasks_done = 0usize;
@@ -1025,6 +1333,7 @@ pub fn scan_markdown_folder(dir: &Path) -> Vec<MarkdownDocSummary> {
                     path: p,
                     rel_name,
                     title,
+                    role,
                     words,
                     tasks_open,
                     tasks_done,
@@ -1035,13 +1344,15 @@ pub fn scan_markdown_folder(dir: &Path) -> Vec<MarkdownDocSummary> {
         }
     }
     visit(dir, dir, 0, &mut out);
+    // Prioritize AI instruction/skill/prompt Markdown first, then README, then Docs
+    out.sort_by(|a, b| a.role.cmp(&b.role).then_with(|| a.rel_name.cmp(&b.rel_name)));
     out
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WorkspaceBlueprint {
     McpWorkspace,
-    KnowledgeVault,
+    SecretSafeEnv,
     MarkdownDocs,
     PythonAiEnv,
     RustProject,
@@ -1052,7 +1363,7 @@ pub enum WorkspaceBlueprint {
 
 pub const ALL_BLUEPRINTS: [WorkspaceBlueprint; 8] = [
     WorkspaceBlueprint::McpWorkspace,
-    WorkspaceBlueprint::KnowledgeVault,
+    WorkspaceBlueprint::SecretSafeEnv,
     WorkspaceBlueprint::MarkdownDocs,
     WorkspaceBlueprint::PythonAiEnv,
     WorkspaceBlueprint::RustProject,
@@ -1065,8 +1376,8 @@ impl WorkspaceBlueprint {
     pub fn label(self) -> &'static str {
         match self {
             WorkspaceBlueprint::McpWorkspace => "MCP & Agent Workspace",
-            WorkspaceBlueprint::KnowledgeVault => "Knowledge Vault (Obsidian / Logseq)",
-            WorkspaceBlueprint::MarkdownDocs => "Markdown Docs + Auto-Index",
+            WorkspaceBlueprint::SecretSafeEnv => "Secret-Safe Env & .gitignore",
+            WorkspaceBlueprint::MarkdownDocs => "AI Markdown Docs + Auto-Index",
             WorkspaceBlueprint::PythonAiEnv => "Python / AI Environment",
             WorkspaceBlueprint::RustProject => "Rust Project (Cargo)",
             WorkspaceBlueprint::NodeTypeScript => "Node / TypeScript App",
@@ -1078,13 +1389,13 @@ impl WorkspaceBlueprint {
     pub fn summary(self) -> &'static str {
         match self {
             WorkspaceBlueprint::McpWorkspace => {
-                "Creates .mcp.json, AGENTS.md, CLAUDE.md, tools/, resources/ & skills/ for MCP + MCPFS"
+                "Creates .mcp.json, AGENTS.md, CLAUDE.md, tools/, resources/ & skills/ for MCP + MCPFS/mcpmount"
             }
-            WorkspaceBlueprint::KnowledgeVault => {
-                "Creates .obsidian/, Home.md, 00-Inbox..03-Resources, Templates/ & Attachments/"
+            WorkspaceBlueprint::SecretSafeEnv => {
+                "Creates .env.example & shields .env / *.pem / *.key / secrets.json in .gitignore for safe Git & AI workflows"
             }
             WorkspaceBlueprint::MarkdownDocs => {
-                "Creates README.md, docs/, notes/ and scans existing .md files into docs/INDEX.md"
+                "Creates AGENTS.md, README.md, docs/ and scans workspace .md files into docs/INDEX.md"
             }
             WorkspaceBlueprint::PythonAiEnv => {
                 "Creates pyproject.toml, requirements.txt, src/main.py, notebooks/, models/ & data/"
@@ -1188,43 +1499,15 @@ pub fn scaffold_workspace_blueprint(
                 created += 1;
             }
         }
-        WorkspaceBlueprint::KnowledgeVault => {
-            for sub in [
-                ".obsidian",
-                "00-Inbox",
-                "01-Notes",
-                "02-Projects",
-                "03-Resources",
-                "Templates",
-                "Attachments",
-            ] {
-                fs::create_dir_all(target_dir.join(sub))
-                    .map_err(|e| format!("mkdir {sub}: {e}"))?;
-            }
+        WorkspaceBlueprint::SecretSafeEnv => {
             if write_if_missing(
-                &target_dir.join(".obsidian").join("app.json"),
-                "{\n  \"attachmentFolderPath\": \"Attachments\",\n  \"newFileLocation\": \"folder\",\n  \"newFileFolderPath\": \"00-Inbox\",\n  \"useMarkdownLinks\": false\n}\n",
+                &target_dir.join(".env.example"),
+                "# Safe template — commit this file, NEVER commit .env\nOPENAI_API_KEY=\nANTHROPIC_API_KEY=\nGEMINI_API_KEY=\nGITHUB_TOKEN=\n",
             )? {
                 created += 1;
             }
-            if write_if_missing(
-                &target_dir.join("Home.md"),
-                &format!("---\ntags: [vault, index]\n---\n\n# {folder_name} Vault\n\n- [[00-Inbox/Start Here]]\n- [[01-Notes/Ideas]]\n- [[02-Projects/Roadmap]]\n- [[Templates/Daily Note]]\n"),
-            )? {
-                created += 1;
-            }
-            if write_if_missing(
-                &target_dir.join("00-Inbox").join("Start Here.md"),
-                "---\ntags: [inbox]\n---\n\n# Start Here\n\n- [ ] Capture first note\n- [ ] Link related topics with `[[WikiLinks]]`\n- [ ] Explore vault voxels in VEXPL\n",
-            )? {
-                created += 1;
-            }
-            if write_if_missing(
-                &target_dir.join("Templates").join("Daily Note.md"),
-                "---\ntags: [daily]\n---\n\n# Daily Note\n\n## Focus\n- [ ] \n\n## Notes\n-\n",
-            )? {
-                created += 1;
-            }
+            let _ = crate::vault::shield_gitignore(target_dir)?;
+            created += 1;
         }
         WorkspaceBlueprint::MarkdownDocs => {
             for sub in ["docs", "notes"] {
@@ -1401,10 +1684,14 @@ pub struct AiEcosystemSnapshot {
     pub mcp_servers: Vec<DiscoveredMcpServer>,
     pub mcpfs_fuse_bin: Option<PathBuf>,
     pub mcpfs_virtio_bin: Option<PathBuf>,
+    pub winfsp_installed: bool,
+    pub mcpmount_bin: Option<PathBuf>,
 }
 
-pub fn scan_ai_ecosystem_blocking() -> AiEcosystemSnapshot {
+pub fn scan_ai_ecosystem_blocking(config_dir: &Path) -> AiEcosystemSnapshot {
     let (mcpfs_fuse_bin, mcpfs_virtio_bin) = detect_mcpfs_binaries();
+    let winfsp_installed = detect_winfsp_installed();
+    let mcpmount_bin = detect_mcpmount_binary(config_dir);
     AiEcosystemSnapshot {
         ides: detect_ides(),
         markdown_apps: detect_markdown_apps(),
@@ -1413,5 +1700,7 @@ pub fn scan_ai_ecosystem_blocking() -> AiEcosystemSnapshot {
         mcp_servers: discover_mcp_servers(),
         mcpfs_fuse_bin,
         mcpfs_virtio_bin,
+        winfsp_installed,
+        mcpmount_bin,
     }
 }

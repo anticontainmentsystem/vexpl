@@ -1,16 +1,18 @@
 use std::fs;
-use std::io::Write;
+use std::io::{BufRead, BufReader, Write};
 use std::os::windows::fs::MetadataExt;
 use std::os::windows::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::Sender;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::Duration;
 use voxel_core::classifier::map_mime_str;
+use voxel_core::integrations::{detect_mcpmount_binary, detect_winfsp_installed};
 use voxel_core::platform::{
     FerryPeer, FolderProperties, PlatformAdapter, RustyFilesRecentFolder, SymlinkInspection,
-    TerminalKind,
+    TerminalKind, VirtualFolderSpec, VirtualMountEntry,
 };
 use voxel_core::scanner::Category;
 use winreg::enums::{HKEY_CLASSES_ROOT, HKEY_CURRENT_USER};
@@ -24,7 +26,40 @@ const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x0000_0010;
 const FILE_ATTRIBUTE_ARCHIVE: u32 = 0x0000_0020;
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
 
-struct WindowsPlatform;
+struct ActiveMcpMount {
+    pid: u32,
+    mount_point: PathBuf,
+    source_desc: String,
+    mcpmount_exe: PathBuf,
+    child: Child,
+}
+
+struct WindowsPlatform {
+    mcpmount_sessions: Mutex<Vec<ActiveMcpMount>>,
+}
+
+impl WindowsPlatform {
+    fn new() -> Self {
+        Self {
+            mcpmount_sessions: Mutex::new(Vec::new()),
+        }
+    }
+}
+
+impl Drop for WindowsPlatform {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.mcpmount_sessions.lock() {
+            for mut s in guard.drain(..) {
+                let _ = Command::new(&s.mcpmount_exe)
+                    .args(["unmount", &s.pid.to_string()])
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .output();
+                let _ = s.child.kill();
+                let _ = s.child.wait();
+            }
+        }
+    }
+}
 
 impl PlatformAdapter for WindowsPlatform {
     fn os_name(&self) -> &'static str {
@@ -818,6 +853,309 @@ impl PlatformAdapter for WindowsPlatform {
         Ok("Removed 'Open in VEXPL' context menu entry".to_string())
     }
 
+    fn supports_virtual_folders(&self) -> bool {
+        true
+    }
+
+    fn list_virtual_mounts(&self) -> Vec<VirtualMountEntry> {
+        let mut out = Vec::new();
+        if let Ok(mut guard) = self.mcpmount_sessions.lock() {
+            guard.retain_mut(|s| match s.child.try_wait() {
+                Ok(Some(_)) => false,
+                _ => true,
+            });
+            for s in guard.iter() {
+                out.push(VirtualMountEntry {
+                    mount_point: s.mount_point.clone(),
+                    fs_type: format!("mcpmount/winfsp (PID {})", s.pid),
+                    source: s.source_desc.clone(),
+                    badge: "MCPMOUNT".to_string(),
+                });
+            }
+        }
+        out
+    }
+
+    fn detect_mount_badge(&self, path: &Path) -> Option<String> {
+        let norm = strip_win_verbatim(path)
+            .to_string_lossy()
+            .to_ascii_lowercase();
+        if let Ok(guard) = self.mcpmount_sessions.lock() {
+            for s in guard.iter() {
+                let mp = strip_win_verbatim(&s.mount_point)
+                    .to_string_lossy()
+                    .to_ascii_lowercase();
+                let mp_trim = mp.trim_end_matches('\\');
+                let norm_trim = norm.trim_end_matches('\\');
+                if norm_trim == mp_trim || norm.starts_with(&format!("{mp_trim}\\")) {
+                    return Some("MCPMOUNT".to_string());
+                }
+            }
+        }
+        None
+    }
+
+    fn create_virtual_folder(&self, spec: VirtualFolderSpec) -> Result<String, String> {
+        match spec {
+            VirtualFolderSpec::McpmountWinFsp {
+                mount_point,
+                server_name,
+                server_target,
+                server_args,
+                is_remote_url,
+            } => {
+                if !detect_winfsp_installed() {
+                    return Err(
+                        "WinFsp 2.x runtime is not installed. Click 'Install WinFsp (winget)' in the AI & Agents tab first."
+                            .to_string(),
+                    );
+                }
+                let cfg_dir = self.config_dir();
+                let Some(mcpmount_exe) = detect_mcpmount_binary(&cfg_dir) else {
+                    return Err(
+                        "mcpmount.exe (+ companion mcpfs.exe) not found. Click 'Download mcpmount' in the AI & Agents tab first."
+                            .to_string(),
+                    );
+                };
+
+                let target_clean = server_target.trim();
+                if target_clean.is_empty() {
+                    return Err("Enter an MCP server URL or local stdio command.".to_string());
+                }
+
+                // Normalize Windows drive letter (`M` / `M:` / `M:\`) vs new NTFS folder path
+                let raw_mp = mount_point.to_string_lossy().trim().to_string();
+                if raw_mp.is_empty() {
+                    return Err(
+                        "Enter a free drive letter (e.g. M:) or a new NTFS folder path."
+                            .to_string(),
+                    );
+                }
+                let (cli_mp, check_mp) = {
+                    let bytes = raw_mp.as_bytes();
+                    let is_drive = (bytes.len() == 1 && bytes[0].is_ascii_alphabetic())
+                        || (bytes.len() == 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':')
+                        || (bytes.len() == 3
+                            && bytes[0].is_ascii_alphabetic()
+                            && bytes[1] == b':'
+                            && (bytes[2] == b'\\' || bytes[2] == b'/'));
+                    if is_drive {
+                        let ch = (bytes[0] as char).to_ascii_uppercase();
+                        (format!("{ch}:"), PathBuf::from(format!("{ch}:\\")))
+                    } else {
+                        let p = PathBuf::from(&raw_mp);
+                        if p.exists() {
+                            return Err(format!(
+                                "For WinFsp folder mounts, {} must NOT exist yet (WinFsp creates and removes it automatically). Pick a new folder name or a free drive letter like M:.",
+                                p.display()
+                            ));
+                        }
+                        if let Some(parent) = p.parent() {
+                            if !parent.as_os_str().is_empty() && !parent.exists() {
+                                fs::create_dir_all(parent).map_err(|e| {
+                                    format!("Could not create parent {}: {e}", parent.display())
+                                })?;
+                            }
+                        }
+                        (raw_mp.clone(), p)
+                    }
+                };
+
+                if check_mp.exists() {
+                    return Err(format!(
+                        "Mount target {} is already in use — choose a different drive letter or folder.",
+                        check_mp.display()
+                    ));
+                }
+
+                let mut cmd = Command::new(&mcpmount_exe);
+                cmd.arg("mount");
+                let source_desc = if is_remote_url {
+                    cmd.arg(target_clean).arg(&cli_mp);
+                    target_clean.to_string()
+                } else {
+                    let safe_name: String = server_name
+                        .trim()
+                        .chars()
+                        .map(|c| {
+                            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                                c
+                            } else {
+                                '-'
+                            }
+                        })
+                        .collect();
+                    let safe_name = if safe_name.is_empty() {
+                        "local".to_string()
+                    } else {
+                        safe_name
+                    };
+                    cmd.arg(&cli_mp)
+                        .arg("--server")
+                        .arg(&safe_name)
+                        .arg("stdio://")
+                        .arg("--command")
+                        .arg(target_clean);
+                    for a in &server_args {
+                        if !a.is_empty() {
+                            cmd.arg(a);
+                        }
+                    }
+                    if server_args.is_empty() {
+                        format!("stdio://{target_clean}")
+                    } else {
+                        format!("stdio://{target_clean} {}", server_args.join(" "))
+                    }
+                };
+
+                // Drain stderr on a dedicated thread so unread pipes never block mcpmount (per Xopoko/mcpmount docs)
+                let mut child = cmd
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::piped())
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .spawn()
+                    .map_err(|e| format!("Failed starting mcpmount.exe: {e}"))?;
+
+                let pid = child.id();
+                let diag_buf = Arc::new(Mutex::new(String::new()));
+                if let Some(stderr) = child.stderr.take() {
+                    let diag_clone = Arc::clone(&diag_buf);
+                    thread::spawn(move || {
+                        let reader = BufReader::new(stderr);
+                        for line in reader.lines().map_while(Result::ok) {
+                            if let Ok(mut d) = diag_clone.lock() {
+                                if d.len() < 2048 {
+                                    if !d.is_empty() {
+                                        d.push('\n');
+                                    }
+                                    d.push_str(line.trim());
+                                }
+                            }
+                        }
+                    });
+                }
+
+                // Wait up to 6s for the WinFsp volume to appear (or fail fast if mcpmount exits with an error)
+                let mut mounted = false;
+                for _ in 0..30 {
+                    if let Ok(Some(status)) = child.try_wait() {
+                        let diag = diag_buf
+                            .lock()
+                            .map(|d| d.trim().to_string())
+                            .unwrap_or_default();
+                        return Err(if diag.is_empty() {
+                            format!("mcpmount exited early ({status})")
+                        } else {
+                            format!("mcpmount failed: {diag}")
+                        });
+                    }
+                    if check_mp.exists() {
+                        mounted = true;
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(200));
+                }
+
+                if !mounted {
+                    let _ = Command::new(&mcpmount_exe)
+                        .args(["unmount", &pid.to_string()])
+                        .creation_flags(CREATE_NO_WINDOW)
+                        .output();
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let diag = diag_buf
+                        .lock()
+                        .map(|d| d.trim().to_string())
+                        .unwrap_or_default();
+                    return Err(if diag.is_empty() {
+                        format!(
+                            "Timed out waiting for {} to mount (check MCP server reachability and WinFsp service).",
+                            check_mp.display()
+                        )
+                    } else {
+                        format!("mcpmount did not become ready: {diag}")
+                    });
+                }
+
+                if let Ok(mut guard) = self.mcpmount_sessions.lock() {
+                    guard.push(ActiveMcpMount {
+                        pid,
+                        mount_point: check_mp.clone(),
+                        source_desc: source_desc.clone(),
+                        mcpmount_exe,
+                        child,
+                    });
+                }
+
+                Ok(format!(
+                    "Mounted MCP server ({source_desc}) at {} via mcpmount/WinFsp (PID {pid})",
+                    check_mp.display()
+                ))
+            }
+            _ => Err(
+                "This virtual folder mode requires Linux (FUSE / virtio-fs). On Windows, use mcpmount (WinFsp)."
+                    .to_string(),
+            ),
+        }
+    }
+
+    fn unmount_virtual_folder(&self, mount_point: &Path) -> Result<String, String> {
+        let target_norm = strip_win_verbatim(mount_point)
+            .to_string_lossy()
+            .to_ascii_lowercase()
+            .trim_end_matches('\\')
+            .to_string();
+
+        let removed = if let Ok(mut guard) = self.mcpmount_sessions.lock() {
+            if let Some(pos) = guard.iter().position(|s| {
+                strip_win_verbatim(&s.mount_point)
+                    .to_string_lossy()
+                    .to_ascii_lowercase()
+                    .trim_end_matches('\\')
+                    == target_norm
+            }) {
+                Some(guard.remove(pos))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        let Some(mut session) = removed else {
+            return Err(format!(
+                "No active VEXPL mcpmount session found for {}",
+                mount_point.display()
+            ));
+        };
+
+        // Graceful stop via `mcpmount unmount <PID>` first (per Xopoko/mcpmount docs)
+        let _ = Command::new(&session.mcpmount_exe)
+            .args(["unmount", &session.pid.to_string()])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output();
+
+        let mut exited = false;
+        for _ in 0..10 {
+            if matches!(session.child.try_wait(), Ok(Some(_))) {
+                exited = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(150));
+        }
+        if !exited {
+            let _ = session.child.kill();
+            let _ = session.child.wait();
+        }
+
+        Ok(format!(
+            "Unmounted {} (PID {})",
+            session.mount_point.display(),
+            session.pid
+        ))
+    }
+
     fn copy_to_clipboard(&self, text: &str) {
         if let Ok(mut child) = Command::new("clip.exe")
             .stdin(Stdio::piped())
@@ -874,11 +1212,22 @@ impl PlatformAdapter for WindowsPlatform {
     }
 
     fn open_terminal_with_command(&self, dir: &Path, command: &str) -> Result<(), String> {
-        let dir_s = dir.to_string_lossy().to_string();
+        let dir_s = strip_win_verbatim(dir).to_string_lossy().to_string();
         let escaped_dir = dir_s.replace('\'', "''");
-        let ps_cmd = format!("Set-Location -LiteralPath '{escaped_dir}'; {command}");
+        let ps_script = format!("Set-Location -LiteralPath '{escaped_dir}'\n{command}");
+        let encoded = encode_powershell_utf16le_base64(&ps_script);
+
+        // Using -EncodedCommand avoids Windows Terminal (wt.exe) splitting `;` into tabs
+        // and prevents any path/quote escaping failures!
         let wt_res = Command::new("wt.exe")
-            .args(["-d", &dir_s, "powershell.exe", "-NoExit", "-Command", &ps_cmd])
+            .args([
+                "-d",
+                &dir_s,
+                "powershell.exe",
+                "-NoExit",
+                "-EncodedCommand",
+                &encoded,
+            ])
             .spawn();
         if wt_res.is_ok() {
             return Ok(());
@@ -887,10 +1236,11 @@ impl PlatformAdapter for WindowsPlatform {
             .args([
                 "/C",
                 "start",
+                "",
                 "powershell.exe",
                 "-NoExit",
-                "-Command",
-                &ps_cmd,
+                "-EncodedCommand",
+                &encoded,
             ])
             .creation_flags(CREATE_NO_WINDOW)
             .spawn()
@@ -1338,6 +1688,34 @@ fn open_windows_terminal_admin_in(dir: &Path) {
         .spawn();
 }
 
+fn encode_powershell_utf16le_base64(script: &str) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut bytes = Vec::with_capacity(script.len() * 2);
+    for unit in script.encode_utf16() {
+        bytes.extend_from_slice(&unit.to_le_bytes());
+    }
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
+        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((n >> 6) & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(n & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
 fn main() {
-    voxel_core::run_app(Arc::new(WindowsPlatform));
+    voxel_core::run_app(Arc::new(WindowsPlatform::new()));
 }

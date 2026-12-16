@@ -77,6 +77,14 @@ pub enum VirtualFolderSpec {
         mount_point: PathBuf,
         tag: String,
     },
+    /// Windows native MCP filesystem via Xopoko/mcpmount + WinFsp 2.x (`mcpmount.exe mount ...`)
+    McpmountWinFsp {
+        mount_point: PathBuf,
+        server_name: String,
+        server_target: String,
+        server_args: Vec<String>,
+        is_remote_url: bool,
+    },
     /// User-space virtual folder populated with symlinks to chosen source folders/files
     SymlinkCollection {
         folder_path: PathBuf,

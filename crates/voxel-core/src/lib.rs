@@ -1,3 +1,4 @@
+pub mod agent_bridge;
 pub mod archives;
 pub mod cache;
 pub mod classifier;
@@ -9,6 +10,7 @@ pub mod scene;
 pub mod settings;
 pub mod textures;
 pub mod ui;
+pub mod vault;
 
 use bevy::app::AppExit;
 use bevy::core_pipeline::bloom::Bloom;
@@ -39,6 +41,9 @@ struct InitialWindowLayoutState {
     first_applied: bool,
     done: bool,
 }
+
+#[derive(Resource)]
+pub struct AgentBridgeResource(pub agent_bridge::AgentBridgeHandle);
 
 #[derive(Resource)]
 struct FsUpdateReceiver(Mutex<Receiver<FsUpdate>>);
@@ -94,6 +99,7 @@ pub fn run_app(platform: Arc<dyn PlatformAdapter>) {
         app_settings.cache_exit_policy,
     );
     let hotkey_store = HotkeyStore::from_config_dir(&cfg_dir);
+    let agent_bridge = agent_bridge::spawn_agent_bridge(platform.os_name(), cfg_dir.clone());
 
     let live_fs = LiveFsService::spawn(initial_root.clone(), false, true, platform.clone());
 
@@ -137,6 +143,7 @@ pub fn run_app(platform: Arc<dyn PlatformAdapter>) {
             brightness: 550.0,
         })
         .insert_resource(PlatformHandle(platform))
+        .insert_resource(AgentBridgeResource(agent_bridge))
         .insert_resource(FsUpdateReceiver(Mutex::new(live_fs.rx)))
         .insert_resource(FsCommandSender(live_fs.cmd_tx))
         .insert_resource(world_state)
