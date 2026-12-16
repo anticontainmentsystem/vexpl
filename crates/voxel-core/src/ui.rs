@@ -140,6 +140,7 @@ pub struct UiState {
     // Right-Side Guides, Notifications & Inline Minimap
     pub right_panel_open: bool,
     pub live_watch_paused: bool,
+    pub show_controls_widget: bool,
     pub show_legend: bool,
     pub show_notifications: bool,
     pub notifications: VecDeque<NotificationEntry>,
@@ -371,6 +372,7 @@ impl UiState {
             folder_props: FolderProperties::default(),
             right_panel_open: true,
             live_watch_paused: false,
+            show_controls_widget: true,
             show_legend: true,
             show_notifications: true,
             notifications,
@@ -1634,6 +1636,54 @@ pub fn render_hud_system(
                         pending_actions.push(Action::ToggleLegend);
                         m.close_menu();
                     }
+                    m.separator();
+                    if m.button(if ui.show_controls_widget {
+                        "☑ Live Controls Widget (Right)"
+                    } else {
+                        "☐ Live Controls Widget (Right)"
+                    })
+                    .clicked()
+                    {
+                        ui.show_controls_widget = !ui.show_controls_widget;
+                        if ui.show_controls_widget {
+                            ui.right_panel_open = true;
+                        }
+                        m.close_menu();
+                    }
+                    if m.button(if ui.show_telemetry_terminal {
+                        "☑ Live Telemetry Console"
+                    } else {
+                        "☐ Live Telemetry Console"
+                    })
+                    .clicked()
+                    {
+                        ui.show_telemetry_terminal = !ui.show_telemetry_terminal;
+                        m.close_menu();
+                    }
+                    if m.button(if state.follow_ai_camera {
+                        "☑ Follow AI Camera"
+                    } else {
+                        "☐ Follow AI Camera"
+                    })
+                    .clicked()
+                    {
+                        state.follow_ai_camera = !state.follow_ai_camera;
+                        m.close_menu();
+                    }
+                    if m.button(if state.auto_turn_face {
+                        "☑ Auto-Turn Voxel Face on Activity"
+                    } else {
+                        "☐ Auto-Turn Voxel Face on Activity"
+                    })
+                    .clicked()
+                    {
+                        state.auto_turn_face = !state.auto_turn_face;
+                        m.close_menu();
+                    }
+                    if m.button("⚙ Watchdog Manager…").clicked() {
+                        ui.show_watchdog_manager = true;
+                        m.close_menu();
+                    }
                     if m.button(if ui.show_notifications {
                         "☑ Notifications Feed (Right)"
                     } else {
@@ -2569,175 +2619,14 @@ pub fn render_hud_system(
                     }
 
                     let unack_wd = state.watchdog.unacknowledged_count();
-                    let wd_btn_lbl = if unack_wd > 0 {
-                        format!("⚠ Watchdog ({unack_wd})")
-                    } else {
-                        "⚙ Watchdog".to_string()
-                    };
-                    let wd_btn = egui::Button::new(
-                        egui::RichText::new(wd_btn_lbl)
-                            .strong()
-                            .color(if unack_wd > 0 {
-                                c32(254, 226, 226, 255)
-                            } else {
-                                c32(203, 213, 225, 255)
-                            }),
-                    )
-                    .fill(if unack_wd > 0 {
-                        c32(185, 28, 28, 175)
-                    } else if ui.show_watchdog_manager {
-                        c32(249, 115, 22, 65)
-                    } else {
-                        c32(30, 41, 59, 195)
-                    })
-                    .stroke(egui::Stroke::new(
-                        1.0_f32,
-                        if unack_wd > 0 {
-                            c32(248, 113, 113, 220)
-                        } else {
-                            c32(148, 163, 184, 95)
-                        },
-                    ));
-                    if right
-                        .add(wd_btn)
-                        .on_hover_text("Open Root-Up Watchdog Manager (sensitive files, permissions, multi-agent collisions, hotspots & protected folders)")
-                        .clicked()
-                    {
-                        ui.show_watchdog_manager = !ui.show_watchdog_manager;
-                    }
-
-                    let log_btn = egui::Button::new(
-                        egui::RichText::new("■ Log")
-                            .strong()
-                            .color(if ui.show_telemetry_terminal {
-                                c32(127, 227, 181, 255)
-                            } else {
-                                c32(148, 163, 184, 255)
-                            }),
-                    )
-                    .fill(if ui.show_telemetry_terminal {
-                        c32(127, 227, 181, 48)
-                    } else {
-                        c32(30, 41, 59, 195)
-                    })
-                    .stroke(egui::Stroke::new(
-                        1.0_f32,
-                        if ui.show_telemetry_terminal {
-                            c32(127, 227, 181, 155)
-                        } else {
-                            c32(148, 163, 184, 80)
-                        },
-                    ));
-                    if right
-                        .add(log_btn)
-                        .on_hover_text("Toggle VEXPL Live Telemetry Terminal (OS disk + multi-agent truth feed)")
-                        .clicked()
-                    {
-                        ui.show_telemetry_terminal = !ui.show_telemetry_terminal;
-                    }
-
-                    let auto_face_btn = egui::Button::new(
-                        egui::RichText::new("↻ Auto-Face")
-                            .size(10.5)
-                            .color(if state.auto_turn_face {
-                                c32(253, 230, 138, 255)
-                            } else {
-                                c32(148, 163, 184, 255)
-                            }),
-                    )
-                    .fill(if state.auto_turn_face {
-                        c32(245, 158, 11, 68)
-                    } else {
-                        c32(30, 41, 59, 185)
-                    });
-                    if right
-                        .add(auto_face_btn)
-                        .on_hover_text(
-                            "Auto-turn the focused voxel to match incoming events (Create->Left, Edit->Right, Delete/Perm->Back)",
-                        )
-                        .clicked()
-                    {
-                        state.auto_turn_face = !state.auto_turn_face;
-                    }
-
-                    let follow_ai_btn = egui::Button::new(
-                        egui::RichText::new("⌖ Follow AI")
-                            .size(10.5)
-                            .color(if state.follow_ai_camera {
-                                c32(233, 213, 255, 255)
-                            } else {
-                                c32(148, 163, 184, 255)
-                            }),
-                    )
-                    .fill(if state.follow_ai_camera {
-                        c32(192, 132, 252, 78)
-                    } else {
-                        c32(30, 41, 59, 185)
-                    });
-                    if right
-                        .add(follow_ai_btn)
-                        .on_hover_text(
-                            "Smoothly glide the 3D camera along the pipes to whichever folder a connected AI agent is working in",
-                        )
-                        .clicked()
-                    {
-                        state.follow_ai_camera = !state.follow_ai_camera;
-                    }
-
-                    let vault_btn = egui::Button::new(
-                        egui::RichText::new("■ Vault")
-                            .strong()
-                            .color(c32(253, 230, 138, 255)),
-                    )
-                    .fill(if ui.drawer_open && ui.drawer_tab == DrawerTab::Vault {
-                        c32(245, 158, 11, 78)
-                    } else {
-                        c32(245, 158, 11, 28)
-                    })
-                    .stroke(egui::Stroke::new(1.0_f32, c32(245, 158, 11, 150)));
-                    if right
-                        .add(vault_btn)
-                        .on_hover_text("Open Encrypted Secrets Vault (Git, .env, AI API keys & .gitignore leak guard)")
-                        .clicked()
-                    {
-                        if ui.drawer_open && ui.drawer_tab == DrawerTab::Vault {
-                            ui.drawer_open = false;
-                        } else {
-                            ui.drawer_open = true;
-                            ui.drawer_tab = DrawerTab::Vault;
-                        }
-                    }
-
-                    let md_btn = egui::Button::new(
-                        egui::RichText::new("■ MD")
-                            .strong()
-                            .color(c32(217, 249, 157, 255)),
-                    )
-                    .fill(if ui.drawer_open && ui.drawer_tab == DrawerTab::Markdown {
-                        c32(163, 230, 53, 72)
-                    } else {
-                        c32(163, 230, 53, 26)
-                    })
-                    .stroke(egui::Stroke::new(1.0_f32, c32(163, 230, 53, 145)));
-                    if right
-                        .add(md_btn)
-                        .on_hover_text("Open AI Markdown Scanner, Viewer & Editor (AGENTS.md, CLAUDE.md, SKILL.md, docs)")
-                        .clicked()
-                    {
-                        if ui.drawer_open && ui.drawer_tab == DrawerTab::Markdown {
-                            ui.drawer_open = false;
-                        } else {
-                            ui.drawer_open = true;
-                            ui.drawer_tab = DrawerTab::Markdown;
-                        }
-                    }
-
                     let ai_live_cnt = ui
                         .registered_agents
                         .iter()
                         .filter(|a| a.connected_live)
                         .count();
-                    let ai_label = if ai_live_cnt > 0 {
+                    let ai_label = if unack_wd > 0 {
+                        format!("⚡ AI · ⚠{unack_wd}")
+                    } else if ai_live_cnt > 0 {
                         format!("⚡ AI ({ai_live_cnt})")
                     } else {
                         "⚡ AI".to_string()
@@ -2745,17 +2634,35 @@ pub fn render_hud_system(
                     let ai_btn = egui::Button::new(
                         egui::RichText::new(ai_label)
                             .strong()
-                            .color(c32(233, 213, 255, 255)),
+                            .color(if unack_wd > 0 {
+                                c32(254, 226, 226, 255)
+                            } else {
+                                c32(233, 213, 255, 255)
+                            }),
                     )
-                    .fill(if ui.drawer_open && ui.drawer_tab == DrawerTab::AiHub {
+                    .fill(if unack_wd > 0 {
+                        c32(185, 28, 28, 165)
+                    } else if ui.drawer_open
+                        && matches!(
+                            ui.drawer_tab,
+                            DrawerTab::AiHub | DrawerTab::Markdown | DrawerTab::Vault
+                        )
+                    {
                         c32(192, 132, 252, 78)
                     } else {
                         c32(192, 132, 252, 30)
                     })
-                    .stroke(egui::Stroke::new(1.0_f32, c32(192, 132, 252, 160)));
+                    .stroke(egui::Stroke::new(
+                        1.0_f32,
+                        if unack_wd > 0 {
+                            c32(248, 113, 113, 215)
+                        } else {
+                            c32(192, 132, 252, 160)
+                        },
+                    ));
                     if right
                         .add(ai_btn)
-                        .on_hover_text("Open AI Agent Onboarding Bridge, Live Pipe Activity & MCP Mounts")
+                        .on_hover_text("Open Left Ops → AI & MCP, Markdown Scanner & Secrets Vault")
                         .clicked()
                     {
                         if ui.drawer_open && ui.drawer_tab == DrawerTab::AiHub {
@@ -2764,22 +2671,6 @@ pub fn render_hud_system(
                             ui.drawer_open = true;
                             ui.drawer_tab = DrawerTab::AiHub;
                         }
-                    }
-
-                    let create_btn = egui::Button::new("+ Create").fill(
-                        if ui.drawer_open && ui.drawer_tab == DrawerTab::Create {
-                            c32(52, 211, 153, 68)
-                        } else {
-                            c32(30, 41, 59, 195)
-                        },
-                    );
-                    if right
-                        .add(create_btn)
-                        .on_hover_text("Open Left Ops → Create Sibling Folders & Files (Ctrl+N)")
-                        .clicked()
-                    {
-                        ui.drawer_open = true;
-                        ui.drawer_tab = DrawerTab::Create;
                     }
 
                     let files_btn = egui::Button::new(format!(
@@ -2804,79 +2695,10 @@ pub fn render_hud_system(
                         }
                     }
 
-                    let sym_btn = egui::Button::new(if state.include_symlinks {
-                        "↪ Links: On"
-                    } else {
-                        "↪ Links: Off"
-                    })
-                    .fill(if state.include_symlinks {
-                        c32(34, 211, 238, 52)
-                    } else {
-                        c32(30, 41, 59, 195)
-                    });
-                    if right
-                        .add(sym_btn)
-                        .on_hover_text("Toggle symlinks / junctions visibility (Y)")
-                        .clicked()
-                    {
-                        state.include_symlinks = !state.include_symlinks;
-                        if state.tree.is_none() {
-        state.first_scan_started_at = Some(now);
-        state.onboarding_swoosh = 0.0;
-    }
-    state.is_scanning = true;
-                        let _ = fs_cmd.0.send(WatcherCommand::Rescan {
-                            include_system: state.include_system,
-                            include_symlinks: state.include_symlinks,
-                        });
-                    }
-
-                    let sys_btn = egui::Button::new(if state.include_system {
-                        "Sys Dirs: Shown"
-                    } else {
-                        "Sys Dirs: Hidden"
-                    })
-                    .fill(if state.include_system {
-                        c32(56, 189, 248, 60)
-                    } else {
-                        c32(30, 41, 59, 195)
-                    });
-                    if right
-                        .add(sys_btn)
-                        .on_hover_text("Toggle .git, node_modules, .venv, target, __pycache__")
-                        .clicked()
-                    {
-                        state.include_system = !state.include_system;
-                        if state.tree.is_none() {
-        state.first_scan_started_at = Some(now);
-        state.onboarding_swoosh = 0.0;
-    }
-    state.is_scanning = true;
-                        let _ = fs_cmd.0.send(WatcherCommand::Rescan {
-                            include_system: state.include_system,
-                            include_symlinks: state.include_symlinks,
-                        });
-                    }
-
-                    let mode_btn = egui::Button::new(if state.direct_only {
-                        "Front: Direct"
-                    } else {
-                        "Front: Subtree"
-                    });
-                    if right
-                        .add(mode_btn)
-                        .on_hover_text("Switch Front face counts between Subtree total vs Direct files only")
-                        .clicked()
-                    {
-                        state.direct_only = !state.direct_only;
-                        tex_cache.clear(&mut images);
-                        state.needs_rebuild = true;
-                    }
-
                     // Search box
                     let search_resp = right.add(
                         egui::TextEdit::singleline(&mut ui.search_query)
-                            .desired_width(190.0)
+                            .desired_width(195.0)
                             .hint_text("Search folders & files… (Ctrl+F)"),
                     );
                     if ui.request_focus_search {
@@ -3037,6 +2859,9 @@ pub fn render_hud_system(
                 panel.add_space(6.0);
                 // Compact widget visibility toggles (matching Left Panel tab style)
                 panel.horizontal_wrapped(|t| {
+                    if t.selectable_label(ui.show_controls_widget, "⚙ Controls").clicked() {
+                        ui.show_controls_widget = !ui.show_controls_widget;
+                    }
                     if t.selectable_label(ui.show_legend, "■ Guide").clicked() {
                         ui.show_legend = !ui.show_legend;
                     }
@@ -3067,6 +2892,134 @@ pub fn render_hud_system(
                     .max_height(top_scroll_h)
                     .show(panel, |sc| {
                         sc.set_max_width(panel_w - 10.0);
+
+                        if ui.show_controls_widget {
+                            egui::Frame::NONE
+                                .fill(c32(10, 16, 27, 224))
+                                .stroke(egui::Stroke::new(1.0_f32, c32(127, 227, 181, 120)))
+                                .corner_radius(egui::CornerRadius::ZERO)
+                                .inner_margin(egui::Margin::same(10))
+                                .show(sc, |card| {
+                                    card.set_width(sc_card_w);
+                                    card.horizontal(|h| {
+                                        h.label(
+                                            egui::RichText::new("⚙ LIVE CONTROLS & WATCHDOG")
+                                                .monospace()
+                                                .size(10.0)
+                                                .strong()
+                                                .color(c32(127, 227, 181, 255)),
+                                        );
+                                        h.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |r| {
+                                                if r.small_button("×")
+                                                    .on_hover_text("Hide Live Controls Widget")
+                                                    .clicked()
+                                                {
+                                                    ui.show_controls_widget = false;
+                                                }
+                                            },
+                                        );
+                                    });
+                                    card.add_space(4.0);
+                                    card.checkbox(&mut state.follow_ai_camera, "⌖ Follow AI Camera");
+                                    card.checkbox(
+                                        &mut state.auto_turn_face,
+                                        "↻ Auto-Turn Voxel Face",
+                                    );
+                                    card.checkbox(
+                                        &mut ui.show_telemetry_terminal,
+                                        "■ Live Telemetry Console",
+                                    );
+                                    card.separator();
+                                    if card
+                                        .checkbox(&mut state.include_symlinks, "↪ Symlinks & Links")
+                                        .changed()
+                                    {
+                                        state.is_scanning = true;
+                                        let _ = fs_cmd.0.send(WatcherCommand::Rescan {
+                                            include_system: state.include_system,
+                                            include_symlinks: state.include_symlinks,
+                                        });
+                                    }
+                                    if card
+                                        .checkbox(&mut state.include_system, "System Folders (.git…)")
+                                        .changed()
+                                    {
+                                        state.is_scanning = true;
+                                        let _ = fs_cmd.0.send(WatcherCommand::Rescan {
+                                            include_system: state.include_system,
+                                            include_symlinks: state.include_symlinks,
+                                        });
+                                    }
+                                    card.horizontal(|h| {
+                                        h.label(
+                                            egui::RichText::new("Front:")
+                                                .monospace()
+                                                .size(9.8)
+                                                .color(c32(148, 163, 184, 255)),
+                                        );
+                                        if h.selectable_label(!state.direct_only, "Subtree")
+                                            .clicked()
+                                            && state.direct_only
+                                        {
+                                            state.direct_only = false;
+                                            tex_cache.clear(&mut images);
+                                            state.needs_rebuild = true;
+                                        }
+                                        if h.selectable_label(state.direct_only, "Direct")
+                                            .clicked()
+                                            && !state.direct_only
+                                        {
+                                            state.direct_only = true;
+                                            tex_cache.clear(&mut images);
+                                            state.needs_rebuild = true;
+                                        }
+                                    });
+                                    card.add_space(4.0);
+                                    card.horizontal_wrapped(|h| {
+                                        let unack = state.watchdog.unacknowledged_count();
+                                        let wd_lbl = if unack > 0 {
+                                            format!("⚠ Watchdog ({unack})")
+                                        } else {
+                                            "⚙ Watchdog".to_string()
+                                        };
+                                        let wd_btn = egui::Button::new(
+                                            egui::RichText::new(wd_lbl)
+                                                .size(10.0)
+                                                .color(if unack > 0 {
+                                                    c32(254, 226, 226, 255)
+                                                } else {
+                                                    c32(226, 232, 240, 255)
+                                                }),
+                                        )
+                                        .fill(if unack > 0 {
+                                            c32(185, 28, 28, 175)
+                                        } else {
+                                            c32(15, 23, 42, 195)
+                                        });
+                                        if h.add(wd_btn).clicked() {
+                                            ui.show_watchdog_manager = true;
+                                        }
+                                        let cache_lbl = if ui.cache_enabled {
+                                            "⚙ Cache [ON]"
+                                        } else {
+                                            "⚙ Cache [OFF]"
+                                        };
+                                        if h.small_button(cache_lbl).clicked() {
+                                            let cfg_dir = platform.0.config_dir();
+                                            ui.cache_dir_input = ui
+                                                .effective_cache_dir(&cfg_dir)
+                                                .to_string_lossy()
+                                                .to_string();
+                                            ui.refresh_cache_entries(&cfg_dir);
+                                            ui.cache_confirm_clear_all = false;
+                                            ui.show_cache_manager = true;
+                                        }
+                                    });
+                                });
+                            sc.add_space(8.0);
+                        }
 
                         if ui.show_legend {
                             egui::Frame::NONE
@@ -7885,8 +7838,9 @@ pub fn render_hud_system(
         }
 
         // Off-screen clickable edge radar pills (so you never miss AI work in another branch!)
-        if !off_screen_items.is_empty() {
+        if !off_screen_items.is_empty() || !state.out_of_root_events.is_empty() {
             let left_offset = if ui.drawer_open { 408.0 } else { 14.0 };
+            let out_of_root = state.out_of_root_events.clone();
             egui::Area::new(egui::Id::new("offscreen_activity_radar"))
                 .anchor(egui::Align2::LEFT_TOP, [left_offset, 78.0])
                 .order(egui::Order::Foreground)
@@ -7922,8 +7876,78 @@ pub fn render_hud_system(
                         }
                         area.add_space(3.0);
                     }
+                    for o in out_of_root.iter().take(3) {
+                        let btn = egui::Button::new(
+                            egui::RichText::new(format!(
+                                "⚡ [{}] {} {} (outside root) · Open →",
+                                o.callsign,
+                                o.action_label,
+                                truncate_str(&o.file_label, 20),
+                            ))
+                            .monospace()
+                            .size(9.8)
+                            .color(c32(o.rgb[0], o.rgb[1], o.rgb[2], 255)),
+                        )
+                        .fill(c32(16, 14, 30, 236))
+                        .stroke(egui::Stroke::new(
+                            1.0_f32,
+                            c32(o.rgb[0], o.rgb[1], o.rgb[2], 195),
+                        ));
+                        if area
+                            .add(btn)
+                            .on_hover_text(format!(
+                                "AI active outside current root: {} — click to open that folder as root",
+                                o.folder_path.display()
+                            ))
+                            .clicked()
+                        {
+                            if o.folder_path.exists() && o.folder_path.is_dir() {
+                                pending_set_root = Some(o.folder_path.clone());
+                            }
+                        }
+                        area.add_space(3.0);
+                    }
                 });
         }
+    } else if !state.out_of_root_events.is_empty() && !modal_open {
+        let left_offset = if ui.drawer_open { 408.0 } else { 14.0 };
+        let out_of_root = state.out_of_root_events.clone();
+        egui::Area::new(egui::Id::new("out_of_root_activity_radar"))
+            .anchor(egui::Align2::LEFT_TOP, [left_offset, 78.0])
+            .order(egui::Order::Foreground)
+            .show(ctx, |area| {
+                for o in out_of_root.iter().take(3) {
+                    let btn = egui::Button::new(
+                        egui::RichText::new(format!(
+                            "⚡ [{}] {} {} (outside root) · Open →",
+                            o.callsign,
+                            o.action_label,
+                            truncate_str(&o.file_label, 20),
+                        ))
+                        .monospace()
+                        .size(9.8)
+                        .color(c32(o.rgb[0], o.rgb[1], o.rgb[2], 255)),
+                    )
+                    .fill(c32(16, 14, 30, 236))
+                    .stroke(egui::Stroke::new(
+                        1.0_f32,
+                        c32(o.rgb[0], o.rgb[1], o.rgb[2], 195),
+                    ));
+                    if area
+                        .add(btn)
+                        .on_hover_text(format!(
+                            "AI active outside current root: {} — click to open that folder as root",
+                            o.folder_path.display()
+                        ))
+                        .clicked()
+                    {
+                        if o.folder_path.exists() && o.folder_path.is_dir() {
+                            pending_set_root = Some(o.folder_path.clone());
+                        }
+                    }
+                    area.add_space(3.0);
+                }
+            });
     }
 
     /* ---------------- 6c. VEXPL-OWNED LIVE TELEMETRY TERMINAL WIDGET ---------------- */

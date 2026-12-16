@@ -143,6 +143,17 @@ pub struct ActiveVoxelCallout {
 }
 
 #[derive(Debug, Clone)]
+pub struct OutOfRootActivity {
+    pub callsign: String,
+    pub actor: String,
+    pub rgb: [u8; 3],
+    pub action_label: String,
+    pub file_label: String,
+    pub folder_path: PathBuf,
+    pub remaining_secs: f32,
+}
+
+#[derive(Debug, Clone)]
 pub struct ProjectedVoxelCallout {
     pub node_id: NodeId,
     pub node_name: String,
@@ -493,10 +504,14 @@ pub struct VoxelWorldState {
     pub telemetry_paused: bool,
     pub active_callouts: Vec<ActiveVoxelCallout>,
     pub projected_callouts: Vec<ProjectedVoxelCallout>,
+    pub out_of_root_events: Vec<OutOfRootActivity>,
     /// Multi-agent active voxel positions for Pan Minimap radar: agent_key -> (node_id, callsign, rgb, remaining_secs)
     pub active_agent_nodes: HashMap<String, (NodeId, String, [u8; 3], f32)>,
     pub follow_ai_camera: bool,
     pub auto_turn_face: bool,
+    /// Queued post-rebuild arrival comet pulse when Follow-AI shifts the scene/map to a deep folder: (target_node_id, rgb, is_read_outward)
+    pub pending_arrival_pulse: Option<(NodeId, [u8; 3], bool)>,
+    pub last_auto_follow_secs: f64,
     pub watchdog: crate::watchdog::WatchdogEngine,
 }
 
@@ -553,9 +568,12 @@ impl Default for VoxelWorldState {
             telemetry_paused: false,
             active_callouts: Vec::new(),
             projected_callouts: Vec::new(),
+            out_of_root_events: Vec::new(),
             active_agent_nodes: HashMap::new(),
             follow_ai_camera: false,
             auto_turn_face: false,
+            pending_arrival_pulse: None,
+            last_auto_follow_secs: 0.0,
             watchdog: crate::watchdog::WatchdogEngine::default(),
         }
     }
@@ -808,7 +826,7 @@ impl VoxelWorldState {
             }
         }
 
-        // Update Pan Minimap multi-agent radar + Floating 3D Voxel Callout
+        // Update Pan Minimap multi-agent radar + Floating 3D Voxel Callout (or Out-of-Root radar pill!)
         if let Some(tid) = target_node {
             if is_agent {
                 self.active_agent_nodes.insert(
@@ -838,20 +856,37 @@ impl VoxelWorldState {
                 self.active_callouts.remove(0);
             }
 
-            // Optional Follow-AI Camera (never hijacks while user is dragging or panning!)
-            if is_agent
+            // Optional Follow-AI / Live-Activity Camera (never hijacks while user is dragging or panning!)
+            // Follows registered AI agents immediately AND also follows raw OS kernel FS activity
+            // (with a 1.0s cooldown on raw FS bursts so compiler storms don't thrash the camera) —
+            // so even a "lazy" or unhooked agent that never calls VEXPL still gets tracked live!
+            let fs_follow_ready = !is_agent
+                && matches!(
+                    kind,
+                    ActivityKind::Created
+                        | ActivityKind::Modified
+                        | ActivityKind::Removed
+                        | ActivityKind::Rename
+                        | ActivityKind::Permission
+                )
+                && (now_secs - self.last_auto_follow_secs) >= 1.0;
+            let mut did_auto_follow = false;
+            if (is_agent || fs_follow_ready)
                 && self.follow_ai_camera
                 && self.voxel_drag.is_none()
                 && !self.is_panning
                 && tid != self.active_id
             {
+                self.last_auto_follow_secs = now_secs;
+                self.pending_arrival_pulse = Some((tid, final_rgb, kind == ActivityKind::Read));
                 self.navigate_to(tid);
+                did_auto_follow = true;
             }
 
             // Optional Functional Auto-Turn Voxel Face
             if self.auto_turn_face
                 && self.voxel_drag.is_none()
-                && (tid == self.active_id || (is_agent && self.follow_ai_camera))
+                && (tid == self.active_id || did_auto_follow)
             {
                 let target_face = match kind {
                     ActivityKind::Created => FaceKind::Left,
@@ -864,6 +899,32 @@ impl VoxelWorldState {
                 if self.active_face != target_face {
                     self.snap_to_face(target_face, 0.30);
                 }
+            }
+        } else if is_agent {
+            let switch_dir = if path.is_dir() {
+                path.to_path_buf()
+            } else {
+                path.parent()
+                    .map(|p| p.to_path_buf())
+                    .unwrap_or_else(|| path.to_path_buf())
+            };
+            self.out_of_root_events
+                .retain(|o| !o.actor.eq_ignore_ascii_case(&actor_short));
+            self.out_of_root_events.push(OutOfRootActivity {
+                callsign: callsign.clone(),
+                actor: actor_short.clone(),
+                rgb: final_rgb,
+                action_label: if has_alert {
+                    watchdog_alerts[0].kind.badge().to_string()
+                } else {
+                    kind.label().to_string()
+                },
+                file_label: file_label.clone(),
+                folder_path: switch_dir,
+                remaining_secs: 9.0,
+            });
+            while self.out_of_root_events.len() > 4 {
+                self.out_of_root_events.remove(0);
             }
         }
 
@@ -1609,6 +1670,39 @@ pub fn rebuild_voxel_scene_system(
             });
 
             prev_bottom_y = ay - h;
+        }
+    }
+
+    // 5. Replay post-rebuild arrival comet pulse when Follow-AI shifted the scene & Pan Minimap to a deeper folder
+    if let Some((arrival_id, arrival_rgb, is_read)) = state.pending_arrival_pulse.take() {
+        if arrival_id == active_id {
+            state.node_heat.insert(active_id, (1.0, arrival_rgb));
+            let incoming_wps = tree
+                .node(active_id)
+                .parent
+                .and_then(|pid| state.route_map.get(&pid).cloned())
+                .map(|mut pts| {
+                    // route_map[parent] goes active(0,0) -> parent(0,y); reverse so write/create arrives FROM parent INTO active!
+                    if !is_read {
+                        pts.reverse();
+                    }
+                    pts
+                });
+            if let Some(wps) = incoming_wps {
+                for (delay_off, scale_m, glow_m) in [
+                    (0.02_f32, 1.22_f32, 5.6_f32),
+                    (0.075_f32, 0.80_f32, 3.4_f32),
+                    (0.13_f32, 0.50_f32, 1.8_f32),
+                ] {
+                    state.pending_pipe_pulses.push(PendingPipePulse {
+                        waypoints: wps.clone(),
+                        rgb: arrival_rgb,
+                        delay: delay_off,
+                        scale_mult: scale_m,
+                        glow_mult: glow_m,
+                    });
+                }
+            }
         }
     }
 }
@@ -2914,10 +3008,14 @@ pub fn animate_live_pipe_flow_system(
         }
     }
 
-    // 4. Decay Pan Minimap active agent radar pings
+    // 4. Decay Pan Minimap active agent radar pings & out-of-root AI radar pills
     state.active_agent_nodes.retain(|_, (_, _, _, rem)| {
         *rem -= dt;
         *rem > 0.0
+    });
+    state.out_of_root_events.retain_mut(|o| {
+        o.remaining_secs -= dt;
+        o.remaining_secs > 0.0
     });
 
     // 5. Decay & 3D-project floating voxel callouts into viewport screen coordinates
