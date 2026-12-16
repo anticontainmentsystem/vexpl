@@ -104,6 +104,35 @@ impl RightWidgetKind {
     }
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct WorkspaceLayoutSettings {
+    pub drawer_open: bool,
+    pub right_panel_open: bool,
+    pub show_telemetry_terminal: bool,
+    pub show_legend: bool,
+    pub show_controls_widget: bool,
+    pub show_notifications: bool,
+    pub minimap_pinned: bool,
+    pub left_panel_width: f32,
+    pub right_panel_width: f32,
+}
+
+impl Default for WorkspaceLayoutSettings {
+    fn default() -> Self {
+        Self {
+            drawer_open: false,
+            right_panel_open: true,
+            show_telemetry_terminal: true,
+            show_legend: true,
+            show_controls_widget: true,
+            show_notifications: true,
+            minimap_pinned: true,
+            left_panel_width: 392.0,
+            right_panel_width: 308.0,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct AppSettings {
     pub saved_root: Option<PathBuf>,
@@ -120,6 +149,8 @@ pub struct AppSettings {
     pub follow_ai_camera: bool,
     /// Auto-turn the focused voxel to its matching functional face on edit/create/delete/read (ON by default, persisted).
     pub auto_turn_face: bool,
+    /// Persisted panel open states, widget visibility, and drawer widths.
+    pub layout: WorkspaceLayoutSettings,
 }
 
 impl Default for AppSettings {
@@ -133,6 +164,7 @@ impl Default for AppSettings {
             right_widget_order: RightWidgetKind::default_order(),
             follow_ai_camera: true,
             auto_turn_face: true,
+            layout: WorkspaceLayoutSettings::default(),
         }
     }
 }
@@ -211,6 +243,44 @@ impl AppSettings {
                     let lower = val.to_ascii_lowercase();
                     settings.auto_turn_face = matches!(lower.as_str(), "1" | "true" | "yes" | "on");
                 }
+                "drawer_open" => {
+                    let lower = val.to_ascii_lowercase();
+                    settings.layout.drawer_open = matches!(lower.as_str(), "1" | "true" | "yes" | "on");
+                }
+                "right_panel_open" => {
+                    let lower = val.to_ascii_lowercase();
+                    settings.layout.right_panel_open = matches!(lower.as_str(), "1" | "true" | "yes" | "on");
+                }
+                "show_telemetry_terminal" => {
+                    let lower = val.to_ascii_lowercase();
+                    settings.layout.show_telemetry_terminal = matches!(lower.as_str(), "1" | "true" | "yes" | "on");
+                }
+                "show_legend" => {
+                    let lower = val.to_ascii_lowercase();
+                    settings.layout.show_legend = matches!(lower.as_str(), "1" | "true" | "yes" | "on");
+                }
+                "show_controls_widget" => {
+                    let lower = val.to_ascii_lowercase();
+                    settings.layout.show_controls_widget = matches!(lower.as_str(), "1" | "true" | "yes" | "on");
+                }
+                "show_notifications" => {
+                    let lower = val.to_ascii_lowercase();
+                    settings.layout.show_notifications = matches!(lower.as_str(), "1" | "true" | "yes" | "on");
+                }
+                "minimap_pinned" => {
+                    let lower = val.to_ascii_lowercase();
+                    settings.layout.minimap_pinned = matches!(lower.as_str(), "1" | "true" | "yes" | "on");
+                }
+                "left_panel_width" => {
+                    if let Ok(w) = val.parse::<f32>() {
+                        settings.layout.left_panel_width = w.clamp(280.0, 560.0);
+                    }
+                }
+                "right_panel_width" => {
+                    if let Ok(w) = val.parse::<f32>() {
+                        settings.layout.right_panel_width = w.clamp(268.0, 440.0);
+                    }
+                }
                 _ => {}
             }
         }
@@ -259,6 +329,36 @@ impl AppSettings {
         out.push_str(&format!(
             "auto_turn_face = {}\n",
             if self.auto_turn_face { "true" } else { "false" }
+        ));
+        out.push_str(&format!("drawer_open = {}\n", self.layout.drawer_open));
+        out.push_str(&format!(
+            "right_panel_open = {}\n",
+            self.layout.right_panel_open
+        ));
+        out.push_str(&format!(
+            "show_telemetry_terminal = {}\n",
+            self.layout.show_telemetry_terminal
+        ));
+        out.push_str(&format!("show_legend = {}\n", self.layout.show_legend));
+        out.push_str(&format!(
+            "show_controls_widget = {}\n",
+            self.layout.show_controls_widget
+        ));
+        out.push_str(&format!(
+            "show_notifications = {}\n",
+            self.layout.show_notifications
+        ));
+        out.push_str(&format!(
+            "minimap_pinned = {}\n",
+            self.layout.minimap_pinned
+        ));
+        out.push_str(&format!(
+            "left_panel_width = {:.0}\n",
+            self.layout.left_panel_width.clamp(280.0, 560.0)
+        ));
+        out.push_str(&format!(
+            "right_panel_width = {:.0}\n",
+            self.layout.right_panel_width.clamp(268.0, 440.0)
         ));
         fs::write(Self::file_path(config_dir), out)
             .map_err(|e| format!("Could not save VEXPL settings: {e}"))

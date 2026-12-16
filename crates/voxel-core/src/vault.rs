@@ -619,3 +619,79 @@ pub fn generate_dotenv_example(dir: &Path, selected: &[&SecretEntry]) -> Result<
         .map_err(|e| format!("Failed writing {}: {e}", example_path.display()))?;
     Ok(format!("Generated safe template {}", example_path.display()))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vault_os_encrypt_decrypt_and_dotenv_safety_roundtrip() {
+        let base = std::env::temp_dir().join(format!(
+            "vexpl_vault_test_{}_{}",
+            std::process::id(),
+            now_epoch_ms()
+        ));
+        let cfg_dir = base.join("config");
+        let proj_dir = base.join("project");
+        fs::create_dir_all(&proj_dir).expect("create temp project dir");
+
+        let entries = vec![
+            SecretEntry {
+                key: "OPENAI_API_KEY".to_string(),
+                value: "sk-test-secret-1234567890".to_string(),
+                group: SecretGroup::AiApiKeys,
+                note: "Alpha roundtrip test".to_string(),
+                updated_ms: now_epoch_ms(),
+            },
+            SecretEntry {
+                key: "GITHUB_TOKEN".to_string(),
+                value: "ghp_supersecret_token_xyz".to_string(),
+                group: SecretGroup::GitAndSsh,
+                note: "CI token".to_string(),
+                updated_ms: now_epoch_ms(),
+            },
+        ];
+
+        // 1. OS-native encryption roundtrip (Windows DPAPI or Linux OpenSSL AES-256-CBC)
+        save_vault(&cfg_dir, &entries).expect("save encrypted vault");
+        let raw_disk = fs::read(vault_file_path(&cfg_dir)).expect("read ciphertext");
+        let raw_lossy = String::from_utf8_lossy(&raw_disk);
+        assert!(
+            !raw_lossy.contains("sk-test-secret-1234567890"),
+            "plaintext secret leaked in vault file!"
+        );
+
+        let loaded = load_vault(&cfg_dir).expect("decrypt vault");
+        assert_eq!(loaded.len(), 2);
+        assert_eq!(loaded[0].key, "OPENAI_API_KEY");
+        assert_eq!(loaded[0].value, "sk-test-secret-1234567890");
+        assert_eq!(loaded[1].key, "GITHUB_TOKEN");
+        assert_eq!(loaded[1].value, "ghp_supersecret_token_xyz");
+
+        // 2. Export to .env (with auto .gitignore shield) + audit + .env.example check
+        let refs: Vec<&SecretEntry> = loaded.iter().collect();
+        export_vault_to_dotenv(&proj_dir, &refs, true).expect("export .env");
+        generate_dotenv_example(&proj_dir, &refs).expect("generate .env.example");
+
+        let audit = audit_folder_secrets(&proj_dir);
+        assert!(audit.has_dotenv);
+        assert!(audit.has_dotenv_example);
+        assert!(audit.has_gitignore);
+        assert!(audit.dotenv_ignored_by_git);
+        assert_eq!(audit.dotenv_key_count, 2);
+
+        let example_txt =
+            fs::read_to_string(proj_dir.join(".env.example")).expect("read .env.example");
+        assert!(example_txt.contains("OPENAI_API_KEY="));
+        assert!(!example_txt.contains("sk-test-secret-1234567890"));
+        assert!(!example_txt.contains("ghp_supersecret_token_xyz"));
+
+        // 3. Re-import .env into a fresh vault entry vec
+        let mut reimported = Vec::new();
+        let count = import_dotenv_into_vault(&proj_dir, &mut reimported).expect("import .env");
+        assert_eq!(count, 2);
+        assert!(reimported.iter().any(|e| e.key == "OPENAI_API_KEY"));
+
+        let _ = fs::remove_dir_all(&base);
+    }
+}

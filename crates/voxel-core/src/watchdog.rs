@@ -452,3 +452,87 @@ impl WatchdogEngine {
         fired
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn watchdog_detects_collision_sensitive_protected_perm_and_hotspot() {
+        let mut wd = WatchdogEngine::default();
+        wd.config.protected_folders.push(PathBuf::from("/repo/deploy"));
+        wd.config.hotspot_writes_threshold = 4;
+
+        // 1. Multi-agent write collision within 6s
+        let shared = Path::new("/repo/src/main.rs");
+        let src_dir = Path::new("/repo/src");
+        let a1 = wd.evaluate_event(shared, src_dir, ActivityKind::Modified, Some("Antigravity"), None, 10.0);
+        assert!(a1.is_empty());
+        let a2 = wd.evaluate_event(shared, src_dir, ActivityKind::Modified, Some("Claude Code"), None, 12.5);
+        assert!(
+            a2.iter().any(|a| a.kind == WatchdogAlertKind::AgentCollision),
+            "expected COLLISION alert between Antigravity and Claude Code"
+        );
+
+        // 2. Sensitive file alert on .env, zero false alarm on .env.example
+        let env_alerts = wd.evaluate_event(
+            Path::new("/repo/.env"),
+            Path::new("/repo"),
+            ActivityKind::Modified,
+            Some("Codex"),
+            None,
+            20.0,
+        );
+        assert!(env_alerts.iter().any(|a| a.kind == WatchdogAlertKind::SensitiveFile));
+
+        let example_alerts = wd.evaluate_event(
+            Path::new("/repo/.env.example"),
+            Path::new("/repo"),
+            ActivityKind::Modified,
+            Some("Codex"),
+            None,
+            21.0,
+        );
+        assert!(example_alerts.is_empty());
+
+        // 3. Protected folder guard + permission watch
+        let prot_alerts = wd.evaluate_event(
+            Path::new("/repo/deploy/prod.yaml"),
+            Path::new("/repo/deploy"),
+            ActivityKind::Permission,
+            Some("Goose"),
+            None,
+            25.0,
+        );
+        assert!(prot_alerts.iter().any(|a| a.kind == WatchdogAlertKind::ProtectedFolder));
+        assert!(prot_alerts.iter().any(|a| a.kind == WatchdogAlertKind::PermissionChange));
+
+        // 4. Hotspot loop detection
+        let mut saw_hotspot = false;
+        for i in 0..5 {
+            let h = wd.evaluate_event(
+                Path::new("/repo/loop/out.log"),
+                Path::new("/repo/loop"),
+                ActivityKind::Modified,
+                Some("OpenCode"),
+                None,
+                30.0 + (i as f64) * 0.2,
+            );
+            if h.iter().any(|a| a.kind == WatchdogAlertKind::HotspotLoop) {
+                saw_hotspot = true;
+            }
+        }
+        assert!(saw_hotspot, "expected HOTSPOT loop alert");
+
+        // 5. Muted build folder produces zero alerts
+        let muted = wd.evaluate_event(
+            Path::new("/repo/node_modules/pkg/.env"),
+            Path::new("/repo/node_modules/pkg"),
+            ActivityKind::Modified,
+            Some("Cursor"),
+            None,
+            40.0,
+        );
+        assert!(muted.is_empty());
+    }
+}

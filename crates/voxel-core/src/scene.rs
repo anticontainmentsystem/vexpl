@@ -189,7 +189,10 @@ pub struct ProjectedVoxelCallout {
     pub alpha: f32,
 }
 
-/// Deterministic high-contrast multi-agent identity color + 2-letter callsign.
+/// Deterministic high-contrast multi-agent identity color + neutral 3-letter callsign.
+/// Every major agentic IDE, CLI harness, framework, and local runtime gets its own
+/// authentic brand color & 3-letter callsign — with automatic deterministic fallback
+/// for any future or custom agent.
 pub fn agent_identity_color_and_callsign(source: &str) -> ([u8; 3], String, bool) {
     let raw = source.trim();
     if raw.is_empty() || raw.eq_ignore_ascii_case("disk") {
@@ -205,68 +208,124 @@ pub fn agent_identity_color_and_callsign(source: &str) -> ([u8; 3], String, bool
         .unwrap_or(raw)
         .trim();
     let lower = base.to_ascii_lowercase();
+
+    // Agentic IDEs & Editors
     if lower.contains("antigravity") || lower == "agy" {
-        return ([192, 132, 252], "AG".to_string(), true); // Electric Violet
-    }
-    if lower.contains("claude") {
-        return ([56, 189, 248], "CC".to_string(), true); // Laser Cyan
-    }
-    if lower.contains("codex") || lower.contains("openai") {
-        return ([52, 211, 153], "CX".to_string(), true); // Luminous Mint
-    }
-    if lower.contains("gemini") {
-        return ([251, 191, 36], "GM".to_string(), true); // Amber Gold
+        return ([192, 132, 252], "AGY".to_string(), true); // Electric Violet
     }
     if lower.contains("cursor") {
-        return ([125, 211, 252], "CR".to_string(), true); // Ice Sky
+        return ([125, 211, 252], "CSR".to_string(), true); // Ice Sky
     }
-    if lower.contains("windsurf") {
-        return ([45, 212, 191], "WS".to_string(), true); // Teal
+    if lower.contains("windsurf") || lower.contains("codeium") {
+        return ([45, 212, 191], "WND".to_string(), true); // Teal
     }
-    if lower.contains("aider") {
-        return ([163, 230, 53], "AI".to_string(), true); // Lime
+    if lower.contains("cline") {
+        return ([56, 189, 248], "CLN".to_string(), true); // Sky Cyan
+    }
+    if lower.contains("roo") {
+        return ([244, 114, 182], "ROO".to_string(), true); // Hot Pink
+    }
+    if lower.contains("copilot") {
+        return ([96, 165, 250], "COP".to_string(), true); // GitHub Blue
+    }
+    if lower.contains("zed") {
+        return ([59, 130, 246], "ZED".to_string(), true); // Cobalt Blue
+    }
+
+    // CLI Agent Harnesses & Desktop Clients
+    if lower.contains("claude") {
+        return ([245, 158, 11], "CLD".to_string(), true); // Anthropic Terracotta / Amber
+    }
+    if lower.contains("codex") {
+        return ([52, 211, 153], "CDX".to_string(), true); // Luminous Mint
+    }
+    if lower.contains("chatgpt") || lower.contains("openai") {
+        return ([16, 185, 129], "GPT".to_string(), true); // OpenAI Emerald
+    }
+    if lower.contains("gemini") {
+        return ([66, 133, 244], "GEM".to_string(), true); // Gemini Spark Blue
     }
     if lower.contains("opencode") {
-        return ([251, 113, 133], "OC".to_string(), true); // Rose
-    }
-    if lower.contains("chatgpt") {
-        return ([16, 185, 129], "CG".to_string(), true); // Emerald
+        return ([251, 113, 133], "OPC".to_string(), true); // Rose
     }
     if lower.contains("goose") {
-        return ([245, 158, 11], "GS".to_string(), true); // Warm Amber
+        return ([251, 191, 36], "GSE".to_string(), true); // Golden Amber
     }
     if lower.contains("openclaw") {
-        return ([249, 115, 22], "CL".to_string(), true); // Coral Orange
+        return ([249, 115, 22], "OCW".to_string(), true); // Claw Orange
     }
-    if lower.contains("goose") {
-        return ([249, 115, 22], "GS".to_string(), true); // Vivid Orange
+    if lower.contains("aider") {
+        return ([163, 230, 53], "AID".to_string(), true); // Vivid Lime
     }
-    // Generic hash palette + 2-letter monogram
-    const PALETTE: [[u8; 3]; 6] = [
+
+    // Local Model Runtimes & Multi-Agent Frameworks
+    if lower.contains("ollama") {
+        return ([226, 232, 240], "OLM".to_string(), true); // Crisp Silver
+    }
+    if lower.contains("lm studio") || lower.contains("lmstudio") {
+        return ([129, 140, 248], "LMS".to_string(), true); // Indigo
+    }
+    if lower.contains("langchain") || lower.contains("langgraph") {
+        return ([20, 184, 166], "LCH".to_string(), true); // Deep Teal
+    }
+    if lower.contains("crewai") {
+        return ([248, 113, 113], "CRW".to_string(), true); // Coral Red
+    }
+    if lower.contains("autogen") {
+        return ([34, 211, 238], "AGN".to_string(), true); // Bright Cyan
+    }
+    if lower.contains("n8n") {
+        return ([239, 68, 68], "N8N".to_string(), true); // Workflow Red
+    }
+
+    // Generic deterministic hash palette + 3-letter callsign for any future harness
+    const PALETTE: [[u8; 3]; 8] = [
         [192, 132, 252],
         [56, 189, 248],
         [52, 211, 153],
         [251, 191, 36],
         [251, 113, 133],
         [163, 230, 53],
+        [249, 115, 22],
+        [129, 140, 248],
     ];
     let mut h: usize = 5381;
     for b in lower.as_bytes() {
         h = h.wrapping_mul(33).wrapping_add(*b as usize);
     }
     let words: Vec<&str> = base.split_whitespace().collect();
-    let callsign = if words.len() >= 2 {
+    let callsign = if words.len() >= 3 {
         let c1 = words[0].chars().next().unwrap_or('A');
         let c2 = words[1].chars().next().unwrap_or('G');
-        format!("{}{}", c1.to_ascii_uppercase(), c2.to_ascii_uppercase())
+        let c3 = words[2].chars().next().unwrap_or('T');
+        format!(
+            "{}{}{}",
+            c1.to_ascii_uppercase(),
+            c2.to_ascii_uppercase(),
+            c3.to_ascii_uppercase()
+        )
+    } else if words.len() == 2 {
+        let mut w0 = words[0].chars().filter(|c| c.is_ascii_alphanumeric());
+        let c1 = w0.next().unwrap_or('A');
+        let c2 = w0.next().unwrap_or('G');
+        let c3 = words[1]
+            .chars()
+            .find(|c| c.is_ascii_alphanumeric())
+            .unwrap_or('T');
+        format!(
+            "{}{}{}",
+            c1.to_ascii_uppercase(),
+            c2.to_ascii_uppercase(),
+            c3.to_ascii_uppercase()
+        )
     } else {
         let cs: String = base
             .chars()
             .filter(|c| c.is_ascii_alphanumeric())
-            .take(2)
+            .take(3)
             .map(|c| c.to_ascii_uppercase())
             .collect();
-        if cs.is_empty() { "AG".to_string() } else { cs }
+        if cs.is_empty() { "AGT".to_string() } else { cs }
     };
     (PALETTE[h % PALETTE.len()], callsign, true)
 }
@@ -290,6 +349,10 @@ pub enum HitKind {
         target_id: NodeId,
         waypoints: Vec<Vec2>,
         direction_label: String,
+    },
+    AboveRootParent {
+        parent_path: PathBuf,
+        label: String,
     },
 }
 
@@ -558,6 +621,8 @@ pub struct VoxelWorldState {
     /// Queued post-rebuild arrival comet pulse when Follow-AI shifts the scene/map to a deep folder: (target_node_id, rgb, is_read_outward)
     pub pending_arrival_pulse: Option<(NodeId, [u8; 3], bool)>,
     pub last_auto_follow_secs: f64,
+    /// Clicked Above-Root Parent stub below the root voxel -> ui.rs invokes request_set_root (with drive-root safety check!)
+    pub pending_above_root_jump: Option<PathBuf>,
     pub watchdog: crate::watchdog::WatchdogEngine,
 }
 
@@ -625,6 +690,7 @@ impl Default for VoxelWorldState {
             pending_arrival_face: None,
             pending_arrival_pulse: None,
             last_auto_follow_secs: 0.0,
+            pending_above_root_jump: None,
             watchdog: crate::watchdog::WatchdogEngine::default(),
         }
     }
@@ -1833,6 +1899,69 @@ pub fn rebuild_voxel_scene_system(
 
             prev_bottom_y = ay - h;
         }
+    } else if let Some(os_parent) = tree.root_path.parent().map(|p| p.to_path_buf()) {
+        // 4b. ABOVE-ROOT PARENT STUB (-Y) when focused on Root: shows OS parent folder below & lets user step out (with drive-root safety prompt!)
+        let parent_lbl = os_parent
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| os_parent.display().to_string());
+        let stub_pipe_col = Color::srgb(0.62, 0.42, 0.92);
+        let p0 = Vec3::new(0.0, -ah, 0.0);
+        let p1 = Vec3::new(0.0, -2.35, 0.0);
+        spawn_pipe_segment(
+            &mut commands,
+            p0,
+            p1,
+            0.072,
+            stub_pipe_col,
+            Vec::new(),
+            false,
+            false,
+            &mut meshes,
+            &mut materials,
+        );
+        let stub_pos = Vec3::new(0.0, -2.68, 0.0);
+        let stub_core_mat = materials.add(StandardMaterial {
+            base_color: Color::srgb(0.08, 0.07, 0.16),
+            emissive: LinearRgba::from(stub_pipe_col) * 0.45,
+            perceptual_roughness: 0.45,
+            ..default()
+        });
+        let stub_rim_mat = materials.add(StandardMaterial {
+            base_color: stub_pipe_col,
+            emissive: LinearRgba::from(stub_pipe_col) * 1.15,
+            perceptual_roughness: 0.3,
+            ..default()
+        });
+        commands.spawn((
+            SceneRootEntity,
+            Mesh3d(meshes.add(Cuboid::new(0.96, 0.56, 0.56))),
+            MeshMaterial3d(stub_core_mat),
+            Transform::from_translation(stub_pos),
+        ));
+        commands.spawn((
+            SceneRootEntity,
+            Mesh3d(meshes.add(Cuboid::new(1.02, 0.045, 0.62))),
+            MeshMaterial3d(stub_rim_mat.clone()),
+            Transform::from_xyz(0.0, stub_pos.y + 0.28, 0.0),
+        ));
+        commands.spawn((
+            SceneRootEntity,
+            Mesh3d(meshes.add(Cuboid::new(1.02, 0.045, 0.62))),
+            MeshMaterial3d(stub_rim_mat),
+            Transform::from_xyz(0.0, stub_pos.y - 0.28, 0.0),
+        ));
+        let hit_kind = HitKind::AboveRootParent {
+            parent_path: os_parent,
+            label: parent_lbl,
+        };
+        state.hit_targets.push(pipe_hitbox(p0, p1, 0.22, hit_kind.clone()));
+        state.hit_targets.push(HitTarget {
+            kind: hit_kind,
+            aabb_min: stub_pos - Vec3::new(0.55, 0.34, 0.34),
+            aabb_max: stub_pos + Vec3::new(0.55, 0.34, 0.34),
+        });
     }
 
     // 5. Continue multi-hop Follow-AI pipe ride, OR replay arrival comet pulse + functional voxel face turn!
@@ -2443,6 +2572,14 @@ pub fn pointer_pick_and_click_system(
                     screen_pos: cursor_pos,
                 });
             }
+            HitKind::AboveRootParent { parent_path, label } => {
+                state.hover = Some(HoverInfo {
+                    title: format!("↓ Parent Above Root: {label}"),
+                    meta: parent_path.display().to_string(),
+                    hint: "Click to expand root down to this parent folder (drive roots prompt first)".to_string(),
+                    screen_pos: cursor_pos,
+                });
+            }
         }
     }
 
@@ -2476,6 +2613,9 @@ pub fn pointer_pick_and_click_system(
                 state.target_camera_pan = Vec2::ZERO;
                 state.rot_anim = None;
                 state.voxel_drag = None;
+            }
+            HitKind::AboveRootParent { parent_path, .. } => {
+                state.pending_above_root_jump = Some(parent_path);
             }
         }
     }
@@ -3337,6 +3477,45 @@ pub fn animate_live_pipe_flow_system(
                 });
             }
             state.projected_callouts = projected;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn neutral_three_letter_agent_callsigns_and_fallback() {
+        let cases = [
+            ("Antigravity", "AGY", true),
+            ("Claude Code", "CLD", true),
+            ("Codex CLI", "CDX", true),
+            ("ChatGPT Desktop", "GPT", true),
+            ("Gemini CLI", "GEM", true),
+            ("Cursor", "CSR", true),
+            ("Windsurf", "WND", true),
+            ("OpenCode", "OPC", true),
+            ("Goose", "GSE", true),
+            ("OpenClaw", "OCW", true),
+            ("Aider", "AID", true),
+            ("Cline", "CLN", true),
+            ("Roo Code", "ROO", true),
+            ("GitHub Copilot", "COP", true),
+            ("Zed AI", "ZED", true),
+            ("Ollama", "OLM", true),
+            ("LM Studio", "LMS", true),
+            ("LangGraph", "LCH", true),
+            ("CrewAI", "CRW", true),
+            ("AutoGen", "AGN", true),
+            ("n8n", "N8N", true),
+            ("Disk", "DSK", false),
+            ("My Future Harness", "MFH", true),
+        ];
+        for (name, expected_cs, expected_is_agent) in cases {
+            let (_rgb, cs, is_agent) = agent_identity_color_and_callsign(name);
+            assert_eq!(cs, expected_cs, "wrong callsign for {name}");
+            assert_eq!(is_agent, expected_is_agent, "wrong agent flag for {name}");
         }
     }
 }
