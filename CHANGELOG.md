@@ -2,6 +2,14 @@
 
 All notable changes to VEXPL are documented here.
 
+## `v0.5.1-beta` — System Clipboard & External Links Fix
+
+- **System Clipboard Support (`manage_clipboard`)**: Enabled `bevy_egui`'s `manage_clipboard` feature so all in-app `Copy` buttons (`Copy 1-Line Hook`, `Copy Onboarding Prompt`, Search `Copy Paths`, Secrets Vault `Copy`, Linux `Copy apt command`) and `Ctrl+C` / `Ctrl+V` / `Ctrl+X` inside search boxes, forms, and editors write to and read from the Windows/Linux system clipboard.
+- **Clickable External Links (`open_url`)**: Enabled `bevy_egui`'s `open_url` feature so hyperlinks in the About modal and Update Center open in the default browser.
+- **Clearer Hook Copy Labels**: Renamed `Copy 1-Line Command` to `Copy 1-Line Hook` with updated tooltips and status toasts explaining where to paste copied prompts and hooks, and removed a leftover Unicode arrow on `Update AGENTS.md`.
+
+---
+
 ## `v0.5.0-beta` — Unified 3D & AI Agent Search + UI Audit
 
 ### Unified Search (Human & AI Agent)

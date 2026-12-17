@@ -5961,7 +5961,7 @@ pub fn render_hud_system(
                                             ));
                                             if h.add(copy_btn)
                                                 .on_hover_text(
-                                                    "Paste into any AI chat so it immediately registers with VEXPL and streams live 3D activity",
+                                                    "Copy to system clipboard — paste into any AI chat so the agent registers with VEXPL",
                                                 )
                                                 .clicked()
                                             {
@@ -5971,14 +5971,14 @@ pub fn render_hud_system(
                                                 ));
                                                 state.status_toast = Some((
                                                     format!(
-                                                        "Copied AI onboarding prompt (http://127.0.0.1:{bridge_port})"
+                                                        "Copied prompt to clipboard — paste into any AI chat (127.0.0.1:{bridge_port})"
                                                     ),
                                                     now,
                                                     false,
                                                 ));
                                             }
                                             if agents_md_installed {
-                                                if h.small_button("↻ Update AGENTS.md")
+                                                if h.small_button("Update AGENTS.md")
                                                     .on_hover_text("Refresh VEXPL section inside AGENTS.md")
                                                     .clicked()
                                                 {
@@ -6151,9 +6151,9 @@ pub fn render_hud_system(
                                                     }
                                                 }
                                             }
-                                            if h.small_button("Copy 1-Line Command")
+                                            if h.small_button("Copy 1-Line Hook")
                                                 .on_hover_text(
-                                                    "Drop into ANY custom/future harness hook: vexpl-notify <agent> <action> <path>",
+                                                    "Copy hook command to system clipboard — paste into any AI tool's hook config or shell script (vexpl-notify <agent> <action> <path>)",
                                                 )
                                                 .clicked()
                                             {
@@ -6164,7 +6164,7 @@ pub fn render_hud_system(
                                                 );
                                                 ctx.copy_text(universal_hook_one_liner(&cfg_dir));
                                                 state.status_toast = Some((
-                                                    "Copied universal 1-line hook command".into(),
+                                                    "Copied 1-line hook to clipboard — paste into your AI tool's hook settings".into(),
                                                     now,
                                                     false,
                                                 ));
