@@ -12,7 +12,7 @@
 
 # VEXPL
 
-> **Status: Beta (`v0.5.1-beta`)**
+> **Status: Beta (`v0.5.2-beta`)**
 > Desktop builds are available for Windows (`x86_64`) and Linux (`x86_64`, built on Ubuntu 20.04 / glibc 2.31).
 
 **VEXPL** is a native Rust 3D file explorer and AI/agent workspace viewer built with Bevy and egui for **Windows** and **Linux**. Folders and compressed archives are displayed as 6-sided cubes connected by 90° pipes. Changes on disk and events from connected AI agents animate through the pipes and highlight the affected folder face and file.

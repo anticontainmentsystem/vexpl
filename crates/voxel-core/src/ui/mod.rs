@@ -23,11 +23,12 @@ use syntax::{highlight_code_job_with_search, CodeLang};
 use telemetry::render_callouts_and_telemetry_console;
 
 use crate::agent_bridge::{
-    has_vexpl_agents_md_block, install_harness_hook, install_universal_hook_script,
-    install_vexpl_agents_md_block, is_harness_hook_installed, onboarding_prompt_text,
-    remove_harness_hook, remove_vexpl_agents_md_block, save_registered_agents,
-    universal_hook_one_liner, universal_hook_script_path, write_vexpl_connect_doc,
-    AgentBridgeEvent, HarnessTarget, RegisteredAgent,
+    bridge_info_file_path, has_vexpl_agents_md_block, install_harness_hook,
+    install_universal_hook_script, install_vexpl_agents_md_block, is_harness_hook_installed,
+    onboarding_prompt_text, remove_harness_hook, remove_vexpl_agents_md_block,
+    save_registered_agents, universal_hook_one_liner, universal_hook_script_path,
+    write_bridge_info_file, write_vexpl_connect_doc, AgentBridgeEvent, HarnessTarget,
+    RegisteredAgent,
 };
 use crate::archives::copy_dir_recursive;
 use crate::cache::{clear_all_cache, delete_cache_entry, load_tree_snapshot, save_tree_snapshot};
@@ -267,9 +268,20 @@ pub fn render_hud_system(
     // Poll background search engine so 3D voxel highlights & Search Panel update immediately
     poll_background_search(&mut state, &mut ui);
 
-    // Keep live bridge GET /status, GET /map, and POST /search synced with current tree & search
+    // Keep live bridge GET /onboarding, GET /status, GET /map, POST /search, and bridge.json synced
+    let mut bridge_file_snapshot: Option<crate::agent_bridge::SharedWorkspaceState> = None;
     if let Ok(mut shared) = agent_bridge.0.shared_state.lock() {
+        let prev_root = shared.root_path.clone();
+        let prev_active = shared.active_folder.clone();
+        let prev_agent_count = shared.agent_count;
         shared.agent_count = ui.registered_agents.len();
+        if shared.registered_agent_names.len() != ui.registered_agents.len() {
+            shared.registered_agent_names = ui
+                .registered_agents
+                .iter()
+                .map(|a| a.name.clone())
+                .collect();
+        }
         shared.active_node_id = state.active_id;
         if ui.search_pin_for_agents {
             shared.active_search_query = ui.search_query.trim().to_string();
@@ -310,6 +322,15 @@ pub fn render_hud_system(
                 ui.bridge_synced_tree_gen = t.generation;
             }
         }
+        if shared.root_path != prev_root
+            || shared.active_folder != prev_active
+            || shared.agent_count != prev_agent_count
+        {
+            bridge_file_snapshot = Some(shared.clone());
+        }
+    }
+    if let Some(ref snap) = bridge_file_snapshot {
+        let _ = write_bridge_info_file(agent_bridge.0.port, &agent_bridge.0.config_dir, snap);
     }
 
     // Auto-record new status toasts & live folder syncs into the Right Notifications panel
@@ -5887,17 +5908,23 @@ pub fn render_hud_system(
                                                     .strong()
                                                     .color(c32(192, 132, 252, 255)),
                                             );
-                                            h.with_layout(
+                                             h.with_layout(
                                                 egui::Layout::right_to_left(egui::Align::Center),
                                                 |r| {
                                                     r.label(
                                                         egui::RichText::new(format!(
-                                                            "● 127.0.0.1:{bridge_port}"
+                                                            "{} · 127.0.0.1:{bridge_port}",
+                                                            agent_bridge.0.machine_name
                                                         ))
                                                         .monospace()
-                                                        .size(9.3)
+                                                        .size(9.1)
                                                         .color(c32(127, 227, 181, 255)),
-                                                    );
+                                                    )
+                                                    .on_hover_text(format!(
+                                                        "Onboarding gate: http://127.0.0.1:{bridge_port}/onboarding\nDiscovery file: {}\nExecutable: {}",
+                                                        bridge_info_file_path(&cfg_dir).display(),
+                                                        agent_bridge.0.install_exe.display()
+                                                    ));
                                                 },
                                             );
                                         });
@@ -5947,6 +5974,12 @@ pub fn render_hud_system(
                                         card.add_space(4.0);
                                         let agents_md_installed =
                                             has_vexpl_agents_md_block(&target_scope_dir);
+                                        let bridge_snap = agent_bridge
+                                            .0
+                                            .shared_state
+                                            .lock()
+                                            .map(|g| g.clone())
+                                            .unwrap_or_default();
                                         card.horizontal_wrapped(|h| {
                                             let copy_btn = egui::Button::new(
                                                 egui::RichText::new("▸ Copy Onboarding Prompt")
@@ -5961,17 +5994,46 @@ pub fn render_hud_system(
                                             ));
                                             if h.add(copy_btn)
                                                 .on_hover_text(
-                                                    "Copy to system clipboard — paste into any AI chat so the agent registers with VEXPL",
+                                                    "Copy full machine-detected setup prompt to clipboard (machine name, install path, active root, /onboarding gate, live port discovery, and automatic hook setup)",
                                                 )
                                                 .clicked()
                                             {
+                                                let _ = install_universal_hook_script(
+                                                    &cfg_dir,
+                                                    bridge_port,
+                                                    ui.hook_opts,
+                                                );
+                                                let _ = write_bridge_info_file(
+                                                    bridge_port,
+                                                    &cfg_dir,
+                                                    &bridge_snap,
+                                                );
                                                 ctx.copy_text(onboarding_prompt_text(
                                                     bridge_port,
                                                     &cfg_dir,
+                                                    &bridge_snap,
                                                 ));
                                                 state.status_toast = Some((
                                                     format!(
-                                                        "Copied prompt to clipboard — paste into any AI chat (127.0.0.1:{bridge_port})"
+                                                        "Copied onboarding prompt for {} to clipboard — paste into any AI chat",
+                                                        agent_bridge.0.machine_name
+                                                    ),
+                                                    now,
+                                                    false,
+                                                ));
+                                            }
+                                            if h.small_button("Copy Gate URL")
+                                                .on_hover_text(format!(
+                                                    "Copy http://127.0.0.1:{bridge_port}/onboarding — live self-onboarding guide served by VEXPL"
+                                                ))
+                                                .clicked()
+                                            {
+                                                ctx.copy_text(format!(
+                                                    "http://127.0.0.1:{bridge_port}/onboarding"
+                                                ));
+                                                state.status_toast = Some((
+                                                    format!(
+                                                        "Copied http://127.0.0.1:{bridge_port}/onboarding to clipboard"
                                                     ),
                                                     now,
                                                     false,
@@ -6058,6 +6120,7 @@ pub fn render_hud_system(
                                                     &target_scope_dir,
                                                     bridge_port,
                                                     &cfg_dir,
+                                                    &bridge_snap,
                                                 ) {
                                                     Ok(p) => {
                                                         state.record_activity(

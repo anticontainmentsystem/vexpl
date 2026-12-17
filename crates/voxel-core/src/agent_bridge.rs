@@ -50,11 +50,16 @@ pub enum AgentBridgeEvent {
 #[derive(Debug, Clone, Default)]
 pub struct SharedWorkspaceState {
     pub os_name: String,
+    pub machine_name: String,
+    pub version: String,
+    pub install_exe: PathBuf,
+    pub port: u16,
     pub root_path: PathBuf,
     pub active_folder: PathBuf,
     pub active_name: String,
     pub active_node_id: NodeId,
     pub agent_count: usize,
+    pub registered_agent_names: Vec<String>,
     pub tree: Option<Arc<ScannedTree>>,
     pub dirty_paths: HashSet<String>,
     pub active_search_query: String,
@@ -63,9 +68,235 @@ pub struct SharedWorkspaceState {
 
 pub struct AgentBridgeHandle {
     pub port: u16,
+    pub machine_name: String,
+    pub install_exe: PathBuf,
     pub config_dir: PathBuf,
     pub shared_state: Arc<Mutex<SharedWorkspaceState>>,
     pub rx: Mutex<Receiver<AgentBridgeEvent>>,
+}
+
+pub fn detect_machine_name() -> String {
+    for var in ["COMPUTERNAME", "HOSTNAME"] {
+        if let Ok(val) = std::env::var(var) {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                return trimmed.to_string();
+            }
+        }
+    }
+    #[cfg(unix)]
+    if let Ok(raw) = fs::read_to_string("/etc/hostname") {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+    "local-machine".to_string()
+}
+
+pub fn detect_install_exe() -> PathBuf {
+    std::env::current_exe().unwrap_or_else(|_| {
+        if cfg!(target_os = "windows") {
+            PathBuf::from("vexpl.exe")
+        } else {
+            PathBuf::from("vexpl")
+        }
+    })
+}
+
+pub fn bridge_info_file_path(config_dir: &Path) -> PathBuf {
+    config_dir.join("bridge.json")
+}
+
+pub fn build_bridge_info_json(
+    port: u16,
+    config_dir: &Path,
+    st: &SharedWorkspaceState,
+) -> String {
+    let base = format!("http://127.0.0.1:{port}");
+    let hook_script = universal_hook_script_path(config_dir);
+    let events_file = config_dir.join("agent-events.jsonl");
+    let bridge_file = bridge_info_file_path(config_dir);
+    let version = if st.version.is_empty() {
+        env!("CARGO_PKG_VERSION")
+    } else {
+        st.version.as_str()
+    };
+    let machine = if st.machine_name.is_empty() {
+        detect_machine_name()
+    } else {
+        st.machine_name.clone()
+    };
+    let exe_str = if st.install_exe.as_os_str().is_empty() {
+        detect_install_exe().to_string_lossy().to_string()
+    } else {
+        st.install_exe.to_string_lossy().to_string()
+    };
+    let mut agents_json = String::from("[");
+    for (i, a) in st.registered_agent_names.iter().take(24).enumerate() {
+        if i > 0 {
+            agents_json.push(',');
+        }
+        agents_json.push('"');
+        agents_json.push_str(&json_escape(a));
+        agents_json.push('"');
+    }
+    agents_json.push(']');
+    format!(
+        "{{\n\
+  \"app\": \"VEXPL\",\n\
+  \"version\": \"{}\",\n\
+  \"machine\": \"{}\",\n\
+  \"os\": \"{}\",\n\
+  \"arch\": \"{}\",\n\
+  \"pid\": {},\n\
+  \"port\": {},\n\
+  \"port_range\": \"{}-{}\",\n\
+  \"base_url\": \"{}\",\n\
+  \"onboarding_url\": \"{}/onboarding\",\n\
+  \"onboarding_json_url\": \"{}/onboarding.json\",\n\
+  \"install_exe\": \"{}\",\n\
+  \"config_dir\": \"{}\",\n\
+  \"bridge_file\": \"{}\",\n\
+  \"hook_script\": \"{}\",\n\
+  \"hook_one_liner\": \"{}\",\n\
+  \"events_file\": \"{}\",\n\
+  \"root_path\": \"{}\",\n\
+  \"active_folder\": \"{}\",\n\
+  \"registered_agents\": {},\n\
+  \"auto_register_on_event\": true,\n\
+  \"endpoints\": [\n\
+    \"GET /onboarding\",\n\
+    \"GET /onboarding.json\",\n\
+    \"GET /health\",\n\
+    \"GET /status\",\n\
+    \"GET /map\",\n\
+    \"GET /search\",\n\
+    \"POST /search\",\n\
+    \"POST /search/symbols\",\n\
+    \"POST /register\",\n\
+    \"POST /unregister\",\n\
+    \"POST /event\",\n\
+    \"POST /focus\"\n\
+  ]\n\
+}}\n",
+        json_escape(version),
+        json_escape(&machine),
+        json_escape(&st.os_name),
+        json_escape(std::env::consts::ARCH),
+        std::process::id(),
+        port,
+        DEFAULT_BRIDGE_PORT,
+        DEFAULT_BRIDGE_PORT + 10,
+        json_escape(&base),
+        json_escape(&base),
+        json_escape(&base),
+        json_escape(&exe_str),
+        json_escape(&config_dir.to_string_lossy()),
+        json_escape(&bridge_file.to_string_lossy()),
+        json_escape(&hook_script.to_string_lossy()),
+        json_escape(&universal_hook_one_liner(config_dir)),
+        json_escape(&events_file.to_string_lossy()),
+        json_escape(&st.root_path.to_string_lossy()),
+        json_escape(&st.active_folder.to_string_lossy()),
+        agents_json,
+    )
+}
+
+pub fn write_bridge_info_file(
+    port: u16,
+    config_dir: &Path,
+    st: &SharedWorkspaceState,
+) -> Result<PathBuf, String> {
+    fs::create_dir_all(config_dir)
+        .map_err(|e| format!("Could not create config dir {}: {e}", config_dir.display()))?;
+    let dest = bridge_info_file_path(config_dir);
+    let json = build_bridge_info_json(port, config_dir, st);
+    fs::write(&dest, json).map_err(|e| format!("Failed writing {}: {e}", dest.display()))?;
+    Ok(dest)
+}
+
+pub fn build_onboarding_markdown(
+    port: u16,
+    config_dir: &Path,
+    st: &SharedWorkspaceState,
+) -> String {
+    let base = format!("http://127.0.0.1:{port}");
+    let hook_script = universal_hook_script_path(config_dir);
+    let one_liner = universal_hook_one_liner(config_dir);
+    let bridge_file = bridge_info_file_path(config_dir);
+    let events_file = config_dir.join("agent-events.jsonl");
+    let version = if st.version.is_empty() {
+        env!("CARGO_PKG_VERSION")
+    } else {
+        st.version.as_str()
+    };
+    let machine = if st.machine_name.is_empty() {
+        detect_machine_name()
+    } else {
+        st.machine_name.clone()
+    };
+    let exe_str = if st.install_exe.as_os_str().is_empty() {
+        detect_install_exe().to_string_lossy().to_string()
+    } else {
+        st.install_exe.to_string_lossy().to_string()
+    };
+    let root_str = if st.root_path.as_os_str().is_empty() {
+        "(not loaded yet)".to_string()
+    } else {
+        st.root_path.to_string_lossy().to_string()
+    };
+    let active_str = if st.active_folder.as_os_str().is_empty() {
+        root_str.clone()
+    } else {
+        st.active_folder.to_string_lossy().to_string()
+    };
+    let agents_str = if st.registered_agent_names.is_empty() {
+        "(none yet)".to_string()
+    } else {
+        st.registered_agent_names.join(", ")
+    };
+    format!(
+        "# VEXPL Agent Onboarding Gate\n\n\
+## Detected Machine & Installation\n\
+- **Machine:** `{machine}` ({os} / {arch})\n\
+- **VEXPL Version:** `v{version}`\n\
+- **Executable:** `{exe_str}`\n\
+- **Config Folder:** `{cfg}`\n\
+- **Live Discovery File:** `{bridge}`\n\
+- **Bridge URL:** `{base}` (loopback only; tries ports `{pmin}`–`{pmax}` automatically — always read `{bridge}` if port `{pmin}` does not answer)\n\
+- **Open Workspace Root:** `{root_str}`\n\
+- **Focused Voxel:** `{active_str}`\n\
+- **Connected Agents:** {agents_str}\n\n\
+## How to Connect & Track Automatically\n\
+1. **Confirm machine match:** This bridge only serves local machine `{machine}`. If you are running on a different machine on the network, tell the user instead of calling `127.0.0.1`.\n\
+2. **Register yourself (or auto-register):**\n\
+   - Explicit: `POST {base}/register` with `{{\"id\":\"<your-id>\",\"name\":\"<Your Name>\",\"kind\":\"coding-agent\",\"command\":\"<cli-if-any>\",\"description\":\"<short role>\"}}`\n\
+   - Automatic: Sending your first `POST {base}/event` or `POST {base}/search` with `\"agent\":\"<Your Name>\"` also auto-registers you in Connected Agents.\n\
+3. **Configure automatic tracking in your harness (recommended):**\n\
+   - Universal hook script: `{hook}` (automatically reads `{bridge}` for the live port)\n\
+   - **CLI args mode:** `{one_liner}`\n\
+     - Valid `<action>`: `read`, `search`, `edit`, `create`, `delete`, `rename`, `perm`, `agent`\n\
+   - **JSON stdin hook mode:** Pipe standard hook JSON (`toolCall`/`tool_name` + `file_path`/`Path` or `SessionStart`) to `{hook}`.\n\
+   - If your harness supports workspace/user hooks, configure it to invoke the script above automatically on file reads, writes, and searches. If your sandbox cannot edit your own hook config, give the user the exact config snippet to paste.\n\
+4. **Workspace map, fast search & live camera:**\n\
+   - `GET {base}/status` — Machine, OS, root, focused voxel, active user search, pinned hits\n\
+   - `GET {base}/map` — Fast workspace folder summary (counts, sizes, top file types, agent docs, Git dirty count)\n\
+   - `POST {base}/search` — Fast indexed search (`{{\"agent\":\"<Your Name>\",\"query\":\"<terms or ext:rs size:>10kb>\",\"mode\":\"all|names|content|symbols|archives|duplicates\",\"max_results\":40,\"context_lines\":1}}`)\n\
+   - `POST {base}/search/symbols` — Fast function/struct/class/heading index\n\
+   - `POST {base}/event` — Pulse a file/folder (`{{\"agent\":\"<Your Name>\",\"action\":\"read|edit|create|delete|search\",\"path\":\"<absolute-path>\",\"query\":\"<optional>\"}}`)\n\
+   - `POST {base}/focus` — Move VEXPL's 3D camera (`{{\"path\":\"<absolute-folder-path>\"}}`)\n\
+   - File fallback (no HTTP): append one JSON event per line to `{events}`.\n\
+   - Always fail silently if VEXPL is not running.\n",
+        os = st.os_name,
+        arch = std::env::consts::ARCH,
+        cfg = config_dir.display(),
+        bridge = bridge_file.display(),
+        pmin = DEFAULT_BRIDGE_PORT,
+        pmax = DEFAULT_BRIDGE_PORT + 10,
+        hook = hook_script.display(),
+        events = events_file.display(),
+    )
 }
 
 fn now_ms() -> i64 {
@@ -132,60 +363,91 @@ pub fn save_registered_agents(config_dir: &Path, agents: &[RegisteredAgent]) -> 
         .map_err(|e| format!("Could not save registered agents: {e}"))
 }
 
-pub fn onboarding_prompt_text(port: u16, config_dir: &Path) -> String {
+pub fn onboarding_prompt_text(
+    port: u16,
+    config_dir: &Path,
+    st: &SharedWorkspaceState,
+) -> String {
     let base = format!("http://127.0.0.1:{port}");
     let events_file = config_dir.join("agent-events.jsonl");
+    let bridge_file = bridge_info_file_path(config_dir);
+    let hook_script = universal_hook_script_path(config_dir);
+    let one_liner = universal_hook_one_liner(config_dir);
+    let version = if st.version.is_empty() {
+        env!("CARGO_PKG_VERSION")
+    } else {
+        st.version.as_str()
+    };
+    let machine = if st.machine_name.is_empty() {
+        detect_machine_name()
+    } else {
+        st.machine_name.clone()
+    };
+    let os_label = if st.os_name.is_empty() {
+        std::env::consts::OS
+    } else {
+        st.os_name.as_str()
+    };
+    let exe_str = if st.install_exe.as_os_str().is_empty() {
+        detect_install_exe().to_string_lossy().to_string()
+    } else {
+        st.install_exe.to_string_lossy().to_string()
+    };
+    let root_str = if st.root_path.as_os_str().is_empty() {
+        "(open workspace in VEXPL)".to_string()
+    } else {
+        st.root_path.to_string_lossy().to_string()
+    };
+    let active_str = if st.active_folder.as_os_str().is_empty() {
+        root_str.clone()
+    } else {
+        st.active_folder.to_string_lossy().to_string()
+    };
     format!(
-        "Connect to my running VEXPL 3D workspace (local loopback bridge at {base}):\n\
-1. Register yourself with VEXPL:\n\
+        "Connect to my running VEXPL installation on machine `{machine}` ({os_label} / {arch}):\n\
+\n\
+Detected VEXPL instance:\n\
+- Machine: {machine} ({os_label})\n\
+- VEXPL version & install: v{version} at {exe_str}\n\
+- Active workspace root: {root_str}\n\
+- Focused folder: {active_str}\n\
+- Live bridge URL: {base}\n\
+- Onboarding gate: GET {base}/onboarding (or GET {base}/onboarding.json)\n\
+- Live port/discovery file: {bridge} (if port {port} ever changes to {pmin}-{pmax}, read `base_url` from this file)\n\
+- Universal hook script: {hook}\n\
+\n\
+Please do the following now:\n\
+1. Verify you are running on machine `{machine}` (VEXPL listens on loopback 127.0.0.1; if you are running on a different machine on my network, tell me before trying localhost) and fetch `GET {base}/onboarding` or `GET {base}/status`.\n\
+2. Register yourself with VEXPL:\n\
    POST {base}/register\n\
    Body: {{\"id\":\"<your-id>\",\"name\":\"<Your Name>\",\"kind\":\"coding-agent\",\"command\":\"<cli-command-if-any>\",\"description\":\"<short role>\"}}\n\
-2. Check current root, focused voxel, and active user search:\n\
-   GET {base}/status\n\
-3. Fast workspace map & search (saves tokens vs repeated CLI scans):\n\
-   GET {base}/map\n\
-   POST {base}/search\n\
-   Body: {{\"agent\":\"<Your Name>\",\"query\":\"<terms or ext:rs size:>10kb>\",\"mode\":\"all|names|content|symbols|archives|duplicates\",\"max_results\":40,\"context_lines\":1}}\n\
-   POST {base}/search/symbols  (fast function/class/heading index)\n\
-4. Stream file & search activity into VEXPL:\n\
-   POST {base}/event\n\
-   Body: {{\"agent\":\"<Your Name>\",\"action\":\"read|edit|create|delete|search\",\"path\":\"<absolute-path>\",\"query\":\"<optional-search-query>\"}}\n\
-   (File fallback: append JSON lines to {})\n\
-5. Move VEXPL's 3D camera to a folder:\n\
-   POST {base}/focus\n\
-   Body: {{\"path\":\"<absolute-folder-path>\"}}",
-        events_file.display()
+   (Note: your first `POST {base}/event` or `POST {base}/search` with `\"agent\":\"<Your Name>\"` also auto-registers you.)\n\
+3. Configure automatic tracking for future file reads, edits, creates, deletes, and searches in your harness using the universal hook script:\n\
+   - CLI mode: `{one_liner}`\n\
+   - Hook stdin mode: pipe tool hook JSON to `{hook}` (reads `{bridge}` automatically for the live port)\n\
+   If your harness allows configuring hooks directly, set it up for this workspace/user. If your sandbox cannot edit your own hook config, give me the exact config snippet to paste.\n\
+4. While working in this workspace, use VEXPL's fast local API (fail silently if VEXPL is closed):\n\
+   - Workspace map: `GET {base}/map`\n\
+   - Fast search: `POST {base}/search` with `{{\"agent\":\"<Your Name>\",\"query\":\"<terms or ext:rs size:>10kb>\",\"mode\":\"all|names|content|symbols|archives|duplicates\",\"max_results\":40,\"context_lines\":1}}` (or `POST {base}/search/symbols`)\n\
+   - Stream activity: `POST {base}/event` with `{{\"agent\":\"<Your Name>\",\"action\":\"read|edit|create|delete|search\",\"path\":\"<absolute-path>\",\"query\":\"<optional>\"}}` (file fallback: append JSON lines to {events})\n\
+   - Move 3D camera: `POST {base}/focus` with `{{\"path\":\"<absolute-folder-path>\"}}`",
+        arch = std::env::consts::ARCH,
+        bridge = bridge_file.display(),
+        pmin = DEFAULT_BRIDGE_PORT,
+        pmax = DEFAULT_BRIDGE_PORT + 10,
+        hook = hook_script.display(),
+        events = events_file.display(),
     )
 }
 
-pub fn write_vexpl_connect_doc(target_dir: &Path, port: u16, config_dir: &Path) -> Result<PathBuf, String> {
+pub fn write_vexpl_connect_doc(
+    target_dir: &Path,
+    port: u16,
+    config_dir: &Path,
+    st: &SharedWorkspaceState,
+) -> Result<PathBuf, String> {
     let dest = target_dir.join("VEXPL_CONNECT.md");
-    let body = format!(
-        "# VEXPL Agent Bridge & Local Search API\n\n\
-This workspace is open in **VEXPL** (3D voxel file explorer and AI workspace viewer).\n\
-AI coding agents, IDEs, and local tools can connect via the loopback HTTP bridge.\n\n\
-## Endpoints (`http://127.0.0.1:{port}`)\n\n\
-- `GET /status` — Returns OS, root folder, focused voxel path, active user search, and pinned hits.\n\
-- `GET /map` — Compact workspace/subtree overview (folder counts, sizes, top types, agent docs, Git dirty count).\n\
-- `POST /search` (or `GET /search?q=...&mode=content`) — Fast indexed search across names, file contents, symbols, `.zip` archives, and duplicates:\n\
-```json\n\
-{{\"agent\": \"My AI Agent\", \"query\": \"factory_reset ext:rs\", \"mode\": \"content\", \"max_results\": 40, \"context_lines\": 1}}\n\
-```\n\
-- `POST /search/symbols` — Function, struct, class, and Markdown `#` heading lookup with exact line numbers.\n\
-- `POST /register` — Register yourself in VEXPL's Connected Agents panel:\n\
-```json\n\
-{{\"id\": \"my-agent\", \"name\": \"My AI Agent\", \"kind\": \"coding-agent\", \"command\": \"claude\", \"description\": \"Project coding assistant\"}}\n\
-```\n\
-- `POST /event` — Report file or search activity (`read`, `edit`, `create`, `delete`, `rename`, `perm`, `search`, `agent`):\n\
-```json\n\
-{{\"agent\": \"My AI Agent\", \"action\": \"edit\", \"path\": \"/absolute/path/to/file\"}}\n\
-```\n\
-- `POST /focus` — Move VEXPL's 3D camera to a folder (`{{\"path\": \"/absolute/path/to/folder\"}}`).\n\
-- `POST /unregister` — Remove your registration (`{{\"id\": \"my-agent\"}}`).\n\n\
-## File Fallback (No HTTP Required)\n\
-Append one JSON line per event to `{}`.\n",
-        config_dir.join("agent-events.jsonl").display()
-    );
+    let body = build_onboarding_markdown(port, config_dir, st);
     fs::write(&dest, body).map_err(|e| format!("Failed writing {}: {e}", dest.display()))?;
     Ok(dest)
 }
@@ -306,12 +568,10 @@ fn json_escape(s: &str) -> String {
 
 pub fn spawn_agent_bridge(os_name: &'static str, config_dir: PathBuf) -> AgentBridgeHandle {
     let (tx, rx) = mpsc::channel();
-    let shared_state = Arc::new(Mutex::new(SharedWorkspaceState {
-        os_name: os_name.to_string(),
-        ..Default::default()
-    }));
+    let machine_name = detect_machine_name();
+    let install_exe = detect_install_exe();
 
-    // Bind 127.0.0.1:47821, or fallback cleanly through 47822..47830 if both Windows & Linux VEXPL run together!
+    // Bind 127.0.0.1:47821, or fallback cleanly through 47822..47831 if port is busy!
     let mut listener_opt = None;
     let mut bound_port = DEFAULT_BRIDGE_PORT;
     for port in DEFAULT_BRIDGE_PORT..=(DEFAULT_BRIDGE_PORT + 10) {
@@ -321,6 +581,17 @@ pub fn spawn_agent_bridge(os_name: &'static str, config_dir: PathBuf) -> AgentBr
             break;
         }
     }
+
+    let initial_state = SharedWorkspaceState {
+        os_name: os_name.to_string(),
+        machine_name: machine_name.clone(),
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        install_exe: install_exe.clone(),
+        port: bound_port,
+        ..Default::default()
+    };
+    let _ = write_bridge_info_file(bound_port, &config_dir, &initial_state);
+    let shared_state = Arc::new(Mutex::new(initial_state));
 
     if let Some(listener) = listener_opt {
         let state_ref = Arc::clone(&shared_state);
@@ -338,6 +609,8 @@ pub fn spawn_agent_bridge(os_name: &'static str, config_dir: PathBuf) -> AgentBr
 
     AgentBridgeHandle {
         port: bound_port,
+        machine_name,
+        install_exe,
         config_dir,
         shared_state,
         rx: Mutex::new(rx),
@@ -351,6 +624,70 @@ fn send_http_json(stream: &mut TcpStream, status: &str, body: &str) {
     );
     let _ = stream.write_all(resp.as_bytes());
     let _ = stream.flush();
+}
+
+fn send_http_markdown(stream: &mut TcpStream, status: &str, body: &str) {
+    let resp = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: text/markdown; charset=utf-8\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let _ = stream.write_all(resp.as_bytes());
+    let _ = stream.flush();
+}
+
+fn normalize_agent_id(name: &str) -> String {
+    name.trim()
+        .to_ascii_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect::<String>()
+        .trim_matches('-')
+        .to_string()
+}
+
+/// Automatically registers a named agent on first `/event` or `/search` so users don't
+/// have to ask the agent to register separately after a hook pulse succeeds.
+/// Returns `(agent_id, newly_registered)`.
+fn ensure_agent_registered(
+    agent_name: &str,
+    live_agents: &mut HashMap<String, RegisteredAgent>,
+    config_dir: &Path,
+    tx: &Sender<AgentBridgeEvent>,
+) -> Option<(String, bool)> {
+    let trimmed = agent_name.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let low = trimmed.to_ascii_lowercase();
+    if matches!(
+        low.as_str(),
+        "agent" | "disk" | "os" | "system" | "unknown" | "user" | "vexpl"
+    ) {
+        return None;
+    }
+    let id = normalize_agent_id(trimmed);
+    if id.is_empty() {
+        return None;
+    }
+    if let Some(existing) = live_agents.get_mut(&id) {
+        existing.last_seen_ms = now_ms();
+        existing.connected_live = true;
+        return Some((id, false));
+    }
+    let reg = RegisteredAgent {
+        id: id.clone(),
+        name: trimmed.to_string(),
+        kind: "coding-agent".to_string(),
+        command: String::new(),
+        description: "Auto-registered on live bridge activity".to_string(),
+        last_seen_ms: now_ms(),
+        connected_live: true,
+    };
+    live_agents.insert(id.clone(), reg.clone());
+    let list: Vec<RegisteredAgent> = live_agents.values().cloned().collect();
+    let _ = save_registered_agents(config_dir, &list);
+    let _ = tx.send(AgentBridgeEvent::Registered(reg));
+    Some((id, true))
 }
 
 fn handle_client(
@@ -433,10 +770,25 @@ fn handle_client(
 
     match (method, route_path) {
         ("GET", "/") | ("GET", "/health") => {
+            let st = shared_state.lock().map(|g| g.clone()).unwrap_or_default();
             let body = format!(
-                "{{\"app\":\"VEXPL\",\"bridge\":\"active\",\"port\":{port},\"endpoints\":[\"GET /status\",\"GET /map\",\"GET /search\",\"POST /search\",\"POST /search/symbols\",\"POST /register\",\"POST /unregister\",\"POST /event\",\"POST /focus\"]}}"
+                "{{\"app\":\"VEXPL\",\"version\":\"{}\",\"machine\":\"{}\",\"os\":\"{}\",\"bridge\":\"active\",\"port\":{port},\"base_url\":\"http://127.0.0.1:{port}\",\"onboarding_url\":\"http://127.0.0.1:{port}/onboarding\",\"bridge_file\":\"{}\",\"endpoints\":[\"GET /onboarding\",\"GET /onboarding.json\",\"GET /status\",\"GET /map\",\"GET /search\",\"POST /search\",\"POST /search/symbols\",\"POST /register\",\"POST /unregister\",\"POST /event\",\"POST /focus\"]}}",
+                json_escape(&st.version),
+                json_escape(&st.machine_name),
+                json_escape(&st.os_name),
+                json_escape(&bridge_info_file_path(config_dir).to_string_lossy()),
             );
             send_http_json(&mut stream, "200 OK", &body);
+        }
+        ("GET", "/onboarding") => {
+            let st = shared_state.lock().map(|g| g.clone()).unwrap_or_default();
+            let md = build_onboarding_markdown(port, config_dir, &st);
+            send_http_markdown(&mut stream, "200 OK", &md);
+        }
+        ("GET", "/onboarding.json") => {
+            let st = shared_state.lock().map(|g| g.clone()).unwrap_or_default();
+            let json = build_bridge_info_json(port, config_dir, &st);
+            send_http_json(&mut stream, "200 OK", &json);
         }
         ("GET", "/status") => {
             let st = shared_state.lock().map(|g| g.clone()).unwrap_or_default();
@@ -451,8 +803,14 @@ fn handle_client(
             }
             pinned_json.push(']');
             let body = format!(
-                "{{\"os\":\"{}\",\"root_path\":\"{}\",\"active_folder\":\"{}\",\"active_name\":\"{}\",\"registered_agents\":{},\"active_search\":\"{}\",\"pinned_hits\":{}}}",
+                "{{\"app\":\"VEXPL\",\"version\":\"{}\",\"machine\":\"{}\",\"os\":\"{}\",\"port\":{port},\"onboarding_url\":\"http://127.0.0.1:{port}/onboarding\",\"install_exe\":\"{}\",\"config_dir\":\"{}\",\"bridge_file\":\"{}\",\"hook_script\":\"{}\",\"root_path\":\"{}\",\"active_folder\":\"{}\",\"active_name\":\"{}\",\"registered_agents\":{},\"active_search\":\"{}\",\"pinned_hits\":{}}}",
+                json_escape(&st.version),
+                json_escape(&st.machine_name),
                 json_escape(&st.os_name),
+                json_escape(&st.install_exe.to_string_lossy()),
+                json_escape(&config_dir.to_string_lossy()),
+                json_escape(&bridge_info_file_path(config_dir).to_string_lossy()),
+                json_escape(&universal_hook_script_path(config_dir).to_string_lossy()),
                 json_escape(&st.root_path.to_string_lossy()),
                 json_escape(&st.active_folder.to_string_lossy()),
                 json_escape(&st.active_name),
@@ -561,6 +919,7 @@ fn handle_client(
             let res = run_search_sync(&tree, &req, &ext_ctx, &cancel);
             let matched_folders: Vec<NodeId> = res.folder_hit_counts.keys().copied().take(48).collect();
             let primary_path = res.hits.first().map(|h| h.full_path.clone());
+            let _ = ensure_agent_registered(&agent_name, live_agents, config_dir, tx);
             let _ = tx.send(AgentBridgeEvent::Search {
                 agent: agent_name,
                 query: req.query.clone(),
@@ -662,12 +1021,25 @@ fn handle_client(
             } else {
                 format!("{agent} ({action})")
             };
+            let reg_info = ensure_agent_registered(&agent, live_agents, config_dir, tx);
             let _ = tx.send(AgentBridgeEvent::Activity {
                 path: pb,
                 kind,
                 source: src,
             });
-            send_http_json(&mut stream, "200 OK", "{\"status\":\"pulsed\"}");
+            let st = shared_state.lock().map(|g| g.clone()).unwrap_or_default();
+            let resp = match reg_info {
+                Some((aid, auto_reg)) => format!(
+                    "{{\"status\":\"pulsed\",\"registered\":true,\"auto_registered\":{auto_reg},\"agent_id\":\"{}\",\"machine\":\"{}\",\"port\":{port}}}",
+                    json_escape(&aid),
+                    json_escape(&st.machine_name),
+                ),
+                None => format!(
+                    "{{\"status\":\"pulsed\",\"registered\":false,\"machine\":\"{}\",\"port\":{port}}}",
+                    json_escape(&st.machine_name),
+                ),
+            };
+            send_http_json(&mut stream, "200 OK", &resp);
         }
         ("POST", "/focus") => {
             let Some(target_path) = json_get_str(body, "path") else {
@@ -757,18 +1129,21 @@ pub fn install_vexpl_agents_md_block(
     let p = target_dir.join("AGENTS.md");
     let base = format!("http://127.0.0.1:{port}");
     let one_liner = universal_hook_one_liner(config_dir);
+    let bridge_file = bridge_info_file_path(config_dir);
     let block = format!(
         "{AGENTS_MD_START}\n\
 ## VEXPL Workspace Bridge & Local Search\n\
-If **VEXPL** is running locally at `{base}`, you can register once and use its indexed local search & workspace map:\n\
-- **Register:** `POST {base}/register` with `{{\"id\":\"<your-id>\",\"name\":\"<Your Name>\",\"kind\":\"coding-agent\"}}`\n\
+If **VEXPL** is running locally at `{base}` (live port & machine metadata also in `{}`):\n\
+- **Onboarding gate:** `GET {base}/onboarding` (machine, install path, active workspace, full API & hook setup)\n\
+- **Register:** `POST {base}/register` with `{{\"id\":\"<your-id>\",\"name\":\"<Your Name>\",\"kind\":\"coding-agent\"}}` (your first `/event` or `/search` also auto-registers you)\n\
 - **Workspace map:** `GET {base}/map` (folder counts, sizes, agent docs, Git dirty count)\n\
 - **Fast search:** `POST {base}/search` with `{{\"agent\":\"<Your Name>\",\"query\":\"<query>\",\"mode\":\"all|names|content|symbols|archives|duplicates\",\"max_results\":40}}` (or `POST {base}/search/symbols`)\n\
 - **Stream activity:** `POST {base}/event` with `{{\"agent\":\"<Your Name>\",\"action\":\"read|edit|create|delete|search\",\"path\":\"<absolute-file-path>\"}}`\n\
 - **Focus folder:** `POST {base}/focus` with `{{\"path\":\"<absolute-folder-path>\"}}`\n\
 - **1-line hook helper:** `{one_liner}`\n\
 - Fail silently if VEXPL is not running.\n\
-{AGENTS_MD_END}"
+{AGENTS_MD_END}",
+        bridge_file.display()
     );
 
     let next_content = if let Ok(existing) = fs::read_to_string(&p) {
@@ -859,6 +1234,8 @@ pub fn install_universal_hook_script(
         let reads = if opts.stream_reads { "$true" } else { "$false" };
         let writes = if opts.stream_writes { "$true" } else { "$false" };
         let shell_paths = if opts.extract_shell_paths { "$true" } else { "$false" };
+        let bridge_file = bridge_info_file_path(config_dir);
+        let bridge_file_str = bridge_file.to_string_lossy().replace('\'', "''");
         let content = format!(
             r#"# VEXPL Universal Agent Notifier (CLI args OR JSON stdin hook)
 # CLI mode:  powershell -NoProfile -ExecutionPolicy Bypass -File vexpl-notify.ps1 <agent> <action> <path>
@@ -871,6 +1248,17 @@ param(
 )
 $ErrorActionPreference = 'SilentlyContinue'
 $base = 'http://127.0.0.1:{port}'
+$bridgeFile = '{bridge_file_str}'
+if (Test-Path $bridgeFile) {{
+    try {{
+        $bInfo = Get-Content -Raw $bridgeFile | ConvertFrom-Json
+        if ($null -ne $bInfo.base_url -and -not [string]::IsNullOrWhiteSpace([string]$bInfo.base_url)) {{
+            $base = [string]$bInfo.base_url
+        }} elseif ($null -ne $bInfo.port -and [int]$bInfo.port -gt 0) {{
+            $base = "http://127.0.0.1:$($bInfo.port)"
+        }}
+    }} catch {{}}
+}}
 $allowReads = {reads}
 $allowWrites = {writes}
 $extractShellPaths = {shell_paths}
@@ -977,11 +1365,18 @@ Write-Output '{{}}'
     } else {
         let reads = if opts.stream_reads { "1" } else { "0" };
         let writes = if opts.stream_writes { "1" } else { "0" };
+        let bridge_file = bridge_info_file_path(config_dir);
+        let bridge_file_str = bridge_file.to_string_lossy().replace('"', "\\\"");
         let content = format!(
             r#"#!/usr/bin/env sh
 # VEXPL Universal Agent Notifier (CLI args OR JSON stdin hook)
 # CLI mode: sh vexpl-notify.sh <agent> <action> <path>
 BASE="http://127.0.0.1:{port}"
+BRIDGE_FILE="{bridge_file_str}"
+if [ -r "$BRIDGE_FILE" ]; then
+  LIVE_URL="$(sed -n 's/.*"base_url"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$BRIDGE_FILE" | head -n 1)"
+  [ -n "$LIVE_URL" ] && BASE="$LIVE_URL"
+fi
 ALLOW_READS="{reads}"
 ALLOW_WRITES="{writes}"
 if [ -n "$3" ]; then
@@ -995,13 +1390,13 @@ if [ -n "$3" ]; then
 fi
 DEFAULT_AGENT="${{1:-Agent}}"
 if command -v python3 >/dev/null 2>&1; then
-  VEXPL_PORT="{port}" VEXPL_AGENT="$DEFAULT_AGENT" VEXPL_READS="$ALLOW_READS" VEXPL_WRITES="$ALLOW_WRITES" python3 - <<'PY' 2>/dev/null || true
+  VEXPL_BASE="$BASE" VEXPL_PORT="{port}" VEXPL_AGENT="$DEFAULT_AGENT" VEXPL_READS="$ALLOW_READS" VEXPL_WRITES="$ALLOW_WRITES" python3 - <<'PY' 2>/dev/null || true
 import json, os, sys, urllib.request
 raw = sys.stdin.read().strip()
 if not raw:
     print("{{}}"); raise SystemExit(0)
 data = json.loads(raw)
-base = f"http://127.0.0.1:{{os.environ.get('VEXPL_PORT','47821')}}"
+base = os.environ.get('VEXPL_BASE') or f"http://127.0.0.1:{{os.environ.get('VEXPL_PORT','47821')}}"
 ag = os.environ.get('VEXPL_AGENT','Agent')
 ev = str(data.get('hookEventName') or data.get('hook_event_name') or '')
 def post(ep, obj):
@@ -1171,5 +1566,67 @@ pub fn remove_harness_hook(target_dir: &Path, harness: HarnessTarget) -> Result<
             "{} has non-VEXPL config — left untouched",
             cfg_path.display()
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bridge_discovery_onboarding_gate_and_auto_registration() {
+        let tmp = std::env::temp_dir().join(format!(
+            "vexpl_bridge_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).expect("create tmp dir");
+
+        let st = SharedWorkspaceState {
+            os_name: "Windows".to_string(),
+            machine_name: "WORKSTATION-01".to_string(),
+            version: "0.5.2-beta".to_string(),
+            install_exe: PathBuf::from(r"C:\Program Files\VEXPL\vexpl.exe"),
+            port: 47822,
+            root_path: PathBuf::from(r"C:\Work\demo"),
+            active_folder: PathBuf::from(r"C:\Work\demo\src"),
+            active_name: "src".to_string(),
+            registered_agent_names: vec!["Codex".to_string()],
+            ..Default::default()
+        };
+
+        let bridge_path = write_bridge_info_file(47822, &tmp, &st).expect("write bridge.json");
+        let bridge_raw = fs::read_to_string(&bridge_path).expect("read bridge.json");
+        assert!(bridge_raw.contains("\"machine\": \"WORKSTATION-01\""));
+        assert!(bridge_raw.contains("\"port\": 47822"));
+        assert!(bridge_raw.contains("\"onboarding_url\": \"http://127.0.0.1:47822/onboarding\""));
+        assert!(bridge_raw.contains("\"auto_register_on_event\": true"));
+
+        let md = build_onboarding_markdown(47822, &tmp, &st);
+        assert!(md.contains("WORKSTATION-01"));
+        assert!(md.contains("http://127.0.0.1:47822"));
+        assert!(md.contains("bridge.json"));
+
+        let prompt = onboarding_prompt_text(47822, &tmp, &st);
+        assert!(prompt.contains("WORKSTATION-01"));
+        assert!(prompt.contains("GET http://127.0.0.1:47822/onboarding"));
+        assert!(prompt.contains("auto-registers you"));
+
+        // Auto-registration skips generic names and registers real agents once
+        let (tx, rx) = mpsc::channel();
+        let mut live = HashMap::new();
+        assert!(ensure_agent_registered("Agent", &mut live, &tmp, &tx).is_none());
+        assert!(ensure_agent_registered("Disk", &mut live, &tmp, &tx).is_none());
+        let first = ensure_agent_registered("Codex", &mut live, &tmp, &tx);
+        assert_eq!(first, Some(("codex".to_string(), true)));
+        let second = ensure_agent_registered("Codex", &mut live, &tmp, &tx);
+        assert_eq!(second, Some(("codex".to_string(), false)));
+        assert!(matches!(rx.try_recv(), Ok(AgentBridgeEvent::Registered(a)) if a.id == "codex"));
+
+        let saved = load_registered_agents(&tmp);
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].name, "Codex");
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

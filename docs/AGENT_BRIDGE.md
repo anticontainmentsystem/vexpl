@@ -2,37 +2,51 @@
 
 VEXPL runs a local loopback HTTP/JSON server so AI coding agents, IDEs, or scripts can register themselves and send file activity events.
 
-## Address & Ports
+## Address, Ports & Live Discovery (`bridge.json`)
 
 - Default bind address: `http://127.0.0.1:47821` (loopback only, not exposed to the network).
-- If multiple VEXPL instances run at once, additional instances bind to the next free port in `47822..47831`. The active port is shown in the `⚡ AI & MCP` tab (`Ctrl+Shift+A`).
+- If port `47821` is already in use (for example, by another process or a second VEXPL window), VEXPL automatically binds the next free port in `47822..47831`. The active machine name and port are shown in the `AI & MCP` tab (`Ctrl+Shift+A`).
+- On startup and whenever the active workspace changes, VEXPL writes `<config_dir>/bridge.json` (`%APPDATA%\VoxelExplorer\bridge.json` on Windows, `~/.config/voxel-explorer/bridge.json` on Linux) containing the machine hostname, OS, VEXPL version, executable path, live `port`/`base_url`, `onboarding_url`, hook script path, and open workspace root.
+- Both `vexpl-notify.ps1` and `vexpl-notify.sh` read `bridge.json` automatically, so port fallbacks (`47821` → `47822..47831`) work without reinstalling hooks.
 
-## Two Onboarding Paths (`⚡ AI & MCP`)
+## Two Onboarding Paths (`AI & MCP`)
 
 Onboarding can be scoped to either the Workspace Root or the Focused Voxel:
 
 - **Side 1 · Agent Self-Onboarding (Any Harness)**: Works with OpenCode, Goose, OpenClaw, Codex, Claude Code, Antigravity, Cursor, and other agents that can read instructions or call localhost HTTP.
-  - `Copy Onboarding Prompt` — copies a prompt to paste into an agent chat.
+  - `Copy Onboarding Prompt` — ensures the hook script and `bridge.json` exist, then copies a full machine-detected prompt to the clipboard (target machine name, OS, VEXPL install path, open workspace root, `GET /onboarding` gate URL, `bridge.json` discovery path, and instructions to register and configure automatic hooks).
+  - `Copy Gate URL` — copies `http://127.0.0.1:<port>/onboarding` directly to the clipboard.
   - `+ Add to AGENTS.md` / `Remove AGENTS.md Block` — inserts or removes a `<!-- VEXPL-ONBOARDING-START -->` section without modifying the rest of the file.
-  - `+ VEXPL_CONNECT.md` — writes a standalone connection guide into the selected folder.
+  - `+ VEXPL_CONNECT.md` — writes the live onboarding guide into the selected folder.
 - **Side 2 · Automatic Harness Hooks**:
   - Event filters for `Reads`, `Writes/Creates/Deletes`, and `Shell Paths`.
-  - **Notifier Script** (`<config_dir>/hooks/vexpl-notify.ps1` on Windows / `vexpl-notify.sh` on Linux) — works as a CLI command (`vexpl-notify <agent> <action> <path>`) or as a JSON stdin hook.
+  - **Notifier Script** (`<config_dir>/hooks/vexpl-notify.ps1` on Windows / `vexpl-notify.sh` on Linux) — reads `bridge.json` for the live port and works as a CLI command (`vexpl-notify <agent> <action> <path>`) or as a JSON stdin hook.
   - **Hook Install / Remove** for Antigravity (`.agents/hooks.json`), Claude Code (`.claude/settings.json`), and Cursor (`.cursor/hooks.json`), preserving existing user settings.
 
 ---
 
 ## HTTP/JSON Endpoints
 
+### `GET /onboarding` & `GET /onboarding.json`
+Live self-onboarding gate served directly by the running VEXPL instance. `GET /onboarding` returns a Markdown guide (and `GET /onboarding.json` returns structured JSON) with the detected machine name, OS, VEXPL version and executable path, active workspace root and focused folder, `bridge.json` path, hook script path, and full API reference.
+
 ### `GET /health`
-Checks that the bridge is running and lists available endpoints.
+Checks that the bridge is running and returns machine, version, OS, active port, onboarding URL, `bridge.json` path, and available endpoints.
 
 ```json
 {
   "app": "VEXPL",
+  "version": "0.5.1-beta",
+  "machine": "<hostname>",
+  "os": "Windows",
   "bridge": "active",
   "port": 47821,
+  "base_url": "http://127.0.0.1:47821",
+  "onboarding_url": "http://127.0.0.1:47821/onboarding",
+  "bridge_file": "<config_dir>/bridge.json",
   "endpoints": [
+    "GET /onboarding",
+    "GET /onboarding.json",
     "GET /status",
     "GET /map",
     "GET /search",
@@ -47,7 +61,7 @@ Checks that the bridge is running and lists available endpoints.
 ```
 
 ### `GET /status`
-Returns the current OS, workspace root, focused folder path, registered agent count, and (when `Share w/ AI` is enabled) the user's active search query and top hits.
+Returns the detected machine name, OS, VEXPL version, executable path, config/hook/discovery paths, workspace root, focused folder path, registered agent count, and (when `Share w/ AI` is enabled) the user's active search query and top hits.
 
 ```json
 {
@@ -84,7 +98,7 @@ Modes: `all`, `names`, `content`, `symbols`, `archives`, `duplicates`. Optional 
 Same parameters as `POST /search`, locked to `symbols` mode (functions, structs, enums, classes, traits, and Markdown `#` headings with exact 1-based line numbers).
 
 ### `POST /register`
-Registers an agent in `⚡ AI & MCP` and saves it to `<config_dir>/registered-agents.tsv`.
+Registers an agent in `AI & MCP` and saves it to `<config_dir>/registered-agents.tsv`. Note: sending your first `POST /event` or `POST /search` with a named `"agent"` also auto-registers the agent automatically.
 
 ```json
 {
@@ -100,7 +114,7 @@ Registers an agent in `⚡ AI & MCP` and saves it to `<config_dir>/registered-ag
 - `command` is optional; when provided, a `Launch` button appears for the focused folder.
 
 ### `POST /event`
-Sends a file or folder activity event to animate along the pipes and highlight the affected folder face.
+Sends a file or folder activity event to animate along the pipes and highlight the affected folder face. If `"agent"` is a named agent not yet registered (e.g. `"Codex"`), VEXPL automatically registers it in Connected Agents and returns `{"status":"pulsed","registered":true,"auto_registered":true,"agent_id":"codex",...}`.
 
 ```json
 {

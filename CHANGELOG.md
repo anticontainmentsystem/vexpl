@@ -2,6 +2,15 @@
 
 All notable changes to VEXPL are documented here.
 
+## `v0.5.2-beta` — Agent Onboarding Gate, Dynamic Port Discovery & Auto-Registration
+
+- **Live Onboarding Gate (`GET /onboarding` & `GET /onboarding.json`)**: Running VEXPL instances now serve a machine-detected self-onboarding guide (Markdown and JSON) containing the detected machine hostname, OS/arch, VEXPL version, executable path, config/hooks paths, open workspace root, focused folder, live port, and full endpoint/hook instructions.
+- **Dynamic Port Discovery (`bridge.json`)**: VEXPL automatically writes `<config_dir>/bridge.json` on startup and whenever the active workspace changes. Both `vexpl-notify.ps1` and `vexpl-notify.sh` read `bridge.json` first so automatic port fallbacks (`47821`–`47831`) work without reinstalling hooks.
+- **Auto-Register on First Live Event or Search**: Sending `POST /event` or `POST /search` with a named `"agent"` (such as `"Codex"`) now automatically registers the agent in Connected Agents and returns `registered`/`auto_registered` status in the JSON response.
+- **Upgraded `Copy Onboarding Prompt` & `Copy Gate URL`**: Copies a complete, machine-aware onboarding prompt (including target machine check for multi-machine setups, install location, `/onboarding` gate URL, `bridge.json` discovery file, and automatic harness-hook setup instructions), and displays the active machine name and port in the `AI & MCP` header.
+
+---
+
 ## `v0.5.1-beta` — System Clipboard & External Links Fix
 
 - **System Clipboard Support (`manage_clipboard`)**: Enabled `bevy_egui`'s `manage_clipboard` feature so all in-app `Copy` buttons (`Copy 1-Line Hook`, `Copy Onboarding Prompt`, Search `Copy Paths`, Secrets Vault `Copy`, Linux `Copy apt command`) and `Ctrl+C` / `Ctrl+V` / `Ctrl+X` inside search boxes, forms, and editors write to and read from the Windows/Linux system clipboard.
