@@ -23,12 +23,12 @@ use syntax::{highlight_code_job_with_search, CodeLang};
 use telemetry::render_callouts_and_telemetry_console;
 
 use crate::agent_bridge::{
-    bridge_info_file_path, has_vexpl_agents_md_block, install_harness_hook,
-    install_universal_hook_script, install_vexpl_agents_md_block, is_harness_hook_installed,
-    onboarding_prompt_text, remove_harness_hook, remove_vexpl_agents_md_block,
-    save_registered_agents, universal_hook_one_liner, universal_hook_script_path,
-    write_bridge_info_file, write_vexpl_connect_doc, AgentBridgeEvent, HarnessTarget,
-    RegisteredAgent,
+    bridge_info_file_path, detect_lan_ipv4, generate_lan_token, has_vexpl_agents_md_block,
+    install_harness_hook, install_universal_hook_script, install_vexpl_agents_md_block,
+    is_harness_hook_installed, onboarding_prompt_text, remote_onboarding_prompt_text,
+    remove_harness_hook, remove_vexpl_agents_md_block, save_registered_agents,
+    universal_hook_one_liner, universal_hook_script_path, write_bridge_info_file,
+    write_vexpl_connect_doc, AgentBridgeEvent, HarnessTarget, RegisteredAgent,
 };
 use crate::archives::copy_dir_recursive;
 use crate::cache::{clear_all_cache, delete_cache_entry, load_tree_snapshot, save_tree_snapshot};
@@ -1416,6 +1416,66 @@ pub fn render_hud_system(
                                 },
                             );
                         }
+                        m.separator();
+                        let cur_pinned = ui.is_folder_pinned(&active.full_path);
+                        if m.button(if cur_pinned {
+                            "Unpin Current Folder"
+                        } else {
+                            "Pin Current Folder"
+                        })
+                        .clicked()
+                        {
+                            let pinned_now = ui.toggle_pinned_folder(&active.full_path);
+                            let cdir = platform.0.config_dir();
+                            ui.persist_full_state(&cdir, &state);
+                            state.status_toast = Some((
+                                if pinned_now {
+                                    format!("Pinned {}", active.name)
+                                } else {
+                                    format!("Unpinned {}", active.name)
+                                },
+                                now,
+                                false,
+                            ));
+                            m.close_menu();
+                        }
+                        let pinned_snapshot = ui.pinned_folders.clone();
+                        if !pinned_snapshot.is_empty() {
+                            m.menu_button(
+                                format!("Pinned Folders ({})", pinned_snapshot.len()),
+                                |sub| {
+                                    for p in &pinned_snapshot {
+                                        let name = p
+                                            .file_name()
+                                            .and_then(|s| s.to_str())
+                                            .filter(|s| !s.is_empty())
+                                            .map(|s| s.to_string())
+                                            .unwrap_or_else(|| p.to_string_lossy().to_string());
+                                        if sub
+                                            .button(&name)
+                                            .on_hover_text(p.to_string_lossy())
+                                            .clicked()
+                                        {
+                                            if let Some(nid) = tree
+                                                .nodes
+                                                .iter()
+                                                .find(|n| {
+                                                    n.full_path
+                                                        .as_os_str()
+                                                        .eq_ignore_ascii_case(p.as_os_str())
+                                                })
+                                                .map(|n| n.id)
+                                            {
+                                                pending_nav = Some(nid);
+                                            } else {
+                                                pending_set_root = Some(p.clone());
+                                            }
+                                            sub.close_menu();
+                                        }
+                                    }
+                                },
+                            );
+                        }
                         if sibs.len() > 1 {
                             m.menu_button(
                                 format!("Directory Siblings A–Z ({})", sibs.len()),
@@ -2291,6 +2351,176 @@ pub fn render_hud_system(
                         pending_nav = Some(cid);
                     }
                 }
+
+                // Quick Pin toggle + Places (Pinned Folders & Recent Workspaces) dropdown
+                let is_cur_pinned = ui.is_folder_pinned(&active_node.full_path);
+                let pin_btn = egui::Button::new(
+                    egui::RichText::new(if is_cur_pinned { "Pinned" } else { "Pin" })
+                        .monospace()
+                        .size(10.0)
+                        .color(if is_cur_pinned {
+                            c32(251, 191, 36, 255)
+                        } else {
+                            c32(148, 163, 184, 255)
+                        }),
+                )
+                .fill(if is_cur_pinned {
+                    c32(251, 191, 36, 36)
+                } else {
+                    c32(30, 41, 59, 145)
+                });
+                if row
+                    .add(pin_btn)
+                    .on_hover_text(if is_cur_pinned {
+                        "Remove current folder from Pinned Folders"
+                    } else {
+                        "Pin current folder to Places for 1-click access"
+                    })
+                    .clicked()
+                {
+                    let now_pinned = ui.toggle_pinned_folder(&active_node.full_path);
+                    let cdir = platform.0.config_dir();
+                    ui.persist_full_state(&cdir, &state);
+                    state.status_toast = Some((
+                        if now_pinned {
+                            format!("Pinned {}", active_node.name)
+                        } else {
+                            format!("Unpinned {}", active_node.name)
+                        },
+                        now,
+                        false,
+                    ));
+                }
+
+                let places_count = ui.pinned_folders.len() + ui.recent_roots.len();
+                let places_lbl = if ui.pinned_folders.is_empty() {
+                    "Places".to_string()
+                } else {
+                    format!("Places ({})", ui.pinned_folders.len())
+                };
+                row.menu_button(
+                    egui::RichText::new(places_lbl)
+                        .monospace()
+                        .size(10.5)
+                        .color(c32(186, 230, 253, 255)),
+                    |pm| {
+                        pm.set_min_width(250.0);
+                        pm.label(
+                            egui::RichText::new("PINNED FOLDERS")
+                                .monospace()
+                                .strong()
+                                .size(9.5)
+                                .color(c32(251, 191, 36, 255)),
+                        );
+                        let pinned_list = ui.pinned_folders.clone();
+                        if pinned_list.is_empty() {
+                            pm.label(
+                                egui::RichText::new("Click Pin next to any folder path.")
+                                    .size(10.0)
+                                    .color(c32(148, 163, 184, 255)),
+                            );
+                        } else {
+                            let mut unpin_path: Option<PathBuf> = None;
+                            for p in &pinned_list {
+                                let label = p
+                                    .file_name()
+                                    .and_then(|s| s.to_str())
+                                    .filter(|s| !s.is_empty())
+                                    .map(|s| s.to_string())
+                                    .unwrap_or_else(|| p.to_string_lossy().to_string());
+                                pm.horizontal(|r| {
+                                    if r.selectable_label(
+                                        p.as_os_str()
+                                            .eq_ignore_ascii_case(active_node.full_path.as_os_str()),
+                                        truncate_str(&label, 28),
+                                    )
+                                    .on_hover_text(p.to_string_lossy())
+                                    .clicked()
+                                    {
+                                        if let Some(nid) = tree
+                                            .nodes
+                                            .iter()
+                                            .find(|n| {
+                                                n.full_path
+                                                    .as_os_str()
+                                                    .eq_ignore_ascii_case(p.as_os_str())
+                                            })
+                                            .map(|n| n.id)
+                                        {
+                                            pending_nav = Some(nid);
+                                        } else {
+                                            pending_set_root = Some(p.clone());
+                                        }
+                                        r.close_menu();
+                                    }
+                                    r.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |rr| {
+                                            if rr
+                                                .small_button("×")
+                                                .on_hover_text("Unpin")
+                                                .clicked()
+                                            {
+                                                unpin_path = Some(p.clone());
+                                            }
+                                        },
+                                    );
+                                });
+                            }
+                            if let Some(up) = unpin_path {
+                                ui.toggle_pinned_folder(&up);
+                                let cdir = platform.0.config_dir();
+                                ui.persist_full_state(&cdir, &state);
+                            }
+                        }
+
+                        pm.separator();
+                        pm.label(
+                            egui::RichText::new("RECENT WORKSPACES")
+                                .monospace()
+                                .strong()
+                                .size(9.5)
+                                .color(c32(56, 189, 248, 255)),
+                        );
+                        let recents = ui.recent_roots.clone();
+                        if recents.is_empty() {
+                            pm.label(
+                                egui::RichText::new("No recent workspaces yet.")
+                                    .size(10.0)
+                                    .color(c32(148, 163, 184, 255)),
+                            );
+                        } else {
+                            for rpath in recents.iter().take(8) {
+                                let rlbl = rpath
+                                    .file_name()
+                                    .and_then(|s| s.to_str())
+                                    .filter(|s| !s.is_empty())
+                                    .map(|s| s.to_string())
+                                    .unwrap_or_else(|| rpath.to_string_lossy().to_string());
+                                let is_cur_root = rpath
+                                    .as_os_str()
+                                    .eq_ignore_ascii_case(tree.root_path.as_os_str());
+                                if pm
+                                    .selectable_label(is_cur_root, truncate_str(&rlbl, 32))
+                                    .on_hover_text(rpath.to_string_lossy())
+                                    .clicked()
+                                {
+                                    if !is_cur_root {
+                                        pending_set_root = Some(rpath.clone());
+                                    }
+                                    pm.close_menu();
+                                }
+                            }
+                        }
+                        if places_count > 0 {
+                            pm.separator();
+                            if pm.small_button("Choose Another Root Folder…").clicked() {
+                                pending_actions.push(Action::SetRootByPath);
+                                pm.close_menu();
+                            }
+                        }
+                    },
+                );
 
                 // Right-aligned controls
                 row.with_layout(egui::Layout::right_to_left(egui::Align::Center), |right| {
@@ -6441,6 +6671,144 @@ pub fn render_hud_system(
                                                     }
                                                 }
                                             });
+                                        }
+
+                                        card.separator();
+                                        // ---- OPT-IN AUTHENTICATED LAN BRIDGE (MULTI-MACHINE) ----
+                                        card.horizontal(|h| {
+                                            let mut lan_on = ui.lan_bridge_enabled;
+                                            if h.checkbox(
+                                                &mut lan_on,
+                                                egui::RichText::new("LAN Bridge (Multi-Machine · Bearer Auth)")
+                                                    .monospace()
+                                                    .size(9.4)
+                                                    .color(if ui.lan_bridge_enabled {
+                                                        c32(56, 189, 248, 255)
+                                                    } else {
+                                                        c32(148, 163, 184, 255)
+                                                    }),
+                                            )
+                                            .on_hover_text(
+                                                "Off by default (loopback 127.0.0.1 only). Enable to let agents on another machine on your LAN connect using a required Authorization: Bearer token.",
+                                            )
+                                            .changed()
+                                            {
+                                                if lan_on && ui.lan_bridge_token.trim().is_empty() {
+                                                    ui.lan_bridge_token = generate_lan_token();
+                                                }
+                                                match agent_bridge
+                                                    .0
+                                                    .set_lan_bridge(lan_on, &ui.lan_bridge_token)
+                                                {
+                                                    Ok(Some(lp)) => {
+                                                        ui.lan_bridge_enabled = true;
+                                                        ui.persist_full_state(&cfg_dir, &state);
+                                                        state.status_toast = Some((
+                                                            format!(
+                                                                "LAN Bridge active on 0.0.0.0:{lp} (Bearer token required)"
+                                                            ),
+                                                            now,
+                                                            false,
+                                                        ));
+                                                    }
+                                                    Ok(None) => {
+                                                        ui.lan_bridge_enabled = false;
+                                                        ui.persist_full_state(&cfg_dir, &state);
+                                                        state.status_toast = Some((
+                                                            "LAN Bridge stopped (loopback 127.0.0.1 only)".into(),
+                                                            now,
+                                                            false,
+                                                        ));
+                                                    }
+                                                    Err(err) => {
+                                                        ui.lan_bridge_enabled = false;
+                                                        state.status_toast = Some((err, now, true));
+                                                    }
+                                                }
+                                            }
+                                        });
+                                        if ui.lan_bridge_enabled {
+                                            if let Some(lan_port) = agent_bridge.0.lan_port() {
+                                                let lan_ip = detect_lan_ipv4();
+                                                let masked = if ui.show_lan_token_plain {
+                                                    ui.lan_bridge_token.clone()
+                                                } else if ui.lan_bridge_token.len() > 6 {
+                                                    format!(
+                                                        "{}••••••••{}",
+                                                        &ui.lan_bridge_token[..4],
+                                                        &ui.lan_bridge_token
+                                                            [ui.lan_bridge_token.len() - 4..]
+                                                    )
+                                                } else {
+                                                    "••••••••".to_string()
+                                                };
+                                                card.label(
+                                                    egui::RichText::new(format!(
+                                                        "LAN: http://{lan_ip}:{lan_port}   Token: {masked}"
+                                                    ))
+                                                    .monospace()
+                                                    .size(9.2)
+                                                    .color(c32(125, 211, 252, 255)),
+                                                );
+                                                card.horizontal_wrapped(|h| {
+                                                    if h.small_button("Copy Remote Prompt")
+                                                        .on_hover_text(
+                                                            "Copy LAN onboarding prompt (includes Bearer auth header) for an agent on another machine",
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        ctx.copy_text(remote_onboarding_prompt_text(
+                                                            &lan_ip,
+                                                            lan_port,
+                                                            &ui.lan_bridge_token,
+                                                            &bridge_snap,
+                                                        ));
+                                                        state.status_toast = Some((
+                                                            format!(
+                                                                "Copied LAN prompt for http://{lan_ip}:{lan_port} to clipboard"
+                                                            ),
+                                                            now,
+                                                            false,
+                                                        ));
+                                                    }
+                                                    if h.small_button("Copy Token").clicked() {
+                                                        ctx.copy_text(ui.lan_bridge_token.clone());
+                                                        state.status_toast = Some((
+                                                            "Copied LAN Bearer token to clipboard".into(),
+                                                            now,
+                                                            false,
+                                                        ));
+                                                    }
+                                                    if h.small_button(if ui.show_lan_token_plain {
+                                                        "Hide"
+                                                    } else {
+                                                        "Show"
+                                                    })
+                                                    .clicked()
+                                                    {
+                                                        ui.show_lan_token_plain =
+                                                            !ui.show_lan_token_plain;
+                                                    }
+                                                    if h.small_button("Rotate Token")
+                                                        .on_hover_text(
+                                                            "Generate a new Bearer token immediately (invalidates the old token)",
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        ui.lan_bridge_token = generate_lan_token();
+                                                        let _ = agent_bridge.0.set_lan_bridge(
+                                                            true,
+                                                            &ui.lan_bridge_token,
+                                                        );
+                                                        ui.persist_full_state(&cfg_dir, &state);
+                                                        state.status_toast = Some((
+                                                            "Rotated LAN Bearer token".into(),
+                                                            now,
+                                                            false,
+                                                        ));
+                                                    }
+                                                });
+                                            }
                                         }
 
                                         if ui.show_manual_agent_form {

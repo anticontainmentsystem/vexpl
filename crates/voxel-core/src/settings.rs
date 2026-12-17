@@ -151,6 +151,8 @@ impl Default for WorkspaceLayoutSettings {
 pub struct AppSettings {
     pub saved_root: Option<PathBuf>,
     pub recent_roots: Vec<PathBuf>,
+    /// User-pinned favorite folders (workspace roots or subfolders inside any workspace).
+    pub pinned_folders: Vec<PathBuf>,
     /// Tree snapshot cache is OFF by default — user explicitly opts in and confirms location.
     pub cache_enabled: bool,
     /// Optional custom cache directory; when None, uses `<config_dir>/cache`.
@@ -165,6 +167,10 @@ pub struct AppSettings {
     pub follow_ai_searches: bool,
     /// Auto-turn the focused voxel to its matching functional face on edit/create/delete/read (ON by default, persisted).
     pub auto_turn_face: bool,
+    /// Opt-in authenticated LAN bridge listener (OFF by default; loopback 127.0.0.1 is always active).
+    pub lan_bridge_enabled: bool,
+    /// Bearer token required on all LAN bridge requests when `lan_bridge_enabled` is true.
+    pub lan_bridge_token: String,
     /// Persisted panel open states, widget visibility, and drawer widths.
     pub layout: WorkspaceLayoutSettings,
 }
@@ -174,6 +180,7 @@ impl Default for AppSettings {
         Self {
             saved_root: None,
             recent_roots: Vec::new(),
+            pinned_folders: Vec::new(),
             cache_enabled: false,
             cache_dir: None,
             cache_exit_policy: CacheExitPolicy::Ask,
@@ -181,6 +188,8 @@ impl Default for AppSettings {
             follow_ai_camera: true,
             follow_ai_searches: false,
             auto_turn_face: true,
+            lan_bridge_enabled: false,
+            lan_bridge_token: String::new(),
             layout: WorkspaceLayoutSettings::default(),
         }
     }
@@ -250,6 +259,7 @@ impl AppSettings {
             "registered-agents.tsv",
             "saved-searches.tsv",
             "agent-events.jsonl",
+            "bridge.json",
         ];
         for name in files_to_remove {
             let p = config_dir.join(name);
@@ -319,6 +329,24 @@ impl AppSettings {
                     {
                         settings.recent_roots.push(pb);
                     }
+                }
+                "pinned_folder" => {
+                    if pb.exists()
+                        && pb.is_dir()
+                        && !settings
+                            .pinned_folders
+                            .iter()
+                            .any(|r| r.as_os_str().eq_ignore_ascii_case(pb.as_os_str()))
+                    {
+                        settings.pinned_folders.push(pb);
+                    }
+                }
+                "lan_bridge_enabled" => {
+                    let lower = val.to_ascii_lowercase();
+                    settings.lan_bridge_enabled = matches!(lower.as_str(), "1" | "true" | "yes" | "on");
+                }
+                "lan_bridge_token" => {
+                    settings.lan_bridge_token = val.to_string();
                 }
                 "cache_enabled" => {
                     let lower = val.to_ascii_lowercase();
@@ -432,6 +460,19 @@ impl AppSettings {
         }
         for r in self.recent_roots.iter().take(10) {
             out.push_str(&format!("recent_root = {}\n", r.display()));
+        }
+        for p in self.pinned_folders.iter().take(16) {
+            out.push_str(&format!("pinned_folder = {}\n", p.display()));
+        }
+        out.push_str(&format!(
+            "lan_bridge_enabled = {}\n",
+            if self.lan_bridge_enabled { "true" } else { "false" }
+        ));
+        if !self.lan_bridge_token.trim().is_empty() {
+            out.push_str(&format!(
+                "lan_bridge_token = {}\n",
+                self.lan_bridge_token.trim()
+            ));
         }
         out.push_str(&format!(
             "cache_enabled = {}\n",

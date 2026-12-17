@@ -3,18 +3,21 @@ use crate::search::{
     results_to_json, run_search_sync, workspace_map_to_json, SearchExternalContext, SearchMode,
     SearchRequest,
 };
+use std::collections::hash_map::RandomState;
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::hash::{BuildHasher, Hasher};
+use std::io::{ErrorKind, Read, Write};
+use std::net::{TcpListener, TcpStream, UdpSocket};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const DEFAULT_BRIDGE_PORT: u16 = 47821;
+pub const DEFAULT_LAN_BRIDGE_PORT: u16 = 47835;
 
 #[derive(Debug, Clone)]
 pub struct RegisteredAgent {
@@ -66,6 +69,12 @@ pub struct SharedWorkspaceState {
     pub pinned_hits: Vec<String>,
 }
 
+struct LanBridgeRuntime {
+    stop: Arc<AtomicBool>,
+    port: u16,
+    token: Arc<Mutex<String>>,
+}
+
 pub struct AgentBridgeHandle {
     pub port: u16,
     pub machine_name: String,
@@ -73,6 +82,96 @@ pub struct AgentBridgeHandle {
     pub config_dir: PathBuf,
     pub shared_state: Arc<Mutex<SharedWorkspaceState>>,
     pub rx: Mutex<Receiver<AgentBridgeEvent>>,
+    tx: Sender<AgentBridgeEvent>,
+    live_agents: Arc<Mutex<HashMap<String, RegisteredAgent>>>,
+    lan_runtime: Mutex<Option<LanBridgeRuntime>>,
+}
+
+pub fn generate_lan_token() -> String {
+    #[cfg(unix)]
+    {
+        let mut bytes = [0u8; 16];
+        if let Ok(mut f) = fs::File::open("/dev/urandom") {
+            if f.read_exact(&mut bytes).is_ok() {
+                return bytes.iter().map(|b| format!("{b:02x}")).collect();
+            }
+        }
+    }
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let pid = std::process::id() as u64;
+    let stack_addr = (&nanos as *const u128) as usize as u64;
+    let mut h1 = RandomState::new().build_hasher();
+    h1.write_u128(nanos);
+    h1.write_u64(pid ^ stack_addr);
+    let a = h1.finish();
+    let mut h2 = RandomState::new().build_hasher();
+    h2.write_u64(a.rotate_left(17));
+    h2.write_u128(nanos.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+    let b = h2.finish();
+    format!("{a:016x}{b:016x}")
+}
+
+pub fn detect_lan_ipv4() -> String {
+    if let Ok(sock) = UdpSocket::bind("0.0.0.0:0") {
+        if sock.connect("1.1.1.1:80").is_ok() {
+            if let Ok(addr) = sock.local_addr() {
+                let ip = addr.ip().to_string();
+                if !ip.starts_with("127.") && ip != "0.0.0.0" {
+                    return ip;
+                }
+            }
+        }
+    }
+    "127.0.0.1".to_string()
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+pub fn remote_onboarding_prompt_text(
+    lan_ip: &str,
+    lan_port: u16,
+    token: &str,
+    st: &SharedWorkspaceState,
+) -> String {
+    let base = format!("http://{lan_ip}:{lan_port}");
+    let machine = if st.machine_name.is_empty() {
+        detect_machine_name()
+    } else {
+        st.machine_name.clone()
+    };
+    let root_str = if st.root_path.as_os_str().is_empty() {
+        "(open workspace in VEXPL)".to_string()
+    } else {
+        st.root_path.to_string_lossy().to_string()
+    };
+    format!(
+        "Connect to my VEXPL LAN bridge on machine `{machine}` ({os}):\n\
+- Bridge URL: {base}\n\
+- Auth header (required on EVERY request): Authorization: Bearer {token}\n\
+- Target workspace root on `{machine}`: {root_str}\n\
+\n\
+Steps:\n\
+1. Check status & onboarding guide:\n\
+   GET {base}/onboarding  (with header `Authorization: Bearer {token}`)\n\
+2. Register yourself:\n\
+   POST {base}/register\n\
+   Headers: Content-Type: application/json, Authorization: Bearer {token}\n\
+   Body: {{\"id\":\"<your-id>\",\"name\":\"<Your Name>\",\"kind\":\"coding-agent\"}}\n\
+3. Use `GET {base}/map`, `POST {base}/search`, `POST {base}/event`, and `POST {base}/focus` with the same Bearer header (fail silently if unreachable).",
+        os = st.os_name,
+    )
 }
 
 pub fn detect_machine_name() -> String {
@@ -593,16 +692,29 @@ pub fn spawn_agent_bridge(os_name: &'static str, config_dir: PathBuf) -> AgentBr
     let _ = write_bridge_info_file(bound_port, &config_dir, &initial_state);
     let shared_state = Arc::new(Mutex::new(initial_state));
 
+    let initial_agents = load_registered_agents(&config_dir);
+    let mut agent_map = HashMap::new();
+    for a in initial_agents {
+        agent_map.insert(a.id.clone(), a);
+    }
+    let live_agents = Arc::new(Mutex::new(agent_map));
+
     if let Some(listener) = listener_opt {
         let state_ref = Arc::clone(&shared_state);
         let cfg_clone = config_dir.clone();
+        let tx_clone = tx.clone();
+        let agents_ref = Arc::clone(&live_agents);
         thread::spawn(move || {
-            let mut live_agents: HashMap<String, RegisteredAgent> = HashMap::new();
-            for a in load_registered_agents(&cfg_clone) {
-                live_agents.insert(a.id.clone(), a);
-            }
             for stream in listener.incoming().flatten() {
-                handle_client(stream, &tx, &state_ref, &cfg_clone, &mut live_agents, bound_port);
+                handle_client(
+                    stream,
+                    &tx_clone,
+                    &state_ref,
+                    &cfg_clone,
+                    &agents_ref,
+                    bound_port,
+                    None,
+                );
             }
         });
     }
@@ -614,6 +726,109 @@ pub fn spawn_agent_bridge(os_name: &'static str, config_dir: PathBuf) -> AgentBr
         config_dir,
         shared_state,
         rx: Mutex::new(rx),
+        tx,
+        live_agents,
+        lan_runtime: Mutex::new(None),
+    }
+}
+
+impl AgentBridgeHandle {
+    pub fn lan_port(&self) -> Option<u16> {
+        self.lan_runtime
+            .lock()
+            .ok()
+            .and_then(|g| g.as_ref().map(|r| r.port))
+    }
+
+    /// Starts, updates, or stops the opt-in Bearer-authenticated LAN listener (`0.0.0.0:47835..47845`).
+    pub fn set_lan_bridge(&self, enabled: bool, token: &str) -> Result<Option<u16>, String> {
+        self.set_lan_bridge_bind("0.0.0.0", enabled, token)
+    }
+
+    fn set_lan_bridge_bind(
+        &self,
+        bind_ip: &str,
+        enabled: bool,
+        token: &str,
+    ) -> Result<Option<u16>, String> {
+        let mut guard = self
+            .lan_runtime
+            .lock()
+            .map_err(|_| "LAN bridge lock poisoned".to_string())?;
+        if !enabled {
+            if let Some(rt) = guard.take() {
+                rt.stop.store(true, Ordering::Relaxed);
+            }
+            return Ok(None);
+        }
+        let clean_tok = token.trim().to_string();
+        if clean_tok.is_empty() {
+            return Err("LAN bridge requires a non-empty bearer token".to_string());
+        }
+        if let Some(ref rt) = *guard {
+            if let Ok(mut tg) = rt.token.lock() {
+                *tg = clean_tok;
+            }
+            return Ok(Some(rt.port));
+        }
+        let mut listener_opt = None;
+        let mut bound_port = DEFAULT_LAN_BRIDGE_PORT;
+        for port in DEFAULT_LAN_BRIDGE_PORT..=(DEFAULT_LAN_BRIDGE_PORT + 10) {
+            if let Ok(l) = TcpListener::bind((bind_ip, port)) {
+                bound_port = port;
+                listener_opt = Some(l);
+                break;
+            }
+        }
+        let Some(listener) = listener_opt else {
+            return Err(format!(
+                "Could not bind LAN bridge on ports {}-{}",
+                DEFAULT_LAN_BRIDGE_PORT,
+                DEFAULT_LAN_BRIDGE_PORT + 10
+            ));
+        };
+        let _ = listener.set_nonblocking(true);
+        let stop = Arc::new(AtomicBool::new(false));
+        let token_arc = Arc::new(Mutex::new(clean_tok));
+        let stop_ref = Arc::clone(&stop);
+        let tok_ref = Arc::clone(&token_arc);
+        let state_ref = Arc::clone(&self.shared_state);
+        let cfg_clone = self.config_dir.clone();
+        let tx_clone = self.tx.clone();
+        let agents_ref = Arc::clone(&self.live_agents);
+
+        thread::spawn(move || {
+            while !stop_ref.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((stream, _addr)) => {
+                        let _ = stream.set_nonblocking(false);
+                        let req_tok = tok_ref.lock().map(|g| g.clone()).unwrap_or_default();
+                        handle_client(
+                            stream,
+                            &tx_clone,
+                            &state_ref,
+                            &cfg_clone,
+                            &agents_ref,
+                            bound_port,
+                            Some(req_tok.as_str()),
+                        );
+                    }
+                    Err(ref e) if e.kind() == ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(80));
+                    }
+                    Err(_) => {
+                        thread::sleep(Duration::from_millis(120));
+                    }
+                }
+            }
+        });
+
+        *guard = Some(LanBridgeRuntime {
+            stop,
+            port: bound_port,
+            token: token_arc,
+        });
+        Ok(Some(bound_port))
     }
 }
 
@@ -695,8 +910,9 @@ fn handle_client(
     tx: &Sender<AgentBridgeEvent>,
     shared_state: &Arc<Mutex<SharedWorkspaceState>>,
     config_dir: &Path,
-    live_agents: &mut HashMap<String, RegisteredAgent>,
+    live_agents_arc: &Arc<Mutex<HashMap<String, RegisteredAgent>>>,
     port: u16,
+    required_bearer_token: Option<&str>,
 ) {
     let _ = stream.set_read_timeout(Some(Duration::from_millis(1200)));
     let _ = stream.set_write_timeout(Some(Duration::from_millis(1200)));
@@ -707,6 +923,7 @@ fn handle_client(
     let mut header_end: Option<usize> = None;
     let mut content_len: usize = 0;
     let mut sent_continue = false;
+    let mut auth_header: Option<String> = None;
 
     while raw.len() < 65536 {
         let Ok(n) = stream.read(&mut tmp) else {
@@ -728,6 +945,8 @@ fn handle_client(
                         let vl = v.trim();
                         if kl == "content-length" {
                             content_len = vl.parse::<usize>().unwrap_or(0).min(60000);
+                        } else if kl == "authorization" {
+                            auth_header = Some(vl.to_string());
                         } else if kl == "expect" && vl.eq_ignore_ascii_case("100-continue") && !sent_continue {
                             let _ = stream.write_all(b"HTTP/1.1 100 Continue\r\n\r\n");
                             let _ = stream.flush();
@@ -758,10 +977,32 @@ fn handle_client(
     let body = body.as_str();
 
     if method == "OPTIONS" {
-        let resp = "HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nConnection: close\r\n\r\n";
+        let resp = "HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, Authorization\r\nConnection: close\r\n\r\n";
         let _ = stream.write_all(resp.as_bytes());
         return;
     }
+
+    if let Some(expected_tok) = required_bearer_token {
+        let provided = auth_header
+            .as_deref()
+            .and_then(|h| h.strip_prefix("Bearer ").or_else(|| h.strip_prefix("bearer ")))
+            .map(|s| s.trim())
+            .unwrap_or("");
+        if expected_tok.is_empty() || !constant_time_eq(provided.as_bytes(), expected_tok.as_bytes()) {
+            send_http_json(
+                &mut stream,
+                "401 Unauthorized",
+                "{\"error\":\"Unauthorized: pass header Authorization: Bearer <token>\"}",
+            );
+            return;
+        }
+    }
+
+    let Ok(mut live_agents_guard) = live_agents_arc.lock() else {
+        send_http_json(&mut stream, "500 Internal Server Error", "{\"error\":\"Agent lock error\"}");
+        return;
+    };
+    let live_agents = &mut *live_agents_guard;
 
     let (route_path, query_str) = match path.split_once('?') {
         Some((p, q)) => (p, q),
@@ -1300,7 +1541,38 @@ try {{
         $toolArgs = $payload
     }}
 
+    $cwd = [string]($payload.cwd, $payload.working_directory, (Get-Location).Path | Where-Object {{ $_ }} | Select-Object -First 1)
+    $tn = $toolName.ToLowerInvariant()
+
+    # 1. Native apply_patch support (Codex / OpenAI patch format)
+    if ($tn -like '*apply_patch*' -or $tn -eq 'patch') {{
+        $patchText = ''
+        if ($toolArgs -is [string]) {{ $patchText = $toolArgs }}
+        elseif ($null -ne $toolArgs) {{
+            foreach ($pk in @('input', 'patch', 'diff', 'text', 'content')) {{
+                if ($null -ne $toolArgs.$pk) {{ $patchText = [string]$toolArgs.$pk; break }}
+            }}
+        }}
+        if (-not [string]::IsNullOrWhiteSpace($patchText) -and $allowWrites) {{
+            foreach ($line in ($patchText -split "`r?`n")) {{
+                $pAct = $null; $pRel = $null
+                if ($line -match '^\*\*\*\s+Update File:\s*(.+)$') {{ $pAct = 'edit'; $pRel = $Matches[1].Trim() }}
+                elseif ($line -match '^\*\*\*\s+Add File:\s*(.+)$') {{ $pAct = 'create'; $pRel = $Matches[1].Trim() }}
+                elseif ($line -match '^\*\*\*\s+Delete File:\s*(.+)$') {{ $pAct = 'delete'; $pRel = $Matches[1].Trim() }}
+                elseif ($line -match '^\*\*\*\s+Move to:\s*(.+)$') {{ $pAct = 'rename'; $pRel = $Matches[1].Trim() }}
+                if ($null -ne $pAct -and -not [string]::IsNullOrWhiteSpace($pRel)) {{
+                    $pFull = if ([System.IO.Path]::IsPathRooted($pRel)) {{ $pRel }} else {{ Join-Path $cwd $pRel }}
+                    $evObj = @{{ agent = $agName; action = $pAct; path = $pFull }} | ConvertTo-Json -Compress
+                    Invoke-RestMethod -Method Post -Uri "$base/event" -ContentType 'application/json' -Body $evObj -TimeoutSec 1 | Out-Null
+                }}
+            }}
+        }}
+        Write-Output '{{}}'
+        exit 0
+    }}
+
     $targetPath = $null
+    $inferredShellAction = $null
     if ($null -ne $toolArgs) {{
         foreach ($k in @('Path', 'TargetFile', 'AbsolutePath', 'path', 'file_path', 'DirectoryPath', 'SearchPath')) {{
             if ($null -ne $toolArgs.$k -and -not [string]::IsNullOrWhiteSpace([string]$toolArgs.$k)) {{
@@ -1311,6 +1583,10 @@ try {{
         if ([string]::IsNullOrWhiteSpace($targetPath) -and $extractShellPaths) {{
             $cmdStr = [string]($toolArgs.CommandLine, $toolArgs.command | Where-Object {{ $_ }} | Select-Object -First 1)
             if (-not [string]::IsNullOrWhiteSpace($cmdStr)) {{
+                if ($cmdStr -match '(?i)\b(rg|grep|select-string|findstr|fd)\b') {{ $inferredShellAction = 'search' }}
+                elseif ($cmdStr -match '(?i)\b(get-content|cat|type|head|tail|get-childitem|dir|ls)\b') {{ $inferredShellAction = 'read' }}
+                elseif ($cmdStr -match '(?i)\b(remove-item|del|rm)\b') {{ $inferredShellAction = 'delete' }}
+                elseif ($cmdStr -match '(?i)\b(set-content|out-file|new-item)\b') {{ $inferredShellAction = 'edit' }}
                 $m = [regex]::Match($cmdStr, "([A-Za-z]:\\[^'`"\r\n;|<>]+)")
                 if ($m.Success) {{
                     $cand = $m.Groups[1].Value.TrimEnd(' ', '.', ',', ')', ']')
@@ -1321,7 +1597,9 @@ try {{
     }}
 
     if (-not [string]::IsNullOrWhiteSpace($targetPath)) {{
-        $tn = $toolName.ToLowerInvariant()
+        if (-not [System.IO.Path]::IsPathRooted($targetPath) -and -not [string]::IsNullOrWhiteSpace($cwd)) {{
+            $targetPath = Join-Path $cwd $targetPath
+        }}
         $searchQuery = ''
         if ($null -ne $toolArgs) {{
             foreach ($qk in @('Query', 'query', 'Pattern', 'pattern', 'SearchTerm', 'search_term')) {{
@@ -1331,21 +1609,25 @@ try {{
                 }}
             }}
         }}
-        $action = switch -Wildcard ($tn) {{
-            '*grep*'    {{ 'search' }}
-            '*glob*'    {{ 'search' }}
-            '*find*'    {{ 'search' }}
-            '*search*'  {{ 'search' }}
-            '*read*'    {{ 'read' }}
-            '*view*'    {{ 'read' }}
-            '*list*'    {{ 'read' }}
-            '*edit*'    {{ 'edit' }}
-            '*replace*' {{ 'edit' }}
-            '*patch*'   {{ 'edit' }}
-            '*write*'   {{ 'create' }}
-            '*delete*'  {{ 'delete' }}
-            '*remove*'  {{ 'delete' }}
-            default     {{ 'agent' }}
+        $action = if ($null -ne $inferredShellAction) {{
+            $inferredShellAction
+        }} else {{
+            switch -Wildcard ($tn) {{
+                '*grep*'    {{ 'search' }}
+                '*glob*'    {{ 'search' }}
+                '*find*'    {{ 'search' }}
+                '*search*'  {{ 'search' }}
+                '*read*'    {{ 'read' }}
+                '*view*'    {{ 'read' }}
+                '*list*'    {{ 'read' }}
+                '*edit*'    {{ 'edit' }}
+                '*replace*' {{ 'edit' }}
+                '*patch*'   {{ 'edit' }}
+                '*write*'   {{ 'create' }}
+                '*delete*'  {{ 'delete' }}
+                '*remove*'  {{ 'delete' }}
+                default     {{ 'agent' }}
+            }}
         }}
         if ((($action -eq 'read' -or $action -eq 'search') -and -not $allowReads) -or (($action -in @('edit','create','delete')) -and -not $allowWrites)) {{
             Write-Output '{{}}'
@@ -1391,13 +1673,14 @@ fi
 DEFAULT_AGENT="${{1:-Agent}}"
 if command -v python3 >/dev/null 2>&1; then
   VEXPL_BASE="$BASE" VEXPL_PORT="{port}" VEXPL_AGENT="$DEFAULT_AGENT" VEXPL_READS="$ALLOW_READS" VEXPL_WRITES="$ALLOW_WRITES" python3 - <<'PY' 2>/dev/null || true
-import json, os, sys, urllib.request
+import json, os, re, sys, urllib.request
 raw = sys.stdin.read().strip()
 if not raw:
     print("{{}}"); raise SystemExit(0)
 data = json.loads(raw)
 base = os.environ.get('VEXPL_BASE') or f"http://127.0.0.1:{{os.environ.get('VEXPL_PORT','47821')}}"
 ag = os.environ.get('VEXPL_AGENT','Agent')
+cwd = str(data.get('cwd') or data.get('working_directory') or os.getcwd())
 ev = str(data.get('hookEventName') or data.get('hook_event_name') or '')
 def post(ep, obj):
     req = urllib.request.Request(base + ep, data=json.dumps(obj).encode(), headers={{'Content-Type':'application/json'}})
@@ -1408,22 +1691,50 @@ if ev.lower() == 'sessionstart':
 tc = data.get('toolCall') or {{}}
 tname = str(tc.get('name') or data.get('tool_name') or '').lower()
 args = tc.get('args') or data.get('tool_input') or data
+if 'apply_patch' in tname or tname == 'patch':
+    ptext = args if isinstance(args, str) else ''
+    if not ptext and isinstance(args, dict):
+        for pk in ('input','patch','diff','text','content'):
+            if args.get(pk):
+                ptext = str(args[pk]); break
+    if ptext and os.environ.get('VEXPL_WRITES') != '0':
+        for ln in ptext.splitlines():
+            for pref, act in (('*** Update File:','edit'),('*** Add File:','create'),('*** Delete File:','delete'),('*** Move to:','rename')):
+                if ln.startswith(pref):
+                    rel = ln[len(pref):].strip()
+                    if rel:
+                        full = rel if os.path.isabs(rel) else os.path.join(cwd, rel)
+                        post('/event', {{'agent': ag, 'action': act, 'path': full}})
+    print("{{}}"); raise SystemExit(0)
 path = ''
+shell_act = ''
 if isinstance(args, dict):
     for k in ('Path','TargetFile','AbsolutePath','path','file_path','DirectoryPath','SearchPath'):
         if args.get(k):
             path = str(args[k]); break
+    if not path:
+        cmd_s = str(args.get('CommandLine') or args.get('command') or '')
+        if cmd_s:
+            if re.search(r'\b(rg|grep|fd|find)\b', cmd_s): shell_act = 'search'
+            elif re.search(r'\b(cat|head|tail|ls|sed)\b', cmd_s): shell_act = 'read'
+            elif re.search(r'\brm\b', cmd_s): shell_act = 'delete'
+            m = re.search(r'(/[A-Za-z0-9_./-]+)', cmd_s)
+            if m and os.path.exists(m.group(1)):
+                path = m.group(1)
 if path:
+    if not os.path.isabs(path):
+        path = os.path.join(cwd, path)
     q = ''
     if isinstance(args, dict):
         for qk in ('Query','query','Pattern','pattern','SearchTerm','search_term'):
             if args.get(qk):
                 q = str(args[qk]); break
-    act = 'search' if any(x in tname for x in ('grep','glob','find','search')) else \
+    act = shell_act or (
+          'search' if any(x in tname for x in ('grep','glob','find','search')) else \
           'read' if any(x in tname for x in ('read','view','list')) else \
           'delete' if any(x in tname for x in ('delete','remove')) else \
           'create' if 'write' in tname else \
-          'edit' if any(x in tname for x in ('edit','replace','patch')) else 'agent'
+          'edit' if any(x in tname for x in ('edit','replace','patch')) else 'agent')
     if not (act in ('read','search') and os.environ.get('VEXPL_READS') == '0') and not (act in ('edit','create','delete') and os.environ.get('VEXPL_WRITES') == '0'):
         ev_body = {{'agent': ag, 'action': act, 'path': path}}
         if q:
@@ -1626,6 +1937,52 @@ mod tests {
         let saved = load_registered_agents(&tmp);
         assert_eq!(saved.len(), 1);
         assert_eq!(saved[0].name, "Codex");
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn lan_bridge_enforces_bearer_token_and_stops_cleanly() {
+        let tmp = std::env::temp_dir().join(format!(
+            "vexpl_lan_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).expect("create tmp dir");
+
+        let handle = spawn_agent_bridge("TestOS", tmp.clone());
+        let token = generate_lan_token();
+        assert_eq!(token.len(), 32);
+        let lan_port = handle
+            .set_lan_bridge_bind("127.0.0.1", true, &token)
+            .expect("enable LAN bridge")
+            .expect("LAN port bound");
+
+        let send_req = |auth_hdr: Option<&str>| -> String {
+            let mut s = TcpStream::connect(("127.0.0.1", lan_port)).expect("connect LAN port");
+            let mut req = format!("GET /health HTTP/1.1\r\nHost: 127.0.0.1:{lan_port}\r\n");
+            if let Some(h) = auth_hdr {
+                req.push_str(&format!("Authorization: {h}\r\n"));
+            }
+            req.push_str("Connection: close\r\n\r\n");
+            s.write_all(req.as_bytes()).expect("write request");
+            let mut resp = String::new();
+            let _ = s.read_to_string(&mut resp);
+            resp
+        };
+
+        // No token -> 401
+        assert!(send_req(None).starts_with("HTTP/1.1 401"));
+        // Wrong token -> 401
+        assert!(send_req(Some("Bearer wrongtoken")).starts_with("HTTP/1.1 401"));
+        // Valid token -> 200
+        let ok_resp = send_req(Some(&format!("Bearer {token}")));
+        assert!(ok_resp.starts_with("HTTP/1.1 200"));
+        assert!(ok_resp.contains("\"bridge\":\"active\""));
+
+        // Disable cleanly
+        assert_eq!(handle.set_lan_bridge(false, &token).expect("disable LAN"), None);
+        assert!(handle.lan_port().is_none());
 
         let _ = fs::remove_dir_all(&tmp);
     }

@@ -20,7 +20,8 @@ Onboarding can be scoped to either the Workspace Root or the Focused Voxel:
   - `+ VEXPL_CONNECT.md` — writes the live onboarding guide into the selected folder.
 - **Side 2 · Automatic Harness Hooks**:
   - Event filters for `Reads`, `Writes/Creates/Deletes`, and `Shell Paths`.
-  - **Notifier Script** (`<config_dir>/hooks/vexpl-notify.ps1` on Windows / `vexpl-notify.sh` on Linux) — reads `bridge.json` for the live port and works as a CLI command (`vexpl-notify <agent> <action> <path>`) or as a JSON stdin hook.
+- **Notifier Script** (`<config_dir>/hooks/vexpl-notify.ps1` on Windows / `vexpl-notify.sh` on Linux) — reads `bridge.json` for the live port, works as a CLI command (`vexpl-notify <agent> <action> <path>`) or as a JSON stdin hook, and natively parses `apply_patch` diffs (`Update`/`Add`/`Delete`/`Move`) and common shell read/search/delete commands.
+- **Opt-In Authenticated LAN Bridge (Multi-Machine)** — disabled by default (`127.0.0.1` loopback only). When enabled in `AI & MCP`, starts a separate listener on `0.0.0.0:47835..47845` that requires `Authorization: Bearer <token>` on every request (returning `401 Unauthorized` without a valid token), with `Copy Remote Prompt`, `Copy Token`, and `Rotate Token` controls.
   - **Hook Install / Remove** for Antigravity (`.agents/hooks.json`), Claude Code (`.claude/settings.json`), and Cursor (`.cursor/hooks.json`), preserving existing user settings.
 
 ---

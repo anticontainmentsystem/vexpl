@@ -240,6 +240,10 @@ pub struct UiState {
     pub set_root_input: String,
     pub pending_warn_root: Option<PathBuf>,
     pub recent_roots: Vec<PathBuf>,
+    pub pinned_folders: Vec<PathBuf>,
+    pub lan_bridge_enabled: bool,
+    pub lan_bridge_token: String,
+    pub show_lan_token_plain: bool,
     pub show_help_controls: bool,
     pub show_about_modal: bool,
     pub show_hotkey_station: bool,
@@ -372,6 +376,9 @@ impl UiState {
         platform: &dyn PlatformAdapter,
         show_onboarding: bool,
         saved_recent_roots: Vec<PathBuf>,
+        saved_pinned_folders: Vec<PathBuf>,
+        lan_bridge_enabled: bool,
+        lan_bridge_token: String,
         cache_enabled: bool,
         cache_dir: Option<PathBuf>,
         cache_exit_policy: CacheExitPolicy,
@@ -548,6 +555,10 @@ impl UiState {
             set_root_input: def_root.to_string_lossy().to_string(),
             pending_warn_root: None,
             recent_roots,
+            pinned_folders: saved_pinned_folders,
+            lan_bridge_enabled,
+            lan_bridge_token,
+            show_lan_token_plain: false,
             show_help_controls: false,
             show_about_modal: false,
             show_hotkey_station: false,
@@ -774,6 +785,9 @@ impl UiState {
             }
         }
         cfg.recent_roots = self.recent_roots.clone();
+        cfg.pinned_folders = self.pinned_folders.clone();
+        cfg.lan_bridge_enabled = self.lan_bridge_enabled;
+        cfg.lan_bridge_token = self.lan_bridge_token.clone();
         cfg.cache_enabled = self.cache_enabled;
         cfg.cache_dir = self.cache_dir.clone();
         cfg.cache_exit_policy = self.cache_exit_policy;
@@ -793,12 +807,36 @@ impl UiState {
             }
         }
         cfg.recent_roots = self.recent_roots.clone();
+        cfg.pinned_folders = self.pinned_folders.clone();
+        cfg.lan_bridge_enabled = self.lan_bridge_enabled;
+        cfg.lan_bridge_token = self.lan_bridge_token.clone();
         cfg.cache_enabled = self.cache_enabled;
         cfg.cache_dir = self.cache_dir.clone();
         cfg.cache_exit_policy = self.cache_exit_policy;
         cfg.right_widget_order = self.right_widget_order.clone();
         cfg.layout = self.current_layout_settings();
         let _ = cfg.save(config_dir);
+    }
+
+    pub fn is_folder_pinned(&self, path: &Path) -> bool {
+        self.pinned_folders
+            .iter()
+            .any(|p| p.as_os_str().eq_ignore_ascii_case(path.as_os_str()))
+    }
+
+    pub fn toggle_pinned_folder(&mut self, path: &Path) -> bool {
+        if let Some(pos) = self
+            .pinned_folders
+            .iter()
+            .position(|p| p.as_os_str().eq_ignore_ascii_case(path.as_os_str()))
+        {
+            self.pinned_folders.remove(pos);
+            false
+        } else {
+            self.pinned_folders.insert(0, path.to_path_buf());
+            self.pinned_folders.truncate(16);
+            true
+        }
     }
 
     pub fn persist_live_toggles(

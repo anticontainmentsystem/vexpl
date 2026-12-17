@@ -2,6 +2,15 @@
 
 All notable changes to VEXPL are documented here.
 
+## `v0.5.3-beta` — Native `apply_patch` Hooks, Pinned Places, Opt-In LAN Bridge & Live Demo
+
+- **Native `apply_patch` & Shell Parsing in Universal Hooks**: Upgraded `vexpl-notify.ps1` and `vexpl-notify.sh` to natively parse `apply_patch` diffs (`Update File`, `Add File`, `Delete File`, `Move to`) and infer read/search/delete actions from common shell commands (`rg`, `grep`, `cat`, `Get-Content`, `rm`, etc.).
+- **Recent Workspaces & Pinned Folders (`Pin` / `Places`)**: Added persistent `pinned_folders` in `vexpl.conf` (restored by rollback and cleared by factory reset), a `Pin`/`Pinned` toggle and `Places` quick-switcher dropdown right in the breadcrumb bar, and a `Pinned Folders` submenu under `Go`.
+- **Opt-In Authenticated LAN Agent Bridge**: Added an optional multi-machine LAN listener (`0.0.0.0:47835..47845`, OFF by default; loopback `127.0.0.1` remains local-only) protected by a 32-hex-char `Authorization: Bearer` token (constant-time verified, `401 Unauthorized` without valid header), with `Copy Remote Prompt`, `Copy Token`, `Show/Hide`, and `Rotate Token` controls in `AI & MCP`.
+- **README Live Demo & Faster Releases**: Added a live animated demo (`assets/screenshots/vexpl-demo.gif`) to `README.md` and optimized `.github/workflows/release.yml` with single release-profile test/build, cross-tag Rust caching, and per-version release notes.
+
+---
+
 ## `v0.5.2-beta` — Agent Onboarding Gate, Dynamic Port Discovery & Auto-Registration
 
 - **Live Onboarding Gate (`GET /onboarding` & `GET /onboarding.json`)**: Running VEXPL instances now serve a machine-detected self-onboarding guide (Markdown and JSON) containing the detected machine hostname, OS/arch, VEXPL version, executable path, config/hooks paths, open workspace root, focused folder, live port, and full endpoint/hook instructions.

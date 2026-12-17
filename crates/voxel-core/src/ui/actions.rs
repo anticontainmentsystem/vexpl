@@ -534,6 +534,10 @@ pub(super) fn revert_settings_live(
                 ui.style_applied = false;
             }
             ui.right_widget_order = restored.right_widget_order;
+            ui.recent_roots = restored.recent_roots;
+            ui.pinned_folders = restored.pinned_folders;
+            ui.lan_bridge_enabled = restored.lan_bridge_enabled;
+            ui.lan_bridge_token = restored.lan_bridge_token;
             ui.cache_enabled = restored.cache_enabled;
             ui.cache_dir = restored.cache_dir;
             ui.cache_exit_policy = restored.cache_exit_policy;
@@ -601,6 +605,9 @@ pub(super) fn perform_factory_reset_live(
             ui.cache_dir = None;
             ui.cache_exit_policy = CacheExitPolicy::Ask;
             ui.recent_roots.clear();
+            ui.pinned_folders.clear();
+            ui.lan_bridge_enabled = false;
+            ui.lan_bridge_token.clear();
             ui.registered_agents.clear();
             ui.custom_ext_rules.clear();
             if also_wipe_vault {
@@ -774,6 +781,7 @@ pub(super) fn apply_new_root(
         let cfg = AppSettings {
             saved_root: Some(new_root.clone()),
             recent_roots: ui.recent_roots.clone(),
+            pinned_folders: ui.pinned_folders.clone(),
             cache_enabled: ui.cache_enabled,
             cache_dir: ui.cache_dir.clone(),
             cache_exit_policy: ui.cache_exit_policy,
@@ -781,6 +789,8 @@ pub(super) fn apply_new_root(
             follow_ai_camera: state.follow_ai_camera,
             follow_ai_searches: state.follow_ai_searches,
             auto_turn_face: state.auto_turn_face,
+            lan_bridge_enabled: ui.lan_bridge_enabled,
+            lan_bridge_token: ui.lan_bridge_token.clone(),
             layout: ui.current_layout_settings(),
         };
         let _ = cfg.save(&cfg_dir);

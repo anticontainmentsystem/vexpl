@@ -12,14 +12,18 @@
 
 # VEXPL
 
-> **Status: Beta (`v0.5.2-beta`)**
+> **Status: Beta (`v0.5.3-beta`)**
 > Desktop builds are available for Windows (`x86_64`) and Linux (`x86_64`, built on Ubuntu 20.04 / glibc 2.31).
 
 **VEXPL** is a native Rust 3D file explorer and AI/agent workspace viewer built with Bevy and egui for **Windows** and **Linux**. Folders and compressed archives are displayed as 6-sided cubes connected by 90° pipes. Changes on disk and events from connected AI agents animate through the pipes and highlight the affected folder face and file.
 
 ---
 
-## Screenshots
+## Demo & Screenshots
+
+<p align="center">
+  <img src="assets/screenshots/vexpl-demo.gif" alt="VEXPL live demo: 3D voxel workspace, live AI agent pipe animation and editor tracking, and 3D Search" width="100%" />
+</p>
 
 <p align="center">
   <img src="assets/screenshots/vexpl-workspace.png" alt="VEXPL 3D voxel workspace, Right Panel widgets, Pan Minimap, and Telemetry Console" width="100%" />
@@ -47,7 +51,7 @@
 ## Features
 
 ### Filesystem & 3D Navigation
-- **6-Sided Folders & 90° Pipes**: Click any pipe or neighboring folder to move along the path, hold middle-mouse to pan with the Pan Minimap, or use keyboard navigation (`←` / `→` / `↑` / `↓`, `1`–`6`, `F`, `Home`, `Ctrl+F`).
+- **6-Sided Folders, 90° Pipes & Places**: Click any pipe or neighboring folder to move along the path, hold middle-mouse to pan with the Pan Minimap, use the breadcrumb `Pin` / `Places` menu to jump between pinned favorite folders and recent workspaces, or use keyboard navigation (`←` / `→` / `↑` / `↓`, `1`–`6`, `F`, `Home`, `Ctrl+F`).
 - **Unified 3D Search (`Ctrl+F` / `Ctrl+Shift+F`)**: Persistent Search Panel supporting names, parallel full-text content search, `@symbol` / `#heading` lookup, `.zip` archive filenames, exact duplicate finder, inline query operators (`ext:`, `type:`, `size:>`, `modified:`, `git:dirty`, `agent:`, `secret:`, `-exclude`), regex, fuzzy matching, history, and saved searches. Matching voxels and ancestor paths light up in 3D and on the Pan Minimap, with `F3` / `Shift+F3` hit stepping.
 - **Real-Time Disk Watching**: Uses `ReadDirectoryChangesW` on Windows and `inotify` on Linux to update the tree and highlight changed files as they happen. Active scans can be cancelled via `✕ Stop` and are capped at 25,000 folders for safety.
 - **Compressed Archives**: `.zip`, `.7z`, `.rar`, `.tar`, `.tgz`, and `.iso` files appear alongside folders; `.zip` contents can be inspected, extracted, and created in pure Rust.
@@ -55,7 +59,7 @@
 - **Git Status & IDE Launchers**: Displays Git branch and dirty counts per folder and launches installed editors (`Cursor`, `VS Code`, `Antigravity IDE`, `Windsurf`, `Zed`, `RustRover`, `IntelliJ`, `PyCharm`, `Neovim`).
 
 ### AI Agent Activity, Live Editor & Watchdog
-- **Local Agent Bridge & Search API (`127.0.0.1:47821`, `Ctrl+Shift+A`)**: Loopback-only HTTP/JSON server with self-onboarding (`AGENTS.md`, `VEXPL_CONNECT.md`, copyable prompt), deterministic hook scripts (`vexpl-notify.ps1` / `vexpl-notify.sh`) plus templates for Antigravity, Claude Code, and Cursor, and fast local search endpoints (`GET /map`, `GET|POST /search`, `POST /search/symbols`) so agents can search the indexed workspace directly.
+- **Local & Opt-In LAN Agent Bridge (`127.0.0.1:47821`, `Ctrl+Shift+A`)**: Loopback-only HTTP/JSON server by default with live `GET /onboarding` gate, `bridge.json` dynamic port discovery, auto-registration on first event/search, self-onboarding (`AGENTS.md`, `VEXPL_CONNECT.md`, machine-detected copyable prompt), deterministic hook scripts (`vexpl-notify.ps1` / `vexpl-notify.sh` with native `apply_patch` and shell command parsing), fast local search endpoints (`GET /map`, `GET|POST /search`, `POST /search/symbols`), and an opt-in Bearer-authenticated LAN listener (`0.0.0.0:47835..47845`, off by default) for multi-machine setups.
 - **Multi-Agent Identification**: Assigns 3-letter callsigns and colors to common IDEs, CLI harnesses, frameworks, and local runtimes (`AGY`, `CLD`, `CDX`, `GPT`, `GEM`, `CSR`, `WND`, `OPC`, `GSE`, `OCW`, `AID`, `CLN`, `ROO`, `COP`, `ZED`, `OLM`, `LMS`, `LCH`, `CRW`, `AGN`, `N8N`), with deterministic fallback callsigns for any other agent name.
 - **Telemetry Console (`Alt+L`) & Camera Follow (`Alt+F` / `Alt+S` / `Alt+T`)**: Logs OS disk events and agent bridge events (including searches) with filters, jump links (`Go`), and direct editor links (`Edit`). Separate `Follow AI Camera` (`Alt+F`, on by default), `Follow AI Searches` (`Alt+S`, off by default), and `Auto-Turn Face` (`Alt+T`) controls.
 - **Inline & Expandable Code Editor (`⤢ IDE`)**: Tracks agent-touched files, reloads disk changes without overwriting unsaved manual edits, scrolls to the first changed line (`↓ L{line}`), and includes syntax highlighting (Rust, Python, JS/TS, JSON, TOML/YAML/CONF/`.env`, Markdown, Shell/PowerShell), multi-file tabs, gutter `+`/`~` diff markers, unified diff, and side-by-side split diff.

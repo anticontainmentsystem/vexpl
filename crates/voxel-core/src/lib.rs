@@ -150,6 +150,9 @@ pub fn run_app(platform: Arc<dyn PlatformAdapter>) {
         platform.as_ref(),
         needs_onboarding,
         app_settings.recent_roots.clone(),
+        app_settings.pinned_folders.clone(),
+        app_settings.lan_bridge_enabled,
+        app_settings.lan_bridge_token.clone(),
         app_settings.cache_enabled,
         app_settings.cache_dir.clone(),
         app_settings.cache_exit_policy,
@@ -173,6 +176,9 @@ pub fn run_app(platform: Arc<dyn PlatformAdapter>) {
 
     let hotkey_store = HotkeyStore::from_config_dir(&cfg_dir);
     let agent_bridge = agent_bridge::spawn_agent_bridge(platform.os_name(), cfg_dir.clone());
+    if app_settings.lan_bridge_enabled && !app_settings.lan_bridge_token.trim().is_empty() {
+        let _ = agent_bridge.set_lan_bridge(true, &app_settings.lan_bridge_token);
+    }
 
     let live_fs = LiveFsService::spawn(
         initial_root.clone(),
