@@ -2,6 +2,12 @@
 
 All notable changes to VEXPL are documented here.
 
+## `v0.5.5-beta` — Linux `.deb` Auto-Relaunch Updater Fix
+
+- **Linux `.deb` Updater Terminal & Auto-Relaunch Fix**: Preferred native terminals (`gnome-terminal --`, `konsole -e`, `xfce4-terminal -x`, `mate-terminal --`, `kitty`, `alacritty -e`, `tilix -e`) ahead of `x-terminal-emulator -e`, closed the old VEXPL window cleanly before upgrading, and automatically relaunched `/usr/bin/vexpl` once `sudo apt install` completes (pausing with the error output if `apt` fails).
+
+---
+
 ## `v0.5.4-beta` — Live Machine Watchdogs Inspector & Cross-OS IDE Detection Fix
 
 - **Live Machine Watchdogs Inspector (`Ctrl+Shift+W`)**: Added a dedicated `Machine Watchdogs` tab inside Watchdog Manager showing VEXPL's built-in live watchers (OS Kernel Watcher, Workspace Security Watchdog with `events_inspected` and active write-hotspot counters, and AI Agent Bridge/LAN status) plus a non-blocking machine scan detecting running VEXPL bridges, installed hook configs, virtual/MCP mount daemons, dev file watchers (`git-fsmonitor`, `watchman`, `watchexec`, `nodemon`, `vite`, etc.), running AI harnesses, and OS file monitors — with category filters, plain-English descriptions, expandable command-line/path details, and `Copy Details`.
