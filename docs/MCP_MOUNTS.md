@@ -9,7 +9,7 @@ VEXPL can mount Model Context Protocol (MCP) servers as local directories (`tool
 `openai/mcpfs` is Linux-only (FUSE 3 / `virtio-fs`). On Windows, VEXPL uses [Xopoko/mcpmount](https://github.com/Xopoko/mcpmount) with WinFsp 2.x to mount MCP servers as drive letters (e.g. `M:\`) or new NTFS folders containing `tools\*.exe` executables.
 
 ### Prerequisites
-Open `⚡ AI & MCP` (`Ctrl+Shift+A`) in VEXPL on Windows:
+Open `AI & MCP` (`Ctrl+Shift+A`) in VEXPL on Windows:
 1. **WinFsp 2.x**: Click `Install WinFsp (winget)` (runs `winget install --id WinFsp.WinFsp -e`) or install from [winfsp.dev](https://winfsp.dev/rel/).
 2. **`mcpmount.exe` + `mcpfs.exe`**: Click `Download mcpmount` to download the Windows x64 release into `<config_dir>/tools/mcpmount/` with both `mcpmount.exe` and `mcpfs.exe` in the same folder.
 
@@ -28,7 +28,7 @@ Click `Mount MCP Server…` (or `Mount` next to a detected MCP server config fro
 
 ## Linux: OpenAI `mcpfs` (FUSE 3 & `virtio-fs`) + Virtual Folders
 
-On Linux (including Ubuntu under WSL 2), the Virtual Folders Manager (`File → Virtual Folders…` or `⚡ AI & MCP`) supports:
+On Linux (including Ubuntu under WSL 2), the Virtual Folders Manager (`File → Virtual Folders…` or `AI & MCP`) supports:
 
 | Mode | Underlying Tool | Use Case |
 | :--- | :--- | :--- |

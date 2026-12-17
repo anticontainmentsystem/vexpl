@@ -7,7 +7,7 @@ labels: bug
 
 ## Environment
 - **OS**: (e.g. Windows 11 24H2 / Ubuntu 24.04 / WSLg)
-- **VEXPL Version**: (e.g. `v0.4.0-beta`)
+- **VEXPL Version**: (e.g. `v0.5.5-beta`)
 - **Install Method**: (Windows Setup `.exe` / Portable `.zip` / `.deb` / `.AppImage` / Built from source)
 
 ## What Happened

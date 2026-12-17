@@ -4,8 +4,8 @@
 
 | Version | Supported |
 | :--- | :--- |
-| `0.4.x-beta` | Yes |
-| `< 0.4.0` | Upgrade to latest beta |
+| `0.5.x-beta` | Yes |
+| `< 0.5.0` | Upgrade to latest beta |
 
 ---
 
@@ -16,10 +16,11 @@
   - Linux: Encrypted at rest using OpenSSL `AES-256-CBC` + `PBKDF2` (200,000 iterations) with a `0600` user-only keyfile.
   - Exporting to `.env` updates `.gitignore` first so `.env` is ignored; `.env.example` writes key names only.
   - Factory Reset keeps the Secrets Vault intact by default unless the wipe checkbox is explicitly checked.
-- **Loopback-Only AI Agent Bridge**:
-  - The local HTTP onboarding and event bridge binds to `127.0.0.1:47821` (never `0.0.0.0`), so it is only reachable from the local machine.
-- **Watchdog Manager**:
-  - Monitors sensitive file patterns (`.env`, `*.pem`, `*.key`, `.mcp.json`, `.git/config`, SSH keys), permission changes (`PERM`), multi-agent write collisions, high-frequency write hotspots, and user-protected folders.
+- **Loopback-Default AI Agent Bridge & Opt-In Bearer LAN Bridge**:
+  - The local HTTP onboarding, search, and event bridge binds strictly to loopback (`127.0.0.1:47821..47831`) by default, reachable only from the local machine.
+  - An optional multi-machine LAN listener (`0.0.0.0:47835..47845`) is **disabled by default**. When explicitly enabled by the user in `AI & MCP`, every request requires a constant-time verified `Authorization: Bearer <token>` header (`401 Unauthorized` otherwise), with 1-click token rotation.
+- **Watchdog Manager & Machine Monitors**:
+  - Monitors sensitive file patterns (`.env`, `*.pem`, `*.key`, `.mcp.json`, `.git/config`, SSH keys), permission changes (`PERM`), multi-agent write collisions, high-frequency write hotspots, and user-protected folders, plus a read-only `Machine Watchdogs` inspector showing active local bridges, hooks, mount daemons, file watchers, and OS monitors.
 - **Update Verification**:
   - The in-app update checker downloads release assets from GitHub Releases and verifies their SHA-256 checksum against `SHA256SUMS.txt` before launching the installer or replacing the AppImage.
 

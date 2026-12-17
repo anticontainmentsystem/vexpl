@@ -37,7 +37,7 @@ Checks that the bridge is running and returns machine, version, OS, active port,
 ```json
 {
   "app": "VEXPL",
-  "version": "0.5.1-beta",
+  "version": "0.5.5-beta",
   "machine": "<hostname>",
   "os": "Windows",
   "bridge": "active",

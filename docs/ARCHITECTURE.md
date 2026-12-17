@@ -18,8 +18,8 @@ voxel-explorer-rs/
 │   │       ├── search.rs          # Unified search engine (names, parallel content, symbols, archives, duplicates, JSON API)
 │   │       ├── classifier.rs      # 5-tier file classifier (rules -> ext -> MIME -> OS -> magic bytes)
 │   │       ├── archives.rs        # Pure-Rust .zip central-directory reader & archive operations
-│   │       ├── agent_bridge.rs    # Loopback HTTP/JSON bridge (127.0.0.1:47821), AGENTS.md & harness hooks
-│   │       ├── watchdog.rs        # Watchdog engine (sensitive, perm, collision, hotspot, protected)
+│   │       ├── agent_bridge.rs    # Loopback HTTP/JSON bridge (127.0.0.1:47821), /onboarding gate, bridge.json, opt-in Bearer LAN bridge & hooks
+│   │       ├── watchdog.rs        # Workspace Watchdog engine + read-only Machine Watchdogs & Monitors scanner
 │   │       ├── vault.rs           # Encrypted Secrets Vault (Windows DPAPI / Linux OpenSSL AES-256) & .env audit
 │   │       ├── integrations.rs    # Git status, Markdown scanner, AI model header inspector, IDE/MCP detection
 │   │       ├── cache.rs           # Opt-in binary .vexplcache tree snapshot persistence (off by default)
@@ -54,5 +54,5 @@ voxel-explorer-rs/
 ## Key Data Flows
 
 1. **Filesystem & Watcher Thread (`LiveFsService`)**: Runs off the render thread, sends scan progress (`FsUpdate::Progress`), supports cancellation via `Arc<AtomicBool>` (`ScanCancelHandle`), enforces a `MAX_SCAN_FOLDERS = 25_000` cap, and forwards OS `notify` events (`ReadDirectoryChangesW` / `inotify`) as `FsUpdate::Activity`.
-2. **Loopback AI Agent Bridge (`127.0.0.1:47821`)**: Standard-library TCP HTTP server exposing `/health`, `/status`, `/map`, `/search`, `/search/symbols`, `/register`, `/unregister`, `/event`, and `/focus`. Events enter the same pipe animation, Watchdog, Telemetry Console, and editor update path as OS disk events.
+2. **AI Agent Bridge (`127.0.0.1:47821..47831` + opt-in LAN `0.0.0.0:47835..47845`)**: Standard-library TCP HTTP server exposing `/onboarding`, `/onboarding.json`, `/health`, `/status`, `/map`, `/search`, `/search/symbols`, `/register`, `/unregister`, `/event`, and `/focus`, plus `<config_dir>/bridge.json` live port discovery and automatic agent registration on first event/search. Events enter the same pipe animation, Watchdog, Telemetry Console, and editor update path as OS disk events.
 3. **3D Face Texture Cache (`VoxelTextureCache`)**: Faces are rasterized lazily with `tiny-skia` + `fontdue` and cached by `(generation, node_id, face, active, direct_only)`. When an event touches a file, `set_file_highlight` invalidates only that voxel's cached faces so the affected filename highlights on the cube.
