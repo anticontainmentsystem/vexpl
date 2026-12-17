@@ -12,17 +12,16 @@
 
 # VEXPL
 
-> **Status: Beta (`v0.7.0-beta`)**
-> Desktop builds are available for Windows (`x86_64`) and Linux (`x86_64`, built on Ubuntu 20.04 / glibc 2.31).
+> **Beta (`v0.7.0-beta`)** — Native `x86_64` desktop builds for **Windows** and **Linux** (Ubuntu 20.04 / glibc 2.31).
 
-**VEXPL** is a native Rust 3D file explorer and AI/agent workspace viewer built with Bevy and egui for **Windows** and **Linux**. Folders and compressed archives are displayed as 6-sided cubes connected by 90° pipes. Changes on disk and events from connected AI agents animate through the pipes and highlight the affected folder face and file.
+**VEXPL** is a native Rust 3D file explorer and AI/agent workspace viewer built with Bevy and egui. Folders and compressed archives are rendered as 6-sided cubes connected by 90° glass pipes. Filesystem changes and events from connected AI agents animate through the pipes and highlight the affected folder face and file.
 
 ---
 
-## Demo & Screenshots
+## Preview
 
 <p align="center">
-  <img src="assets/screenshots/vexpl-demo.gif" alt="VEXPL live demo: 3D voxel workspace, live AI agent pipe animation and editor tracking, and 3D Search" width="100%" />
+  <img src="assets/screenshots/vexpl-demo.gif" alt="VEXPL 3D voxel workspace, live AI agent pipe animation, code editor tracking, and 3D Search" width="100%" />
 </p>
 
 <p align="center">
@@ -30,7 +29,7 @@
 </p>
 
 <p align="center">
-  <img src="assets/screenshots/vexpl-search.png" alt="VEXPL unified 3D search panel with glowing matched voxels, floating hit badges, and Pan Minimap indicators" width="100%" />
+  <img src="assets/screenshots/vexpl-search.png" alt="VEXPL unified 3D search panel with matched voxels, hit badges, and Pan Minimap indicators" width="100%" />
 </p>
 
 ---
@@ -39,53 +38,48 @@
 
 | Face | Contents & Actions |
 | :--- | :--- |
-| **Front (`+Z`)** | Folder summary and 10-category file breakdown (click to flip Front ↔ Back) |
-| **Back (`-Z`)** | Folder size, timestamps, largest file type, rename, copy/cut, properties, and delete (with confirmation) |
-| **Left (`-X`)** | Create sibling/child folders, starter files, paste folders, and workspace templates (+ previous A–Z sibling along left pipe) |
-| **Right (`+X`)** | Open, inline-edit, preview, inspect GGUF / Safetensors headers, run mounted MCP `tools/*`, and manage files (+ next A–Z sibling along right pipe) |
+| **Front (`+Z`)** | Folder summary and 10-category breakdown (or active `3D VIEW` overlay); click to flip Front ↔ Back |
+| **Back (`-Z`)** | Folder size, timestamps, dominant file type, rename, copy/cut, properties, and confirmed delete |
+| **Left (`-X`)** | Create sibling/child folders, starter files, paste folders, workspace templates, and previous A–Z sibling |
+| **Right (`+X`)** | Open, edit, preview, inspect GGUF / Safetensors headers, run mounted MCP tools, and next A–Z sibling |
 | **Top (`+Y`)** | Subtree hierarchy map and child folders connected above |
-| **Bottom (`-Y`)** | Parent ancestry chain, `% of parent` / `% of root` storage bars, watch status, and a parent-above-root stub when focused on the root folder |
+| **Bottom (`-Y`)** | Parent ancestry chain, `% of parent` / `% of root` bars, watch status, and parent-above-root stub |
+
+## 3D Visual Views (`3D VIEW`)
+
+Switch views straight-on from the top menu bar without changing camera angle or outer pipe diameter:
+
+| View | Voxel Faces | Internal Glass Pipes |
+| :--- | :--- | :--- |
+| **`Std`** | 6-sided file category breakdown | Standard refractive optical pipes |
+| **`Git`** | Clean folders dim; modified (amber) and staged (emerald) folders list changed files | Amber/emerald change circuits inside clear glass pipes |
+| **`Size`** | Calibrated aqua liquid tanks filled to each folder's storage share with animated surface wave | Proportional aqua liquid columns and tributary flow droplets |
+| **`Heat`** | Multi-band FLIR thermal regions combining workspace recency and live disk/AI activity | Thermal-colored internal glow along active routes |
 
 ---
 
 ## Features
 
-### Filesystem & 3D Navigation
-- **Multi-Workspace Tabs & Top Bar**: Keep up to 8 workspace roots open right in the top menu bar (`+` via OS browse, Pinned Folders, or Recent Workspaces; right-click any tab to retarget or close; middle-click to close). Switching tabs restores the cached 3D tree and focused folder in memory without rescanning from disk, and open tabs persist in `vexpl.conf`.
-- **3D Visual Views (`3D VIEW: Std / Git / Size / Heat`)**: Switch straight-on 3D face and internal glass-pipe visualizations directly from the top bar without moving the camera or changing outer pipe diameter:
-  - **`Std`**: 6-sided category breakdown and standard optical pipes.
-  - **`Git`**: Dims clean folders and highlights modified (amber) and staged (emerald) folders with changed filenames on the cube face and matching change circuits inside clear glass pipes.
-  - **`Size`**: Renders each voxel as a calibrated aqua glass liquid tank filled to its size share with an undulating surface wave, plus proportional internal liquid columns and tributary flow inside clear glass pipes.
-  - **`Heat`**: Renders multi-band FLIR thermal regions (`White-Yellow → Orange → Magenta → Purple → Deep Indigo`) combining workspace-relative recency and live disk/AI activity, with matching thermal pipe glow.
-- **Built-In Terminal & Command Runner (`Term` tab / `Ctrl+\``)**: Run PowerShell (Windows) or `/bin/sh` (Linux) commands right inside the focused 3D voxel with streaming stdout/stderr, ANSI stripping, `× Stop` process termination, `Copy`, `Clear`, `↑`/`↓` history, optional CWD tracking (`Follow Focused 3D Voxel`), and auto-detected quick-run chips (`cargo`, `npm`, `pytest`, `go`, `git`).
-- **Rich File Previews & Bulk File Ops**: Preview images (`.png`, `.jpg`, `.gif`, `.webp`, `.bmp`, `.ico` with alpha checkerboard and `Fit`/`50%`/`100%`/`200%` zoom), CSV/TSV tables (RFC-4180 filterable grid), and JSON files (collapsible syntax-colored tree) directly inside VEXPL's editor window (`Img`/`Tbl`/`Tree`), plus multi-select bulk `Copy`, `Cut`, `Paste Here` / `Move Here`, pure-Rust `Zip`, and confirmed `Delete`.
-- **6-Sided Folders, 90° Pipes & Places**: Click any pipe or neighboring folder to move along the path, hold middle-mouse to pan with the Pan Minimap, use the breadcrumb `Pin` / `Places` menu to jump between pinned favorite folders and recent workspaces, or use keyboard navigation (`←` / `→` / `↑` / `↓`, `1`–`6`, `F`, `Home`, `Ctrl+F`).
-- **Unified 3D Search (`Ctrl+F` / `Ctrl+Shift+F`)**: Persistent Search Panel supporting names, parallel full-text content search, `@symbol` / `#heading` lookup, `.zip` archive filenames, exact duplicate finder, inline query operators (`ext:`, `type:`, `size:>`, `modified:`, `git:dirty`, `agent:`, `secret:`, `-exclude`), regex, fuzzy matching, history, and saved searches. Matching voxels and ancestor paths light up in 3D and on the Pan Minimap, with `F3` / `Shift+F3` hit stepping.
-- **Real-Time Disk Watching**: Uses `ReadDirectoryChangesW` on Windows and `inotify` on Linux to update the tree and highlight changed files as they happen. Active scans can be cancelled via `✕ Stop` and are capped at 25,000 folders for safety.
-- **Compressed Archives**: `.zip`, `.7z`, `.rar`, `.tar`, `.tgz`, and `.iso` files appear alongside folders; `.zip` contents can be inspected, extracted, and created in pure Rust.
-- **File Classification & Model Headers**: 5-tier classifier (custom rules, extension/filename table, MIME lookup, OS lookup, magic-byte sniffing) plus header inspection for `.gguf`, `.safetensors`, `.onnx`, and `.pt` files.
-- **Git & Branch Panel (`Git` tab / `git:<branch>` pill)**: View staged, modified, and untracked files across the whole repository or focused folder; stage/unstage individual files or all; switch or create local branches; commit staged changes; track `↑ahead ↓behind` status and run background `Fetch`, `Pull`, and `Push`; manage `Stashes` (`+ Stash`, `Pop`, `Drop`); toggle `3D Git` view; browse recent commits (`Copy Hash`); jump to a changed file's folder in 3D (`Go`); or open `HEAD` vs working tree in the side-by-side Split Diff editor (`Diff`). Uses read-only `--no-optional-locks` polling and launches installed IDEs (`Cursor`, `VS Code`, `Antigravity IDE`, `Windsurf`, `Zed`, `RustRover`, `IntelliJ`, `PyCharm`, `Neovim`).
+### Workspace, Filesystem & Git
+- **Multi-Workspace Tabs**: Keep up to 8 workspace roots open in the top menu bar with instant cached switching, right-click retarget/close, middle-click close, and persistence in `vexpl.conf`.
+- **Unified 3D Search (`Ctrl+F` / `Ctrl+Shift+F`)**: Parallel filename, full-text content, `@symbol` / `#heading`, `.zip` entry, and exact duplicate search with inline operators (`ext:`, `type:`, `size:>`, `modified:`, `git:dirty`, `agent:`, `secret:`, `-exclude`), regex, fuzzy matching, saved searches, and `F3` / `Shift+F3` 3D stepping.
+- **Built-In Terminal (`Term` / `Ctrl+\``)**: Embedded PowerShell (Windows) / `/bin/sh` (Linux) runner with streaming output, ANSI stripping, `× Stop`, `Copy`, `Clear`, `↑`/`↓` history, optional focused-voxel CWD sync, and auto-detected quick-run chips (`cargo`, `npm`, `pytest`, `go`, `git`).
+- **Rich File Previews & Bulk Ops**: Inline Image preview (`.png`, `.jpg`, `.gif`, `.webp`, `.bmp`, `.ico` with alpha checkerboard and zoom), RFC-4180 CSV/TSV filterable table, and collapsible JSON tree (`Img`/`Tbl`/`Tree`), plus multi-select `Copy`, `Cut`, `Paste Here` / `Move Here`, pure-Rust `Zip`, and confirmed `Delete`.
+- **Git & Branch Panel (`Git` tab / `git:<branch>`)**: Whole-repo or focused-folder status, stage/unstage, branch switch/create, commit, `↑ahead ↓behind` tracking, background `Fetch` / `Pull` / `Push`, `Stashes` (`+ Stash`, `Pop`, `Drop`), `3D Git` toggle, commit log, and `HEAD` side-by-side Split Diff. Uses read-only `--no-optional-locks` polling and launches installed IDEs (`Cursor`, `VS Code`, `Antigravity IDE`, `Windsurf`, `Zed`, `RustRover`, `IntelliJ`, `PyCharm`, `Neovim`).
+- **Real-Time Disk Watching & Archives**: `ReadDirectoryChangesW` (Windows) and `inotify` (Linux) watching with cancellable scans (`× Stop`, 25,000-folder cap), pure-Rust `.zip` inspect/extract/create, 5-tier file classification, and `.gguf` / `.safetensors` / `.onnx` / `.pt` header inspection.
 
-### AI Agent Activity, Live Editor & Watchdog
-- **Local & Opt-In LAN Agent Bridge (`127.0.0.1:47821`, `Ctrl+Shift+A`)**: Loopback-only HTTP/JSON server by default with live `GET /onboarding` gate, `bridge.json` dynamic port discovery, auto-registration on first event/search, self-onboarding (`AGENTS.md`, `VEXPL_CONNECT.md`, machine-detected copyable prompt), deterministic hook scripts (`vexpl-notify.ps1` / `vexpl-notify.sh` with native `apply_patch` and shell command parsing), fast local search endpoints (`GET /map`, `GET|POST /search`, `POST /search/symbols`), and an opt-in Bearer-authenticated LAN listener (`0.0.0.0:47835..47845`, off by default) for multi-machine setups.
-- **Multi-Agent Identification**: Assigns 3-letter callsigns and colors to common IDEs, CLI harnesses, frameworks, and local runtimes (`AGY`, `CLD`, `CDX`, `FRH`, `GPT`, `GEM`, `CSR`, `WND`, `OPC`, `GSE`, `OCW`, `AID`, `CLN`, `ROO`, `COP`, `ZED`, `OLM`, `LMS`, `LCH`, `CRW`, `AGN`, `N8N`), with deterministic fallback callsigns for any other agent name.
-- **Telemetry Console (`Alt+L`) & Camera Follow (`Alt+F` / `Alt+S` / `Alt+T`)**: Logs OS disk events and agent bridge events (including searches) with filters, jump links (`Go`), and direct editor links (`Edit`). Separate `Follow AI Camera` (`Alt+F`, on by default), `Follow AI Searches` (`Alt+S`, off by default), and `Auto-Turn Face` (`Alt+T`) controls.
-- **Inline & Expandable Code Editor (`IDE`)**: Tracks agent-touched files, reloads disk changes without overwriting unsaved manual edits, scrolls to the first changed line (`↓ L{line}`), highlights active search terms, and includes syntax highlighting (Rust, Python, JS/TS, JSON, TOML/YAML/CONF/`.env`, Markdown, Shell/PowerShell), multi-file tabs, gutter `+`/`~` diff markers, unified diff, and side-by-side split diff.
-- **Watchdog Manager & Live Machine Monitors (`Ctrl+Shift+W`)**: Two-tab monitor combining a live `Machine Watchdogs` view (OS Kernel Watcher, Workspace Security Watchdog with live inspected event counts & write hotspots, AI Agent Bridge/LAN status, plus parallelized read-only detection of VEXPL bridges, installed hooks with direct `Edit Config` in VEXPL's editor, virtual/MCP mount daemons, dev file watchers, AI harnesses, active local service/MCP/dev `Ports`, and OS monitors with `Auto (5s)` live refresh) and `Workspace Rules & Alerts` (stored in `watchdog.conf` for sensitive files, permissions, multi-agent collisions, write hotspots, protected folders, and muted folders).
+### AI Agents, Editor & Watchdog
+- **Local & Opt-In LAN Agent Bridge (`Ctrl+Shift+A`)**: Loopback HTTP/JSON server (`127.0.0.1:47821..47831`) with `GET /onboarding` gate, `bridge.json` port discovery, auto-registration, self-onboarding (`AGENTS.md`, `VEXPL_CONNECT.md`, machine-aware prompt), universal hook scripts (`vexpl-notify.ps1` / `vexpl-notify.sh` with `apply_patch` and shell parsing), local `/map` + `/search` APIs, and an optional Bearer-authenticated LAN listener (`0.0.0.0:47835..47845`, off by default).
+- **Multi-Agent Identification**: 3-letter callsigns and colors for common IDEs, CLI harnesses, frameworks, and runtimes (`AGY`, `CLD`, `CDX`, `FRH`, `GPT`, `GEM`, `CSR`, `WND`, `OPC`, `GSE`, `OCW`, `AID`, `CLN`, `ROO`, `COP`, `ZED`, `OLM`, `LMS`, `LCH`, `CRW`, `AGN`, `N8N`), with deterministic fallback callsigns for any other agent.
+- **Telemetry Console (`Alt+L`) & Camera Controls**: Filterable live stream of OS disk and agent events with `Pause`/`Resume`, `Clear`, `Go`, and `Edit`. Independent `Follow AI Camera` (`Alt+F`), `Follow AI Searches` (`Alt+S`, off by default), and `Auto-Turn Face` (`Alt+T`) toggles.
+- **Code Editor (`IDE`)**: Syntax highlighting, multi-file tabs, auto-reload without clobbering unsaved edits, gutter diff markers, unified diff, and side-by-side Split Diff.
+- **Watchdog Manager (`Ctrl+Shift+W`)**: Live `Machine Watchdogs` inspector (built-in watchers, local bridges, hook configs with direct `Edit Config`, mount daemons, dev watchers, running AI harnesses, local TCP `Ports`, and OS monitors with `Auto 5s` refresh) plus `Workspace Rules & Alerts` (`watchdog.conf`) for sensitive files, permissions, multi-agent collisions, write hotspots, and protected/muted folders.
 
-### MCP Mounts, Markdown Studio & Secrets Vault
-- **MCP Filesystem Mounts (`Ctrl+Shift+V`)**:
-  - **Windows**: Integrates with [Xopoko/mcpmount](https://github.com/Xopoko/mcpmount) and WinFsp 2.x to mount HTTP or `stdio://` MCP servers as drive letters (`M:\`) or NTFS folders (`tools\*.exe`, `resources\`, `skills\`).
-  - **Linux**: Integrates with [openai/mcpfs](https://github.com/openai/mcpfs) (`mcpfs-fusefs` / `mcpfs-virtiofs`, searched in `PATH`, `~/.local/bin`, and `~/.cargo/bin`) along with `fuse-overlayfs`, `bindfs`, `virtio-fs`, and symlink collections.
-- **Markdown Studio (`Ctrl+Shift+D`)**: Workspace Markdown scanner grouping agent instruction files (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `SKILL.md`, `.cursorrules`, `prompts/*.md`) and documentation files, with a split editor/preview.
-- **Encrypted Secrets Vault (`Ctrl+Alt+V`)**: Stores Git, `.env`, AI, and MCP credentials encrypted at rest using Windows DPAPI (`CurrentUser`) on Windows and OpenSSL `AES-256-CBC` + `PBKDF2` (`0600` keyfile) on Linux. Includes `.gitignore` auditing, `.env` import/export, and `.env.example` generation.
-
-### Settings, Cache, Recovery & Updates
-- **Settings Persistence & 1-Step Rollback (`vexpl.conf`)**: Saves root path, panel states and widths, widget order, view toggles, and update preferences. Keeps a single previous backup (`vexpl.conf.prev`) that can be restored via `File → Revert to Last Good Settings` or `Ctrl+Alt+Shift+Z`.
-- **Factory Reset & Startup Recovery**: `File → Factory Reset VEXPL…` (`Ctrl+Alt+Shift+Backspace`) resets settings, hotkeys, rules, Watchdog config, registered agents, and default cache while keeping the Encrypted Secrets Vault intact unless explicitly checked. CLI flags `--safe-mode`, `--revert-settings`, `--factory-reset`, and (on Linux) `--software-render` / `--hardware-gpu` support recovery if startup fails; a startup sentinel detects crashes and offers recovery automatically (including Mesa software-rendering fallback on legacy OpenGL 3.3 Linux GPUs).
-- **Opt-In Tree Snapshot Cache (`Ctrl+Alt+S`)**: Disabled by default. When enabled, lets you pick a cache folder, inspect or delete individual `.vexplcache` files, and choose exit behavior (`Ask`, `Update & Keep`, `Leave As-Is`, `Clear on Exit`).
-- **In-App Update Checker (`Help → Check for Updates…`)**: Checks GitHub Releases (read-only), downloads the matching Windows or Linux package, verifies its SHA-256 hash against `SHA256SUMS.txt`, and launches the upgrade (with automatic close and relaunch on Windows Setup, Linux `.deb`, and Linux AppImage).
-- **Hotkeys & Optional RustyFiles Integration**: 68 rebindable shortcuts (`Ctrl+K`). Works standalone, with optional integration for [RustyFiles](https://github.com/gelenmedya/rustyfiles) when installed.
+### MCP Mounts, Markdown Studio, Vault & Recovery
+- **MCP Filesystem Mounts (`Ctrl+Shift+V`)**: Windows integration with [Xopoko/mcpmount](https://github.com/Xopoko/mcpmount) + WinFsp 2.x; Linux integration with [openai/mcpfs](https://github.com/openai/mcpfs), `fuse-overlayfs`, `bindfs`, and `virtio-fs`.
+- **Markdown Studio (`Ctrl+Shift+D`)**: Groups workspace agent instruction files (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `SKILL.md`, `.cursorrules`) and docs with a split editor/preview.
+- **Encrypted Secrets Vault (`Ctrl+Alt+V`)**: Windows DPAPI (`CurrentUser`) and Linux OpenSSL `AES-256-CBC` + `PBKDF2` (`0600` keyfile) with `.gitignore` auditing and `.env` import/export.
+- **Settings, Cache, Recovery & Updates**: Debounced `vexpl.conf` persistence with 1-step rollback (`vexpl.conf.prev`, `Ctrl+Alt+Shift+Z`), Factory Reset (preserving Secrets Vault by default), CLI recovery flags (`--safe-mode`, `--revert-settings`, `--factory-reset`, Linux `--software-render` / `--hardware-gpu`), opt-in snapshot cache (`Ctrl+Alt+S`, off by default), SHA-256 verified in-app GitHub Releases updater, 68 rebindable hotkeys (`Ctrl+K`), and optional [RustyFiles](https://github.com/gelenmedya/rustyfiles) integration.
 
 ---
 
@@ -114,17 +108,17 @@ cargo test -p voxel-core
 
 | Document | Contents |
 | :--- | :--- |
-| [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md) | Installation, first launch, navigation, and basic workflow |
-| [docs/SEARCH.md](docs/SEARCH.md) | Unified 3D search, content/symbol/duplicate modes, operators, and AI Agent Search API |
+| [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md) | Installation, first launch, navigation, views, terminal, and workflows |
+| [docs/SEARCH.md](docs/SEARCH.md) | Unified 3D search, content/symbol/duplicate modes, operators, and AI Search API |
 | [docs/SETTINGS_AND_RECOVERY.md](docs/SETTINGS_AND_RECOVERY.md) | Config files, 1-step rollback, factory reset, and startup recovery flags |
-| [docs/WATCHDOG_AND_TELEMETRY.md](docs/WATCHDOG_AND_TELEMETRY.md) | Telemetry console, agent callsigns, pipe animation, and Watchdog rules |
-| [docs/AGENT_BRIDGE.md](docs/AGENT_BRIDGE.md) | Localhost HTTP/JSON bridge (`127.0.0.1:47821`), onboarding, hooks, and file fallback |
+| [docs/WATCHDOG_AND_TELEMETRY.md](docs/WATCHDOG_AND_TELEMETRY.md) | Telemetry console, agent callsigns, pipe animation, and Watchdog Manager |
+| [docs/AGENT_BRIDGE.md](docs/AGENT_BRIDGE.md) | Loopback & opt-in LAN HTTP/JSON bridge, `/onboarding` gate, `bridge.json`, and hooks |
 | [docs/MCP_MOUNTS.md](docs/MCP_MOUNTS.md) | MCP mounting on Windows (`mcpmount` + WinFsp) and Linux (`mcpfs` FUSE / `virtio-fs`) |
 | [docs/SECRETS_VAULT.md](docs/SECRETS_VAULT.md) | Vault encryption backends, `.gitignore` checks, and `.env` import/export |
 | [docs/CACHE_MANAGER.md](docs/CACHE_MANAGER.md) | Opt-in tree snapshot cache and exit policies |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Workspace crate layout and data flow |
 | [CHANGELOG.md](CHANGELOG.md) | Release history |
-| [CONTRIBUTING.md](CONTRIBUTING.md) | Development setup and PR guidelines |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | Development setup, design guidelines, and PR checklist |
 | [SECURITY.md](SECURITY.md) | Security model and vulnerability reporting |
 
 ---

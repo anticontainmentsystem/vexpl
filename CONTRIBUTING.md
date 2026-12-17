@@ -27,7 +27,7 @@ Bug reports, documentation fixes, platform testing, and pull requests are welcom
 ### Running & Testing
 
 ```bash
-# Run unit and integration tests (Vault encryption, Watchdog, Settings, Callsigns)
+# Run unit and integration tests (Vault, Watchdog, Settings/Tabs, Search, Agent Bridge/LAN, Terminal, Previews, Archives, Callsigns, Updater)
 cargo test -p voxel-core
 
 # Build and run on Windows

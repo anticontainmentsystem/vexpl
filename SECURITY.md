@@ -4,8 +4,8 @@
 
 | Version | Supported |
 | :--- | :--- |
-| `0.5.x-beta` | Yes |
-| `< 0.5.0` | Upgrade to latest beta |
+| `0.7.x-beta` | Yes |
+| `< 0.7.0` | Upgrade to latest beta |
 
 ---
 
