@@ -258,6 +258,9 @@ pub fn agent_identity_color_and_callsign(source: &str) -> ([u8; 3], String, bool
     if lower.contains("aider") {
         return ([163, 230, 53], "AID".to_string(), true); // Vivid Lime
     }
+    if lower.contains("freehand") {
+        return ([255, 138, 42], "FRH".to_string(), true); // Freehand Amber Orange
+    }
 
     // Local Model Runtimes & Multi-Agent Frameworks
     if lower.contains("ollama") {

@@ -16,7 +16,7 @@ VEXPL listens to OS filesystem events (`ReadDirectoryChangesW` on Windows, `inot
 
 ## 2. Multi-Agent Identity, Pipe Animation, Callouts & Minimap
 
-- **Multi-Agent Callsigns**: Assigns distinct colors and 3-letter callsigns to common IDEs, CLI harnesses, frameworks, and runtimes (`[AGY]` Antigravity, `[CLD]` Claude Code, `[CDX]` Codex, `[GPT]` ChatGPT/OpenAI, `[GEM]` Gemini, `[CSR]` Cursor, `[WND]` Windsurf, `[OPC]` OpenCode, `[GSE]` Goose, `[OCW]` OpenClaw, `[AID]` Aider, `[CLN]` Cline, `[ROO]` Roo Code, `[COP]` Copilot, `[ZED]` Zed, `[OLM]` Ollama, `[LMS]` LM Studio, `[LCH]` LangGraph, `[CRW]` CrewAI, `[AGN]` AutoGen, `[N8N]` n8n), plus a deterministic 3-letter callsign and color for any other agent name.
+- **Multi-Agent Callsigns**: Assigns distinct colors and 3-letter callsigns to common IDEs, CLI harnesses, frameworks, and runtimes (`[AGY]` Antigravity, `[CLD]` Claude Code, `[CDX]` Codex, `[FRH]` Freehand, `[GPT]` ChatGPT/OpenAI, `[GEM]` Gemini, `[CSR]` Cursor, `[WND]` Windsurf, `[OPC]` OpenCode, `[GSE]` Goose, `[OCW]` OpenClaw, `[AID]` Aider, `[CLN]` Cline, `[ROO]` Roo Code, `[COP]` Copilot, `[ZED]` Zed, `[OLM]` Ollama, `[LMS]` LM Studio, `[LCH]` LangGraph, `[CRW]` CrewAI, `[AGN]` AutoGen, `[N8N]` n8n), plus a deterministic 3-letter callsign and color for any other agent name.
 - **Pipe Animation**: Events send 3-orb pulses along visible 90° pipes (`READ` flows toward the viewer; `CREATE`/`WRITE`/`AGENT` flows toward the affected folder).
 - **Voxel Face & File Highlights**: The relevant face lights up in the agent or action color (`Right` for Edit/Read, `Left` for Create, `Back` for Delete/Perm/Rename), and the touched filename is highlighted on the 3D voxel texture (folder names are shown on all 6 faces).
 - **3D Callouts, Off-Screen Indicators & Outside-Root Notice**: Visible voxels show activity labels above them; off-screen events show clickable edge buttons and pulse the Pan Minimap with colored activity dots (hovering any minimap node shows full folder name, size, file count, and active agent callsigns); events outside the open workspace root show a clickable `(outside root) · Open →` button.
@@ -42,7 +42,7 @@ Shows every active watchdog and background monitor running on your machine and w
   - Installed hook watchdogs on disk (`vexpl-notify.ps1`/`.sh`, workspace and user `.agents/hooks.json`, `.claude/settings.json`, `.cursor/hooks.json`, `~/.codex/hooks.json`)
   - Running virtual/MCP mount daemons (`mcpmount`, `mcpfs`, `fuse-overlayfs`, `bindfs`, `winfsp`)
   - Running dev/sync file watchers (`git-fsmonitor`, `watchman`, `watchexec`, `cargo-watch`, `nodemon`, `chokidar`, `vite`, `webpack`, `syncthing`, `rclone`)
-  - Running AI harnesses/runtimes (`codex`, `claude`, `antigravity`, `cursor`, `windsurf`, `opencode`, `goose`, `ollama`, `lmstudio`)
+  - Running AI harnesses/runtimes (`codex`, `claude`, `freehand`, `antigravity`, `cursor`, `windsurf`, `opencode`, `goose`, `ollama`, `lmstudio`)
   - Active local TCP listeners (`Ports`: VEXPL LAN bridge `47835`/`47836`, Ollama `11434`, LM Studio `1234`, local dev/MCP servers `3000`/`5173`/`8000`/`8080`/`8787`)
   - OS file indexers, real-time scanners, and cloud sync watchers (`SearchIndexer`, `MsMpEng`, `auditd`, `tracker-miner`, `baloo_file`, cloud sync clients), plus Linux `inotify` `max_user_watches` limit.
   - Click `Edit Config` on detected hook/bridge cards to open the config file directly in VEXPL's Code Editor, or `Details` to inspect its command line, config path, or watched folder and `Copy Details` to clipboard.
