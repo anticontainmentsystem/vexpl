@@ -2,6 +2,20 @@
 
 All notable changes to VEXPL are documented here.
 
+## `v0.5.0-beta` — Unified 3D & AI Agent Search + UI Audit
+
+### Unified Search (Human & AI Agent)
+- **Shared Search Engine (`crates/voxel-core/src/search.rs`)**: Supports folder and file name search, parallel full-text content search (with instant `× Stop` cancel), `@symbol` and `#heading` lookup, `.zip` archive inner-filename search, exact duplicate file finder, fuzzy matching, regex (`.*`), case-sensitive (`Aa`), inline query operators (`ext:`, `type:`, `size:>`, `size:<`, `modified:`, `empty:`, `git:dirty`, `agent:`, `secret:`, `in:focused`, `-exclude`), search history (`↑`/`↓`), and saved searches (`saved-searches.tsv`).
+- **Persistent Search Panel & 3D Visualization (`Ctrl+Shift+F`)**: Dedicated `Search` tab in the Left Operations Panel with 120ms typing debounce, grouping (`Folder` / `Type` / `Flat`), sorting (`Relevance` / `Largest` / `Newest` / `Name A–Z` / `Most Hits`), 3D voxel & ancestor illumination, floating 3D `[N hits]` badges above matching voxels, Pan Minimap hit-count badges and hover counts, `F3` / `Shift+F3` pipe-riding hit stepper, editor search-term highlighting, and 1-click `.zip` archive inspection.
+- **AI Agent Search API & Separate `Follow AI Searches` (`Alt+S`)**: Added `GET /map`, `GET|POST /search`, and `POST /search/symbols` to the loopback bridge (`127.0.0.1:47821`), shared active search state in `GET /status`, automatic search-tool capture in `vexpl-notify.ps1` / `vexpl-notify.sh`, a Recent AI Agent Searches replay strip, and a separate `Follow AI Searches` toggle (off by default, persisted in `vexpl.conf`).
+
+### UI Audit, OS Parity & Packaging
+- **Menu Deduplication & Glyph Cleanup**: Removed duplicate items across `File`, `Edit`, `Selection`, `View`, `Go`, `Terminal`, and `Help`; replaced emoji and missing-glyph symbols across menus, tabs, and buttons with clean font-safe labels; hid RustyFiles-only hotkeys and links when RustyFiles is not installed.
+- **No Unsolicited Hardcoded Harnesses**: Harness hook rows in `AI & MCP` now appear only for harnesses installed in the workspace or registered by the user; optional templates live under `+ Add Hook Template…`.
+- **OS-Specific Polish & Release Reliability**: Fixed Linux wording in Windows menus/hotkeys/About, fixed root breadcrumb path separator on Linux, polished inset Pan Minimap sizing and hover hints, stripped raw Markdown markers in Update Center release notes, added `docs/SEARCH.md` and `.github/ISSUE_TEMPLATE/config.yml`, and switched Linux release builds to `public.ecr.aws/ubuntu/ubuntu:20.04`.
+
+---
+
 ## `v0.4.4-beta` — 3D Voxel Update Stage, Readable Inset Minimap & Docs Audit
 
 - **3D Voxel Update Center**: Replaced the sparkle/sheen update banner with a 3D dark-studio stage showing two rotating 6-sided voxel cubes (`INSTALLED` and `LATEST`) linked by an optical glass pipe matching the onboarding screen, with drag-to-orbit support.

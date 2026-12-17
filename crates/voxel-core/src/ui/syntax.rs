@@ -124,6 +124,76 @@ fn is_type_or_builtin(lang: CodeLang, w: &str) -> bool {
     }
 }
 
+/// Builds a syntax-highlighted `egui::text::LayoutJob` matching VEXPL's dark studio palette,
+/// optionally highlighting case-insensitive matches of `search_term`.
+pub(super) fn highlight_code_job_with_search(
+    text: &str,
+    lang: CodeLang,
+    font_size: f32,
+    wrap_width: f32,
+    search_term: &str,
+) -> egui::text::LayoutJob {
+    let mut job = highlight_code_job(text, lang, font_size, wrap_width);
+    let needle = search_term.trim();
+    if needle.len() < 2 || text.len() > 180_000 {
+        return job;
+    }
+    let needle_low = needle.to_ascii_lowercase();
+    let text_low = job.text.to_ascii_lowercase();
+    if text_low.len() != job.text.len() {
+        return job; // safety guard if Unicode case folding changed byte length
+    }
+    let mut match_ranges: Vec<(usize, usize)> = Vec::new();
+    let mut pos = 0usize;
+    while let Some(off) = text_low[pos..].find(&needle_low) {
+        let start = pos + off;
+        let end = start + needle_low.len();
+        match_ranges.push((start, end));
+        pos = end;
+        if match_ranges.len() >= 400 {
+            break;
+        }
+    }
+    if match_ranges.is_empty() {
+        return job;
+    }
+    let hl_bg = c32(34, 211, 238, 72);
+    let hl_fg = c32(248, 250, 252, 255);
+    let mut new_sections = Vec::with_capacity(job.sections.len() + match_ranges.len() * 2);
+    for sec in job.sections.drain(..) {
+        let mut cur = sec.byte_range.start;
+        let sec_end = sec.byte_range.end;
+        for &(ms, me) in &match_ranges {
+            if me <= cur {
+                continue;
+            }
+            if ms >= sec_end {
+                break;
+            }
+            let ov_s = ms.max(cur);
+            let ov_e = me.min(sec_end);
+            if ov_s > cur {
+                let mut pre = sec.clone();
+                pre.byte_range = cur..ov_s;
+                new_sections.push(pre);
+            }
+            let mut mid = sec.clone();
+            mid.byte_range = ov_s..ov_e;
+            mid.format.background = hl_bg;
+            mid.format.color = hl_fg;
+            new_sections.push(mid);
+            cur = ov_e;
+        }
+        if cur < sec_end {
+            let mut tail = sec;
+            tail.byte_range = cur..sec_end;
+            new_sections.push(tail);
+        }
+    }
+    job.sections = new_sections;
+    job
+}
+
 /// Builds a syntax-highlighted `egui::text::LayoutJob` matching VEXPL's dark studio palette.
 pub(super) fn highlight_code_job(
     text: &str,

@@ -630,6 +630,8 @@ pub struct VoxelWorldState {
     pub search_ancestor_nodes: std::collections::HashSet<NodeId>,
     pub search_highlight_rgb: [u8; 3],
     pub search_highlights_dirty: bool,
+    /// Projected on-screen 3D search hit badges: (node_id, hit_count, screen_pos, rgb)
+    pub projected_search_badges: Vec<(NodeId, usize, Vec2, [u8; 3])>,
     /// Recent searches performed by AI agents (HTTP /search, /search/symbols, or search hooks)
     pub recent_agent_searches: VecDeque<crate::search::AgentSearchRecord>,
     /// Clicked Above-Root Parent stub below the root voxel -> ui.rs invokes request_set_root (with drive-root safety check!)
@@ -707,6 +709,7 @@ impl Default for VoxelWorldState {
             search_ancestor_nodes: std::collections::HashSet::new(),
             search_highlight_rgb: [34, 211, 238],
             search_highlights_dirty: false,
+            projected_search_badges: Vec::new(),
             recent_agent_searches: VecDeque::new(),
             pending_above_root_jump: None,
             watchdog: crate::watchdog::WatchdogEngine::default(),
@@ -3714,6 +3717,36 @@ pub fn animate_live_pipe_flow_system(
                 });
             }
             state.projected_callouts = projected;
+        }
+    }
+
+    // 5b. Project floating 3D search hit-count badges above visible matching voxels
+    state.projected_search_badges.clear();
+    if !state.search_highlighted_nodes.is_empty() {
+        if let Ok((camera, cam_gtf)) = cam_q.get_single() {
+            let vp_size = camera
+                .logical_viewport_size()
+                .unwrap_or(Vec2::new(1280.0, 720.0));
+            let srgb = state.search_highlight_rgb;
+            let mut badges = Vec::new();
+            for mn in &state.minimap_nodes {
+                if let Some(&cnt) = state.search_highlighted_nodes.get(&mn.node_id) {
+                    if cnt == 0 {
+                        continue;
+                    }
+                    let world_pt = Vec3::new(mn.pos.x, mn.pos.y + mn.size * 0.56, 0.0);
+                    if let Ok(sp) = camera.world_to_viewport(cam_gtf, world_pt) {
+                        if sp.x >= 40.0
+                            && sp.x <= vp_size.x - 40.0
+                            && sp.y >= 64.0
+                            && sp.y <= vp_size.y - 80.0
+                        {
+                            badges.push((mn.node_id, cnt, sp, srgb));
+                        }
+                    }
+                }
+            }
+            state.projected_search_badges = badges;
         }
     }
 }

@@ -207,7 +207,7 @@ pub(super) fn execute_action(
                 ui.show_virtual_folders_modal = !ui.show_virtual_folders_modal;
             } else {
                 state.status_toast = Some((
-                    "FUSE / virtio-fs Virtual Folders are available in VEXPL for Linux".into(),
+                    "Virtual folders / MCP mounts are not supported on this platform".into(),
                     now,
                     false,
                 ));

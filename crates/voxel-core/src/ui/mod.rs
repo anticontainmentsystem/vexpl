@@ -19,7 +19,7 @@ use right_panel::render_right_widgets_panel;
 use search_panel::{
     poll_background_search, render_search_drawer_tab, trigger_workspace_search,
 };
-use syntax::{highlight_code_job, CodeLang};
+use syntax::{highlight_code_job_with_search, CodeLang};
 use telemetry::render_callouts_and_telemetry_console;
 
 use crate::agent_bridge::{
@@ -3089,13 +3089,19 @@ pub fn render_hud_system(
                                             );
                                         }
                                         let inline_lang = CodeLang::from_path(Some(&edit_path));
+                                        let hl_term = crate::search::parse_query(&ui.search_query)
+                                            .terms
+                                            .into_iter()
+                                            .next()
+                                            .unwrap_or_default();
                                         let mut inline_layouter =
                                             |ui_ref: &egui::Ui, string: &str, wrap_width: f32| {
-                                                let job = highlight_code_job(
+                                                let job = highlight_code_job_with_search(
                                                     string,
                                                     inline_lang,
                                                     11.5,
                                                     wrap_width,
+                                                    &hl_term,
                                                 );
                                                 ui_ref.fonts(|f| f.layout_job(job))
                                             };

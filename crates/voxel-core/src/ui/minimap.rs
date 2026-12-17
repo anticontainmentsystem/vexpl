@@ -299,6 +299,7 @@ pub(super) fn render_minimap_canvas_and_footer(
                         u64,
                         [u8; 3],
                         Vec<(String, [u8; 3])>,
+                        usize,
                     )> = None;
                     let mut double_clicked_node: Option<NodeId> = None;
 
@@ -352,12 +353,21 @@ pub(super) fn render_minimap_canvas_and_footer(
                             }
                         }
 
+                        let search_hits = state
+                            .search_highlighted_nodes
+                            .get(&n.node_id)
+                            .copied()
+                            .unwrap_or(0);
+                        let is_search_anc = state.search_ancestor_nodes.contains(&n.node_id);
+                        let has_any_search = !state.search_highlighted_nodes.is_empty();
+                        let srgb = state.search_highlight_rgb;
+
                         let is_hovered = hover_pos
                             .map(|hp| nrect.expand(3.0).contains(hp))
                             .unwrap_or(false);
                         if is_hovered {
                             hovered_node_label = Some(format!(
-                                "{} · {}f · {} (2× click focus)",
+                                "{} · {}f · {}",
                                 truncate_str(&n.name, 16),
                                 format_number(n.total_file_count),
                                 format_bytes(n.total_bytes),
@@ -370,20 +380,12 @@ pub(super) fn render_minimap_canvas_and_footer(
                                 n.total_bytes,
                                 n.rgb,
                                 node_agents.clone(),
+                                search_hits,
                             ));
                             if resp.double_clicked() && !n.is_active {
                                 double_clicked_node = Some(n.node_id);
                             }
                         }
-
-                        let search_hits = state
-                            .search_highlighted_nodes
-                            .get(&n.node_id)
-                            .copied()
-                            .unwrap_or(0);
-                        let is_search_anc = state.search_ancestor_nodes.contains(&n.node_id);
-                        let has_any_search = !state.search_highlighted_nodes.is_empty();
-                        let srgb = state.search_highlight_rgb;
 
                         // Dark voxel cube interior + colored top accent strip + crisp border
                         let bg = if search_hits > 0 {
@@ -559,9 +561,18 @@ pub(super) fn render_minimap_canvas_and_footer(
                     }
 
                     // Crisp floating hover tooltip card right next to the cursor for any minimap node!
-                    if let Some((name, is_active, is_archive, file_cnt, bytes, nrgb, agents)) =
-                        hovered_tooltip
+                    if let Some((
+                        name,
+                        is_active,
+                        is_archive,
+                        file_cnt,
+                        bytes,
+                        nrgb,
+                        agents,
+                        search_hits,
+                    )) = hovered_tooltip
                     {
+                        let srgb = state.search_highlight_rgb;
                         egui::show_tooltip_at_pointer(
                             box_ui.ctx(),
                             box_ui.layer_id(),
@@ -602,6 +613,18 @@ pub(super) fn render_minimap_canvas_and_footer(
                                     .size(10.5)
                                     .color(c32(127, 227, 181, 255)),
                                 );
+                                if search_hits > 0 {
+                                    tip.label(
+                                        egui::RichText::new(format!(
+                                            "{search_hits} search match{}",
+                                            if search_hits == 1 { "" } else { "es" }
+                                        ))
+                                        .monospace()
+                                        .strong()
+                                        .size(10.2)
+                                        .color(c32(srgb[0], srgb[1], srgb[2], 255)),
+                                    );
+                                }
                                 if !agents.is_empty() {
                                     tip.horizontal_wrapped(|ah| {
                                         for (cs, argb) in &agents {
@@ -661,22 +684,22 @@ pub(super) fn render_minimap_canvas_and_footer(
                         }
                     }
 
-                    box_ui.add_space(5.0);
+                    box_ui.add_space(3.0);
 
                     // Hover readout / hint line
                     let hint_line = if let Some(detail) = hovered_node_label {
                         detail
                     } else {
-                        "Click/drag map to move · Drag header to dock L/R".to_string()
+                        "Click/drag to pan · 2x-click node to jump".to_string()
                     };
                     box_ui.label(
                         egui::RichText::new(truncate_str(&hint_line, 44))
                             .monospace()
-                            .size(9.5)
+                            .size(9.3)
                             .color(c32(148, 163, 184, 255)),
                     );
 
-                    box_ui.add_space(5.0);
+                    box_ui.add_space(3.0);
 
                     // Footer Controls: Snap to Focused Voxel + Snap to Root + Reset Zoom
                     box_ui.horizontal_wrapped(|foot| {

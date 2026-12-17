@@ -305,16 +305,16 @@ impl Action {
             Action::ToggleRightWidgetsPanel => "Toggle Right Guides & Widgets Panel",
             Action::RevertLastGoodSettings => "Revert to Last Good Settings (1-Step Rollback)",
             Action::FactoryResetVexpl => "Factory Reset VEXPL (Confirm Modal)",
-            Action::NewFile => "Create New File (Left Ops)",
-            Action::NewSiblingFolder => "Create New Sibling Folder (Left Ops)",
-            Action::NewChildFolder => "Create New Child Folder (Left Ops)",
+            Action::NewFile => "Create New File",
+            Action::NewSiblingFolder => "Create New Sibling Folder",
+            Action::NewChildFolder => "Create New Child Folder",
             Action::PreviewDirectLook => "Preview Selected File(s) in DirectLook",
             Action::ToggleFollowRustyFiles => "Toggle Live Follow RustyFiles Sync",
-            Action::SetRootBrowse => "Set Parent / Root Folder (Browse)",
-            Action::SetRootByPath => "Set Parent / Root Folder by Path",
+            Action::SetRootBrowse => "Set Root Folder (Browse)",
+            Action::SetRootByPath => "Set Root Folder by Path",
             Action::PromoteCurrentToRoot => "Make Current Folder the Root",
-            Action::OpenInExplorer => "Open Folder in RustyFiles / Default Manager",
-            Action::OpenInSystemManager => "Open Folder in System Explorer / File Manager",
+            Action::OpenInExplorer => "Open Folder in Default File Manager",
+            Action::OpenInSystemManager => "Open Folder in System File Manager",
             Action::RescanDisk => "Rescan Root Folder from Disk",
             Action::OpenVirtualFolders => {
                 if cfg!(windows) {
@@ -354,6 +354,16 @@ impl Action {
             Action::OpenHotkeyStation => "Open Hotkey Assigning Station",
             Action::OpenHelpControls => "Controls & Mouse Gestures",
         }
+    }
+
+    pub fn is_rustyfiles_only(self) -> bool {
+        matches!(
+            self,
+            Action::PreviewDirectLook
+                | Action::ToggleFollowRustyFiles
+                | Action::OpenInalterm
+                | Action::OpenInaltermAdmin
+        )
     }
 
     pub fn category(self) -> HotkeyCategory {

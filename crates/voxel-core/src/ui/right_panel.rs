@@ -620,7 +620,7 @@ pub(super) fn render_right_widgets_panel(
                                                 active_node.name.as_str(),
                                                 tree.root_id,
                                                 map_card_w,
-                                                178.0,
+                                                148.0,
                                             );
                                         }
                                     }

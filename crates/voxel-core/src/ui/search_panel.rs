@@ -191,6 +191,10 @@ pub(super) fn focus_search_hit(
             },
         ));
     }
+    if hit.kind == SearchHitKind::ArchiveEntry {
+        ui.drawer_open = true;
+        ui.drawer_tab = DrawerTab::Files;
+    }
     if open_in_ide && hit.full_path.is_file() {
         if let Ok(content) = fs::read_to_string(&hit.full_path) {
             ui.open_or_switch_ide_file(
@@ -428,17 +432,27 @@ pub(super) fn render_search_drawer_tab(
         );
     });
 
-    // Auto-run lightweight name/symbol searches when query changes (manual Enter or Go for heavy Duplicates)
+    // Debounce live typing (~120ms) so fast keystrokes in large workspaces don't churn background threads
     let cur_key = current_search_key(ui, state.active_id);
-    if !run_now
-        && cur_key != ui.search_last_executed_key
-        && ui.search_mode != SearchMode::Duplicates
-        && (!ui.search_query.trim().is_empty() || !ui.search_results.hits.is_empty())
-    {
-        run_now = true;
-    }
     if run_now {
+        ui.search_debounce_at = None;
+        ui.search_pending_key = cur_key;
         trigger_workspace_search(state, ui, tree, record_hist);
+    } else if ui.search_mode != SearchMode::Duplicates {
+        if cur_key != ui.search_last_executed_key {
+            if cur_key != ui.search_pending_key {
+                ui.search_pending_key = cur_key;
+                ui.search_debounce_at = Some(now + 0.12);
+            }
+            if let Some(due) = ui.search_debounce_at {
+                if now >= due {
+                    ui.search_debounce_at = None;
+                    trigger_workspace_search(state, ui, tree, false);
+                } else {
+                    ctx.request_repaint();
+                }
+            }
+        }
     }
 
     // 4. Recent AI Agent Searches Strip (1-click load agent's query into your view!)

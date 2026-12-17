@@ -11,6 +11,42 @@ pub(super) fn render_callouts_and_telemetry_console(
     pending_set_root: &mut Option<PathBuf>,
 ) -> bool {
     let mut pointer_in_telemetry = false;
+    /* ---------------- 6a. FLOATING 3D SEARCH HIT BADGES ABOVE MATCHING VOXELS ---------------- */
+    if !state.projected_search_badges.is_empty() && !modal_open {
+        let badges = state.projected_search_badges.clone();
+        for (nid, cnt, sp, rgb) in badges {
+            let pos = egui::pos2((sp.x - 32.0).max(8.0), (sp.y - 24.0).max(64.0));
+            egui::Area::new(egui::Id::new(("voxel_search_badge", nid)))
+                .fixed_pos(pos)
+                .order(egui::Order::Foreground)
+                .show(ctx, |area| {
+                    let resp = egui::Frame::NONE
+                        .fill(c32(8, 22, 32, 232))
+                        .corner_radius(egui::CornerRadius::ZERO)
+                        .stroke(egui::Stroke::new(
+                            1.2_f32,
+                            c32(rgb[0], rgb[1], rgb[2], 235),
+                        ))
+                        .inner_margin(egui::Margin::symmetric(6, 2))
+                        .show(area, |b| {
+                            b.label(
+                                egui::RichText::new(format!(
+                                    "{cnt} hit{}",
+                                    if cnt == 1 { "" } else { "s" }
+                                ))
+                                .monospace()
+                                .strong()
+                                .size(9.5)
+                                .color(c32(rgb[0], rgb[1], rgb[2], 255)),
+                            );
+                        });
+                    if resp.response.interact(egui::Sense::click()).clicked() {
+                        *pending_nav = Some(nid);
+                    }
+                });
+        }
+    }
+
     /* ---------------- 6b. FLOATING 3D VOXEL ACTIVITY CALLOUTS & OFF-SCREEN EDGE RADAR ---------------- */
     if !state.projected_callouts.is_empty() && !modal_open {
         let callouts = state.projected_callouts.clone();

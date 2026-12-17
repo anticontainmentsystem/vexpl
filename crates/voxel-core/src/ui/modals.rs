@@ -1819,9 +1819,20 @@ pub(super) fn render_modals(
                                 }
                             }
                             let ide_lang = CodeLang::from_path(ui.editing_file_path.as_deref());
+                            let hl_term = crate::search::parse_query(&ui.search_query)
+                                .terms
+                                .into_iter()
+                                .next()
+                                .unwrap_or_default();
                             let mut ide_layouter =
                                 |ui_ref: &egui::Ui, string: &str, wrap_width: f32| {
-                                    let job = highlight_code_job(string, ide_lang, 12.0, wrap_width);
+                                    let job = highlight_code_job_with_search(
+                                        string,
+                                        ide_lang,
+                                        12.0,
+                                        wrap_width,
+                                        &hl_term,
+                                    );
                                     ui_ref.fonts(|f| f.layout_job(job))
                                 };
                             let mut ide_scroll = egui::ScrollArea::both()
@@ -3135,6 +3146,9 @@ pub(super) fn render_modals(
                     .max_height(355.0)
                     .show(w, |sc| {
                         for action in ALL_ACTIONS {
+                            if action.is_rustyfiles_only() && ui.rustyfiles_exe.is_none() {
+                                continue;
+                            }
                             if let Some(cat) = ui.hotkey_category {
                                 if action.category() != cat {
                                     continue;
@@ -3595,7 +3609,11 @@ pub(super) fn render_modals(
                         .color(c32(127, 227, 181, 255)),
                 );
                 w.add_space(4.0);
-                w.label("6-sided 3D voxel file explorer and AI/agent workspace viewer: 90° pipe navigation, active face & file highlights, Watchdog rules, Telemetry Console, loopback Agent Bridge, MCP mounts (mcpmount/WinFsp & mcpfs FUSE/virtio-fs), Markdown Studio, Encrypted Secrets Vault, and opt-in Cache Manager.");
+                w.label(if cfg!(windows) {
+                    "6-sided 3D voxel file explorer and AI/agent workspace viewer: 90° pipe navigation, unified 3D & content search, active face & file highlights, Watchdog rules, Telemetry Console, loopback Agent Bridge, Windows MCP mounts (WinFsp / mcpmount), Markdown Studio, Encrypted Secrets Vault (DPAPI), and opt-in Cache Manager."
+                } else {
+                    "6-sided 3D voxel file explorer and AI/agent workspace viewer: 90° pipe navigation, unified 3D & content search, active face & file highlights, Watchdog rules, Telemetry Console, loopback Agent Bridge, Linux virtual folders & MCPFS (FUSE / virtio-fs), Markdown Studio, Encrypted Secrets Vault (OpenSSL AES-256), and opt-in Cache Manager."
+                });
                 w.add_space(8.0);
                 w.label(
                     egui::RichText::new(format!(
@@ -3627,22 +3645,13 @@ pub(super) fn render_modals(
                 } else {
                     w.horizontal_wrapped(|r| {
                         r.label(
-                            egui::RichText::new(
-                                "Optional companion (not required): pairs seamlessly with",
-                            )
-                            .size(11.0)
-                            .color(c32(148, 163, 184, 255)),
+                            egui::RichText::new("MIT License · Source & releases:")
+                                .size(10.5)
+                                .color(c32(148, 163, 184, 255)),
                         );
                         r.hyperlink_to(
-                            "RustyFiles",
-                            "https://github.com/gelenmedya/rustyfiles",
-                        );
-                        r.label(
-                            egui::RichText::new(
-                                "for zero-freeze tabs, dual panes, and browsing archives as folders.",
-                            )
-                            .size(11.0)
-                            .color(c32(148, 163, 184, 255)),
+                            "github.com/anticontainmentsystem/vexpl",
+                            "https://github.com/anticontainmentsystem/vexpl",
                         );
                     });
                 }
