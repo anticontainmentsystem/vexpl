@@ -27,9 +27,27 @@ VEXPL listens to OS filesystem events (`ReadDirectoryChangesW` on Windows, `inot
 
 ---
 
-## 3. Watchdog Manager (`Ctrl+Shift+W` / `File → Watchdog Manager…`)
+## 3. Watchdog Manager (`Ctrl+Shift+W` / `View → Watchdog Manager…`)
 
-Stored in `<config_dir>/watchdog.conf` and applied from the active workspace root downward:
+Watchdog Manager has two tabs:
+
+### Machine Watchdogs (Live)
+Shows every active watchdog and background monitor running on your machine and what it is doing right now:
+- **Built-In VEXPL Watchdogs**:
+  - **OS Kernel File Watcher** (`ReadDirectoryChangesW` on Windows / `inotify` on Linux) — live active/paused state, watched root path, folder/file count, scan speed, and disk sync counter.
+  - **Workspace Security Watchdog** — live `events_inspected` counter, last checked event, active write-hotspot folders, and alert count.
+  - **AI Agent Bridge & LAN Monitor** — loopback port, machine name, connected agent count, `/onboarding` URL, and opt-in LAN Bridge status.
+- **Detected Machine Watchdogs & Monitors** (non-blocking background scan, filterable by `All` / `VEXPL` / `Hooks` / `Watchers & Mounts` / `AI Agents` / `System`):
+  - Active VEXPL bridge instances across ports `47821..47831`
+  - Installed hook watchdogs on disk (`vexpl-notify.ps1`/`.sh`, workspace and user `.agents/hooks.json`, `.claude/settings.json`, `.cursor/hooks.json`, `~/.codex/hooks.json`)
+  - Running virtual/MCP mount daemons (`mcpmount`, `mcpfs`, `fuse-overlayfs`, `bindfs`, `winfsp`)
+  - Running dev/sync file watchers (`git-fsmonitor`, `watchman`, `watchexec`, `cargo-watch`, `nodemon`, `chokidar`, `vite`, `webpack`, `syncthing`, `rclone`)
+  - Running AI harnesses/runtimes (`codex`, `claude`, `antigravity`, `cursor`, `windsurf`, `opencode`, `goose`, `ollama`, `lmstudio`)
+  - OS file indexers, real-time scanners, and cloud sync watchers (`SearchIndexer`, `MsMpEng`, `auditd`, `tracker-miner`, `baloo_file`, cloud sync clients), plus Linux `inotify` `max_user_watches` limit.
+  - Click `Details` on any entry to inspect its command line, config path, or watched folder and `Copy Details` to clipboard.
+
+### Workspace Rules & Alerts
+Stored in `<config_dir>/watchdog.conf` and applied across your entire workspace from the open root folder through every subfolder:
 
 - **Sensitive File Patterns**: Editable list (`.env`, `.env.*`, `*.pem`, `*.key`, `*.p12`, `secrets.json`, `credentials.json`, `.mcp.json`, `.git/config`, `id_rsa`, `id_ed25519`; excludes `.env.example`).
 - **Permission & Metadata Changes (`PERM`)**: Alerts on permission or attribute modifications.

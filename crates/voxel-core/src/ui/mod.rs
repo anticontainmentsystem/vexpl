@@ -265,6 +265,18 @@ pub fn render_hud_system(
         }
     }
 
+    // Poll background machine watchdogs scan
+    let mut wd_snap: Option<crate::watchdog::MachineWatchdogSnapshot> = None;
+    if let Ok(rx) = ui.watchdog_scan_rx.lock() {
+        while let Ok(s) = rx.try_recv() {
+            wd_snap = Some(s);
+        }
+    }
+    if let Some(snap) = wd_snap {
+        ui.machine_watchdogs = Some(snap);
+        ui.watchdog_scan_in_progress = false;
+    }
+
     // Poll background search engine so 3D voxel highlights & Search Panel update immediately
     poll_background_search(&mut state, &mut ui);
 
@@ -2053,6 +2065,7 @@ pub fn render_hud_system(
         if let Some((new_root, confirmed)) = render_modals(
             ctx,
             &platform,
+            &agent_bridge,
             &mut ui,
             &mut state,
             &mut hotkeys,
@@ -8363,6 +8376,7 @@ pub fn render_hud_system(
     if let Some((new_root, confirmed)) = render_modals(
         ctx,
         &platform,
+        &agent_bridge,
         &mut ui,
         &mut state,
         &mut hotkeys,

@@ -2,6 +2,15 @@
 
 All notable changes to VEXPL are documented here.
 
+## `v0.5.4-beta` — Live Machine Watchdogs Inspector & Cross-OS IDE Detection Fix
+
+- **Live Machine Watchdogs Inspector (`Ctrl+Shift+W`)**: Added a dedicated `Machine Watchdogs` tab inside Watchdog Manager showing VEXPL's built-in live watchers (OS Kernel Watcher, Workspace Security Watchdog with `events_inspected` and active write-hotspot counters, and AI Agent Bridge/LAN status) plus a non-blocking machine scan detecting running VEXPL bridges, installed hook configs, virtual/MCP mount daemons, dev file watchers (`git-fsmonitor`, `watchman`, `watchexec`, `nodemon`, `vite`, etc.), running AI harnesses, and OS file monitors — with category filters, plain-English descriptions, expandable command-line/path details, and `Copy Details`.
+- **Clearer Watchdog Terminology**: Replaced `"Root-Up"` wording across Watchdog Manager, hotkeys, and in-app `F1` Help with plain `"Workspace Watchdog"` descriptions.
+- **Cross-OS IDE Detection Fix**: Fixed the broken `Program Files\Programs\...` Windows path lookup, added system-wide Windows paths (`Antigravity IDE\Antigravity IDE.exe`, `cursor\Cursor.exe`, `Microsoft VS Code\Code.exe`, Scoop shims, JetBrains folders), and added Linux `/opt`, `/usr/share`, `/snap/bin`, Flatpak, `~/Applications/*.AppImage`, and `.desktop` `Exec=` detection.
+- **Docs & In-App Help Sync**: Synced `F1` Help modal, `docs/WATCHDOG_AND_TELEMETRY.md`, `docs/GETTING_STARTED.md`, and `docs/SETTINGS_AND_RECOVERY.md`.
+
+---
+
 ## `v0.5.3-beta` — Native `apply_patch` Hooks, Pinned Places, Opt-In LAN Bridge & Live Demo
 
 - **Native `apply_patch` & Shell Parsing in Universal Hooks**: Upgraded `vexpl-notify.ps1` and `vexpl-notify.sh` to natively parse `apply_patch` diffs (`Update File`, `Add File`, `Delete File`, `Move to`) and infer read/search/delete actions from common shell commands (`rg`, `grep`, `cat`, `Get-Content`, `rm`, etc.).

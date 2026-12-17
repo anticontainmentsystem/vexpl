@@ -1,8 +1,15 @@
 use crate::scanner::{ActivityKind, NodeId};
 use chrono::Local;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 const WATCHDOG_CONF_FILE: &str = "watchdog.conf";
 
@@ -136,7 +143,7 @@ impl WatchdogConfig {
         fs::create_dir_all(config_dir)
             .map_err(|e| format!("Could not create config dir: {e}"))?;
         let mut out = String::from(
-            "# VEXPL Root-Up Watchdog Manager Configuration\n# Auto-managed by VEXPL.\n\n",
+            "# VEXPL Workspace Watchdog Configuration\n# Auto-managed by VEXPL.\n\n",
         );
         out.push_str(&format!("enabled = {}\n", self.enabled));
         out.push_str(&format!(
@@ -288,6 +295,8 @@ pub struct WatchdogAlert {
 pub struct WatchdogEngine {
     pub config: WatchdogConfig,
     pub alerts: VecDeque<WatchdogAlert>,
+    pub events_inspected: u64,
+    pub last_inspected_summary: Option<String>,
     next_alert_id: u64,
     /// Normalized file path -> recent (agent_name, timestamp) for collision detection
     recent_file_writers: HashMap<String, Vec<(String, f64)>>,
@@ -315,6 +324,26 @@ impl WatchdogEngine {
         }
     }
 
+    /// Returns currently active folders with writes inside the hotspot window `(folder_path, write_count)`.
+    pub fn active_write_hotspots(&self, now_secs: f64) -> Vec<(String, usize)> {
+        let win = self.config.hotspot_window_secs.max(1.0);
+        let mut out: Vec<(String, usize)> = self
+            .folder_write_times
+            .iter()
+            .filter_map(|(folder, times)| {
+                let cnt = times.iter().filter(|&&t| (now_secs - t) <= win).count();
+                if cnt > 0 {
+                    Some((folder.clone(), cnt))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        out.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        out.truncate(8);
+        out
+    }
+
     pub fn evaluate_event(
         &mut self,
         path: &Path,
@@ -334,6 +363,13 @@ impl WatchdogEngine {
             .unwrap_or("item")
             .to_string();
         let actor = agent_name.unwrap_or("Disk");
+        self.events_inspected = self.events_inspected.saturating_add(1);
+        self.last_inspected_summary = Some(format!(
+            "{} · [{actor}] {} {}",
+            Local::now().format("%H:%M:%S"),
+            kind.label(),
+            file_label
+        ));
 
         let mut push_alert = |engine: &mut WatchdogEngine, kind: WatchdogAlertKind, msg: String| {
             engine.next_alert_id += 1;
@@ -534,5 +570,494 @@ mod tests {
             40.0,
         );
         assert!(muted.is_empty());
+        assert!(wd.events_inspected >= 8);
+    }
+
+    #[test]
+    fn machine_watchdog_classifier_identifies_monitors_and_ignores_unrelated() {
+        let git_mon = classify_machine_process(
+            "git.exe",
+            "git fsmonitor--daemon run --detach",
+        );
+        assert!(git_mon.is_some());
+        assert_eq!(git_mon.unwrap().0, "WATCHER");
+
+        let mcp = classify_machine_process("mcpmount.exe", "mcpmount mount github M:\\");
+        assert!(mcp.is_some());
+        assert_eq!(mcp.unwrap().0, "MOUNT");
+
+        let idx = classify_machine_process("SearchIndexer.exe", "C:\\Windows\\system32\\SearchIndexer.exe");
+        assert!(idx.is_some());
+        assert_eq!(idx.unwrap().0, "SYSTEM");
+
+        let agent = classify_machine_process("codex.exe", "codex --workspace /repo");
+        assert!(agent.is_some());
+        assert_eq!(agent.unwrap().0, "AI AGENT");
+
+        assert!(classify_machine_process("notepad.exe", "notepad.exe notes.txt").is_none());
+    }
+}
+
+/* ============================================================================
+   MACHINE WATCHDOGS & ACTIVE MONITORS SCANNER (READ-ONLY, CROSS-PLATFORM)
+   Surfaces live VEXPL bridges, installed hook watchdogs, virtual/MCP mount
+   daemons, dev file watchers, AI harnesses, and OS file monitors with details.
+   ============================================================================ */
+
+#[derive(Debug, Clone)]
+pub struct MachineWatchdogEntry {
+    pub category: &'static str, // "VEXPL" | "HOOK" | "MOUNT" | "WATCHER" | "AI AGENT" | "SYSTEM"
+    pub rgb: [u8; 3],
+    pub name: String,
+    pub pid: Option<u32>,
+    pub status: String,
+    pub summary: String,
+    pub details: String,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct MachineWatchdogSnapshot {
+    pub scanned_at: String,
+    pub os_note: String,
+    pub entries: Vec<MachineWatchdogEntry>,
+}
+
+fn classify_machine_process(
+    proc_name: &str,
+    cmdline: &str,
+) -> Option<(&'static str, [u8; 3], &'static str)> {
+    let name_l = proc_name.to_ascii_lowercase();
+    let cmd_l = cmdline.to_ascii_lowercase();
+    let stem = name_l.trim_end_matches(".exe");
+
+    // 1. VEXPL instances
+    if stem == "vexpl" || stem == "vexpl-linux" {
+        return Some((
+            "VEXPL",
+            [127, 227, 181],
+            "VEXPL 3D explorer & real-time kernel directory watcher",
+        ));
+    }
+
+    // 2. Virtual / MCP filesystem mount daemons
+    if stem.contains("mcpmount")
+        || stem.contains("mcpfs")
+        || stem.contains("fuse-overlayfs")
+        || stem == "bindfs"
+        || stem.contains("winfsp")
+    {
+        return Some((
+            "MOUNT",
+            [52, 211, 153],
+            "Virtual / MCP filesystem mount daemon intercepting file operations",
+        ));
+    }
+
+    // 3. Developer & sync file watchers
+    if stem.contains("fsmonitor") || cmd_l.contains("fsmonitor--daemon") {
+        return Some((
+            "WATCHER",
+            [56, 189, 248],
+            "Git background filesystem monitor watching repository changes",
+        ));
+    }
+    if stem == "watchman" {
+        return Some((
+            "WATCHER",
+            [56, 189, 248],
+            "Watchman file-watching service triggering rebuilds on file edits",
+        ));
+    }
+    if stem == "watchexec" || stem == "cargo-watch" || stem == "entr" || stem == "fswatch" || stem == "inotifywait" {
+        return Some((
+            "WATCHER",
+            [56, 189, 248],
+            "CLI file watcher re-running tasks when source files change",
+        ));
+    }
+    if stem == "syncthing" || stem == "rclone" {
+        return Some((
+            "WATCHER",
+            [56, 189, 248],
+            "Background folder synchronization watcher",
+        ));
+    }
+    if (stem == "node" || stem == "bun" || stem == "deno")
+        && (cmd_l.contains("nodemon")
+            || cmd_l.contains("chokidar")
+            || cmd_l.contains("--watch")
+            || cmd_l.contains("vite")
+            || cmd_l.contains("webpack")
+            || cmd_l.contains("next dev"))
+    {
+        return Some((
+            "WATCHER",
+            [56, 189, 248],
+            "JavaScript/TypeScript dev server or file watcher monitoring project edits",
+        ));
+    }
+
+    // 4. Running AI coding harnesses & local runtimes
+    if stem == "codex" || cmd_l.contains("openai-codex") {
+        return Some((
+            "AI AGENT",
+            [192, 132, 252],
+            "Codex coding agent process running on this machine",
+        ));
+    }
+    if stem == "claude" || cmd_l.contains("claude-code") {
+        return Some((
+            "AI AGENT",
+            [192, 132, 252],
+            "Claude Code coding harness running on this machine",
+        ));
+    }
+    if stem.contains("antigravity") {
+        return Some((
+            "AI AGENT",
+            [192, 132, 252],
+            "Antigravity IDE / agent host running on this machine",
+        ));
+    }
+    if stem == "cursor" {
+        return Some((
+            "AI AGENT",
+            [192, 132, 252],
+            "Cursor AI editor process running on this machine",
+        ));
+    }
+    if stem == "windsurf" {
+        return Some((
+            "AI AGENT",
+            [192, 132, 252],
+            "Windsurf AI editor process running on this machine",
+        ));
+    }
+    if stem == "opencode" || stem == "goose" || stem == "openclaw" || stem == "aider" {
+        return Some((
+            "AI AGENT",
+            [192, 132, 252],
+            "AI coding CLI agent running on this machine",
+        ));
+    }
+    if stem == "ollama" || stem.contains("lmstudio") {
+        return Some((
+            "AI AGENT",
+            [192, 132, 252],
+            "Local LLM runtime server listening for agent requests",
+        ));
+    }
+
+    // 5. OS file indexers, real-time scanners & cloud folder sync watchers
+    if stem == "searchindexer" || stem.starts_with("tracker-miner") || stem == "baloo_file" {
+        return Some((
+            "SYSTEM",
+            [251, 191, 36],
+            "OS desktop search indexer watching filesystem updates",
+        ));
+    }
+    if stem == "msmpeng" {
+        return Some((
+            "SYSTEM",
+            [251, 191, 36],
+            "Windows Defender real-time file-access scanner",
+        ));
+    }
+    if stem == "auditd" || stem == "systemd-udevd" || stem == "udevd" {
+        return Some((
+            "SYSTEM",
+            [251, 191, 36],
+            "Linux kernel device/audit monitor watching system events",
+        ));
+    }
+    if stem == "dropbox" || stem == "googledrivesync" || stem == "nextcloud" || stem == "onedrive" {
+        return Some((
+            "SYSTEM",
+            [251, 191, 36],
+            "Cloud storage background sync watcher monitoring synced folders",
+        ));
+    }
+
+    None
+}
+
+fn extract_json_str(json: &str, key: &str) -> Option<String> {
+    let needle = format!("\"{key}\"");
+    let idx = json.find(&needle)?;
+    let rest = &json[idx + needle.len()..];
+    let colon = rest.find(':')?;
+    let after = rest[colon + 1..].trim_start().strip_prefix('"')?;
+    let mut out = String::new();
+    let mut chars = after.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            match chars.next() {
+                Some('"') => out.push('"'),
+                Some('\\') => out.push('\\'),
+                Some(o) => out.push(o),
+                None => break,
+            }
+        } else if c == '"' {
+            return Some(out);
+        } else {
+            out.push(c);
+        }
+    }
+    None
+}
+
+fn probe_vexpl_bridges() -> Vec<MachineWatchdogEntry> {
+    let mut out = Vec::new();
+    for port in 47821u16..=47831u16 {
+        let addr = SocketAddr::from(([127, 0, 0, 1], port));
+        let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(90)) else {
+            continue;
+        };
+        let _ = stream.set_read_timeout(Some(Duration::from_millis(160)));
+        let _ = stream.set_write_timeout(Some(Duration::from_millis(120)));
+        let req = format!(
+            "GET /status HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+        );
+        if stream.write_all(req.as_bytes()).is_err() {
+            continue;
+        }
+        let mut resp = String::new();
+        let _ = stream.read_to_string(&mut resp);
+        if let Some(idx) = resp.find("\r\n\r\n") {
+            let body = &resp[idx + 4..];
+            if body.contains("\"root_path\"") {
+                let root = extract_json_str(body, "root_path").unwrap_or_else(|| "unknown".into());
+                let active = extract_json_str(body, "active_folder").unwrap_or_else(|| root.clone());
+                let ver = extract_json_str(body, "version").unwrap_or_else(|| "beta".into());
+                let mach = extract_json_str(body, "machine").unwrap_or_else(|| "local".into());
+                out.push(MachineWatchdogEntry {
+                    category: "VEXPL",
+                    rgb: [127, 227, 181],
+                    name: format!("VEXPL Bridge 127.0.0.1:{port}"),
+                    pid: None,
+                    status: "LISTENING".to_string(),
+                    summary: format!("Watching workspace `{root}` on {mach} (v{ver})"),
+                    details: format!(
+                        "Endpoint: http://127.0.0.1:{port}\nOnboarding Gate: http://127.0.0.1:{port}/onboarding\nWorkspace Root: {root}\nFocused Folder: {active}"
+                    ),
+                });
+            }
+        }
+    }
+    out
+}
+
+fn scan_installed_hook_watchdogs(
+    config_dir: &Path,
+    workspace_root: &Path,
+) -> Vec<MachineWatchdogEntry> {
+    let mut out = Vec::new();
+    let hook_script = if cfg!(windows) {
+        config_dir.join("hooks").join("vexpl-notify.ps1")
+    } else {
+        config_dir.join("hooks").join("vexpl-notify.sh")
+    };
+    if hook_script.is_file() {
+        let bridge_ok = config_dir.join("bridge.json").is_file();
+        out.push(MachineWatchdogEntry {
+            category: "HOOK",
+            rgb: [167, 139, 250],
+            name: hook_script
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("vexpl-notify")
+                .to_string(),
+            pid: None,
+            status: "INSTALLED".to_string(),
+            summary: format!(
+                "Universal agent hook script (dynamic port discovery via bridge.json: {})",
+                if bridge_ok { "ready" } else { "pending" }
+            ),
+            details: format!(
+                "Script: {}\nDiscovery: {}\nHandles CLI args, JSON stdin hooks, apply_patch diffs, and shell read/search/delete commands.",
+                hook_script.display(),
+                config_dir.join("bridge.json").display()
+            ),
+        });
+    }
+
+    let home = std::env::var("USERPROFILE")
+        .or_else(|_| std::env::var("HOME"))
+        .ok()
+        .map(PathBuf::from);
+    let mut hook_candidates: Vec<(&str, PathBuf)> = vec![
+        ("Antigravity Workspace Hook", workspace_root.join(".agents").join("hooks.json")),
+        ("Claude Code Workspace Hook", workspace_root.join(".claude").join("settings.json")),
+        ("Cursor Workspace Hook", workspace_root.join(".cursor").join("hooks.json")),
+    ];
+    if let Some(ref h) = home {
+        hook_candidates.push(("Codex User Hook", h.join(".codex").join("hooks.json")));
+        hook_candidates.push(("Claude Code User Hook", h.join(".claude").join("settings.json")));
+        hook_candidates.push(("Cursor User Hook", h.join(".cursor").join("hooks.json")));
+        hook_candidates.push(("Antigravity User Hook", h.join(".agents").join("hooks.json")));
+    }
+
+    let mut seen_paths = HashSet::new();
+    for (label, path) in hook_candidates {
+        if !path.is_file() {
+            continue;
+        }
+        let key = normalize_cmp(&path);
+        if !seen_paths.insert(key) {
+            continue;
+        }
+        let Ok(text) = fs::read_to_string(&path) else {
+            continue;
+        };
+        let wired_vexpl = text.contains("vexpl-notify") || text.contains("vexpl-codex") || text.contains("47821");
+        let has_hooks = text.contains("\"hooks\"") || text.contains("PostToolUse") || text.contains("after_tool");
+        if !wired_vexpl && !has_hooks {
+            continue;
+        }
+        out.push(MachineWatchdogEntry {
+            category: "HOOK",
+            rgb: if wired_vexpl { [127, 227, 181] } else { [148, 163, 184] },
+            name: label.to_string(),
+            pid: None,
+            status: if wired_vexpl { "VEXPL HOOK".into() } else { "HOOK FILE".into() },
+            summary: if wired_vexpl {
+                "Streams AI tool reads, edits, and searches into VEXPL automatically".to_string()
+            } else {
+                "Hook configuration file present (not wired to VEXPL)".to_string()
+            },
+            details: format!("Config path: {}", path.display()),
+        });
+    }
+    out
+}
+
+#[cfg(windows)]
+fn scan_os_watcher_processes() -> (String, Vec<MachineWatchdogEntry>) {
+    let mut entries: Vec<MachineWatchdogEntry> = Vec::new();
+    let ps_cmd = r#"$procs = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^(vexpl|mcpmount|mcpfs|winfsp|git|watchman|watchexec|cargo-watch|syncthing|rclone|node|bun|deno|codex|claude|antigravity|cursor|windsurf|opencode|goose|openclaw|aider|ollama|lmstudio|SearchIndexer|MsMpEng|OneDrive|Dropbox|GoogleDriveFS)' }; foreach ($p in $procs) { $cl = if ($p.CommandLine) { $p.CommandLine -replace '[\r\n\t]+', ' ' } else { '' }; "$($p.ProcessId)`t$($p.Name)`t$cl" }"#;
+    let out = std::process::Command::new("powershell.exe")
+        .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", ps_cmd])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output();
+    let mut seen_groups: HashMap<(String, &'static str), usize> = HashMap::new();
+    if let Ok(o) = out {
+        let stdout = String::from_utf8_lossy(&o.stdout);
+        for line in stdout.lines() {
+            let mut parts = line.splitn(3, '\t');
+            let pid = parts.next().and_then(|s| s.trim().parse::<u32>().ok());
+            let name = parts.next().unwrap_or("").trim();
+            let cmd = parts.next().unwrap_or("").trim();
+            if name.is_empty() {
+                continue;
+            }
+            if let Some((cat, rgb, desc)) = classify_machine_process(name, cmd) {
+                // Deduplicate multi-process Electron helpers (e.g. 12 Cursor renderer tabs -> 1 grouped entry)
+                let key = (name.to_ascii_lowercase(), cat);
+                if let Some(&idx) = seen_groups.get(&key) {
+                    if let Some(existing) = entries.get_mut(idx) {
+                        if !existing.status.contains("procs") {
+                            existing.status = "RUNNING (2+ procs)".to_string();
+                        }
+                    }
+                    continue;
+                }
+                seen_groups.insert(key, entries.len());
+                entries.push(MachineWatchdogEntry {
+                    category: cat,
+                    rgb,
+                    name: name.to_string(),
+                    pid,
+                    status: "RUNNING".to_string(),
+                    summary: desc.to_string(),
+                    details: if cmd.is_empty() {
+                        format!("Process: {name} (PID {})", pid.unwrap_or(0))
+                    } else {
+                        format!("PID: {}\nCommand: {cmd}", pid.unwrap_or(0))
+                    },
+                });
+            }
+        }
+    }
+    (
+        "Windows ReadDirectoryChangesW kernel watcher active".to_string(),
+        entries,
+    )
+}
+
+#[cfg(not(windows))]
+fn scan_os_watcher_processes() -> (String, Vec<MachineWatchdogEntry>) {
+    let mut entries: Vec<MachineWatchdogEntry> = Vec::new();
+    let max_watches = fs::read_to_string("/proc/sys/fs/inotify/max_user_watches")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .unwrap_or_else(|| "unknown".to_string());
+    let mut seen_groups: HashMap<(String, &'static str), usize> = HashMap::new();
+    if let Ok(rd) = fs::read_dir("/proc") {
+        for entry in rd.flatten() {
+            let fname = entry.file_name();
+            let Some(pid) = fname.to_str().and_then(|s| s.parse::<u32>().ok()) else {
+                continue;
+            };
+            let pdir = entry.path();
+            let Ok(comm) = fs::read_to_string(pdir.join("comm")) else {
+                continue;
+            };
+            let name = comm.trim();
+            let cmd = fs::read(pdir.join("cmdline"))
+                .map(|bytes| {
+                    bytes
+                        .split(|&b| b == 0)
+                        .filter(|s| !s.is_empty())
+                        .map(|s| String::from_utf8_lossy(s).to_string())
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                })
+                .unwrap_or_default();
+            if let Some((cat, rgb, desc)) = classify_machine_process(name, &cmd) {
+                let key = (name.to_ascii_lowercase(), cat);
+                if let Some(&idx) = seen_groups.get(&key) {
+                    if let Some(existing) = entries.get_mut(idx) {
+                        if !existing.status.contains("procs") {
+                            existing.status = "RUNNING (2+ procs)".to_string();
+                        }
+                    }
+                    continue;
+                }
+                seen_groups.insert(key, entries.len());
+                entries.push(MachineWatchdogEntry {
+                    category: cat,
+                    rgb,
+                    name: name.to_string(),
+                    pid: Some(pid),
+                    status: "RUNNING".to_string(),
+                    summary: desc.to_string(),
+                    details: if cmd.is_empty() {
+                        format!("Process: {name} (PID {pid})")
+                    } else {
+                        format!("PID: {pid}\nCommand: {cmd}")
+                    },
+                });
+            }
+        }
+    }
+    (
+        format!("Linux inotify watcher active · max_user_watches = {max_watches}"),
+        entries,
+    )
+}
+
+pub fn scan_machine_watchdogs_blocking(
+    config_dir: &Path,
+    workspace_root: &Path,
+) -> MachineWatchdogSnapshot {
+    let mut entries = Vec::new();
+    entries.extend(probe_vexpl_bridges());
+    entries.extend(scan_installed_hook_watchdogs(config_dir, workspace_root));
+    let (os_note, procs) = scan_os_watcher_processes();
+    entries.extend(procs);
+    MachineWatchdogSnapshot {
+        scanned_at: Local::now().format("%H:%M:%S").to_string(),
+        os_note,
+        entries,
     }
 }

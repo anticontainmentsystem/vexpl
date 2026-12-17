@@ -297,7 +297,7 @@ impl Action {
             Action::ToggleFollowAiSearches => "Toggle Follow AI Searches (Off by Default)",
             Action::ToggleAutoTurnFace => "Toggle Auto-Turn Voxel Face on Activity",
             Action::ToggleTelemetryConsole => "Toggle Live Telemetry Console",
-            Action::OpenWatchdogManager => "Open Root-Up Watchdog Manager",
+            Action::OpenWatchdogManager => "Open Watchdog Manager",
             Action::OpenCacheManager => "Open Tree Snapshot Cache Manager",
             Action::OpenAiMcpTab => "Open AI Agents & MCP Hub",
             Action::OpenMarkdownStudio => "Open AI Markdown Scanner & Editor",

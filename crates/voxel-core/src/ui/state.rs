@@ -16,6 +16,7 @@ use crate::search::{
 };
 use crate::settings::{AppSettings, CacheExitPolicy, RightWidgetKind, WorkspaceLayoutSettings};
 use crate::vault::{FolderSecretAudit, SecretEntry, SecretGroup};
+use crate::watchdog::{scan_machine_watchdogs_blocking, MachineWatchdogSnapshot};
 use bevy::prelude::*;
 use bevy_egui::egui;
 use chrono::Local;
@@ -313,10 +314,17 @@ pub struct UiState {
     pub md_editor_content: String,
     pub md_editor_dirty: bool,
     pub md_editor_view_mode: u8, // 0 = Split, 1 = Edit, 2 = Preview
-    // VEXPL-Owned Live Telemetry Terminal & Root-Up Watchdog Manager UI state
+    // VEXPL-Owned Live Telemetry Terminal & Watchdog Manager UI state
     pub show_telemetry_terminal: bool,
     pub telemetry_filter: u8, // 0=All, 1=Agents, 2=Disk, 3=Writes, 4=Deletes, 5=Perms, 6=Alerts
     pub show_watchdog_manager: bool,
+    pub watchdog_tab: u8, // 0 = Machine Watchdogs (Live), 1 = Workspace Rules & Alerts
+    pub watchdog_cat_filter: u8, // 0=All, 1=VEXPL, 2=Hooks, 3=Watchers/Mounts, 4=AI Agents, 5=System
+    pub watchdog_expanded_idx: Option<usize>,
+    pub machine_watchdogs: Option<MachineWatchdogSnapshot>,
+    pub watchdog_scan_in_progress: bool,
+    pub watchdog_scan_tx: Sender<MachineWatchdogSnapshot>,
+    pub watchdog_scan_rx: Mutex<Receiver<MachineWatchdogSnapshot>>,
     pub watchdog_new_pattern: String,
     pub watchdog_new_muted: String,
     // Dedicated Encrypted Secrets Vault (Git / .env / AI API Keys / MCP) state
@@ -391,6 +399,7 @@ impl UiState {
         let (git_scan_tx, git_scan_rx) = mpsc::channel();
         let (update_check_tx, update_check_rx) = mpsc::channel();
         let (update_dl_tx, update_dl_rx) = mpsc::channel();
+        let (watchdog_scan_tx, watchdog_scan_rx) = mpsc::channel();
         let def_root = platform.default_root();
         let cfg_dir = platform.config_dir();
         // Kick off a non-blocking background check of WinFsp/mcpmount/MCPFS/IDEs/MCP configs
@@ -633,6 +642,13 @@ impl UiState {
             show_telemetry_terminal: saved_layout.show_telemetry_terminal,
             telemetry_filter: 0,
             show_watchdog_manager: false,
+            watchdog_tab: 0,
+            watchdog_cat_filter: 0,
+            watchdog_expanded_idx: None,
+            machine_watchdogs: None,
+            watchdog_scan_in_progress: false,
+            watchdog_scan_tx,
+            watchdog_scan_rx: Mutex::new(watchdog_scan_rx),
             watchdog_new_pattern: String::new(),
             watchdog_new_muted: String::new(),
             vault_loaded: false,
@@ -861,6 +877,18 @@ impl UiState {
         let tx = self.ai_scan_tx.clone();
         std::thread::spawn(move || {
             let snap = scan_ai_ecosystem_blocking(&config_dir);
+            let _ = tx.send(snap);
+        });
+    }
+
+    pub fn trigger_watchdog_scan(&mut self, config_dir: PathBuf, workspace_root: PathBuf) {
+        if self.watchdog_scan_in_progress {
+            return;
+        }
+        self.watchdog_scan_in_progress = true;
+        let tx = self.watchdog_scan_tx.clone();
+        std::thread::spawn(move || {
+            let snap = scan_machine_watchdogs_blocking(&config_dir, &workspace_root);
             let _ = tx.send(snap);
         });
     }

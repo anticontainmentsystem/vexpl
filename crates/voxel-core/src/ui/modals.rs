@@ -4,6 +4,7 @@ use super::*;
 pub(super) fn render_modals(
     ctx: &egui::Context,
     platform: &PlatformHandle,
+    agent_bridge: &crate::AgentBridgeResource,
     ui: &mut UiState,
     state: &mut VoxelWorldState,
     hotkeys: &mut HotkeyStore,
@@ -2423,8 +2424,11 @@ pub(super) fn render_modals(
         }
     }
 
-    // ⚙ Root-Up Watchdog Manager Modal (Sensitive Files, Permissions, Collisions, Hotspots, Protected Folders & Alerts)
+    // Workspace Watchdog Manager & Live Machine Monitors Modal
     if ui.show_watchdog_manager {
+        if ui.machine_watchdogs.is_none() && !ui.watchdog_scan_in_progress {
+            ui.trigger_watchdog_scan(cfg_dir.clone(), current_root_path.to_path_buf());
+        }
         let mut open = ui.show_watchdog_manager;
         let cfg_dir = platform.0.config_dir();
         let focused_folder = state
@@ -2434,12 +2438,12 @@ pub(super) fn render_modals(
             .map(|n| n.full_path.clone())
             .unwrap_or_else(|| current_root_path.to_path_buf());
 
-        egui::Window::new("⚙ Watchdog Manager (Root-Up Rules & Alerts)")
+        egui::Window::new("Watchdog Manager — Machine Monitors, Rules & Alerts")
             .open(&mut open)
             .collapsible(false)
             .resizable(true)
-            .default_width(640.0)
-            .default_height(560.0)
+            .default_width(700.0)
+            .default_height(590.0)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |w| {
                 let mut changed = false;
@@ -2459,14 +2463,14 @@ pub(super) fn render_modals(
                     ))
                     .inner_margin(egui::Margin::same(10))
                     .show(w, |hdr| {
-                        hdr.horizontal(|h| {
+                        hdr.horizontal_wrapped(|h| {
                             let wd_on = state.watchdog.config.enabled;
                             if h.checkbox(
                                 &mut state.watchdog.config.enabled,
                                 egui::RichText::new(if wd_on {
-                                    "● ROOT-UP WATCHDOG ACTIVE"
+                                    "WORKSPACE WATCHDOG ACTIVE"
                                 } else {
-                                    "○ WATCHDOG PAUSED"
+                                    "WORKSPACE WATCHDOG PAUSED"
                                 })
                                 .monospace()
                                 .strong()
@@ -2483,31 +2487,499 @@ pub(super) fn render_modals(
                             }
                             h.label(
                                 egui::RichText::new(format!(
-                                    "· Root: {} · {} unread alert(s)",
-                                    truncate_str(&current_root_path.to_string_lossy(), 30),
+                                    "· Root: {} · {} inspected · {} unread alert(s)",
+                                    truncate_str(&current_root_path.to_string_lossy(), 28),
+                                    state.watchdog.events_inspected,
                                     unack
                                 ))
                                 .monospace()
-                                .size(9.8)
+                                .size(9.6)
                                 .color(c32(125, 211, 252, 255)),
                             );
                         });
                     });
 
-                w.add_space(6.0);
+                w.add_space(5.0);
+
+                // Top Tab Switcher: Machine Watchdogs (Live) vs Workspace Rules & Alerts
+                w.horizontal(|tabs| {
+                    let machine_cnt = ui
+                        .machine_watchdogs
+                        .as_ref()
+                        .map(|s| s.entries.len())
+                        .unwrap_or(0);
+                    if tabs
+                        .selectable_label(
+                            ui.watchdog_tab == 0,
+                            egui::RichText::new(format!("Machine Watchdogs ({})", machine_cnt + 3))
+                                .strong()
+                                .size(10.5),
+                        )
+                        .clicked()
+                    {
+                        ui.watchdog_tab = 0;
+                    }
+                    let rules_lbl = if unack > 0 {
+                        format!("Workspace Rules & Alerts ({unack} unread)")
+                    } else {
+                        "Workspace Rules & Alerts".to_string()
+                    };
+                    if tabs
+                        .selectable_label(
+                            ui.watchdog_tab == 1,
+                            egui::RichText::new(rules_lbl).strong().size(10.5),
+                        )
+                        .clicked()
+                    {
+                        ui.watchdog_tab = 1;
+                    }
+                    tabs.with_layout(egui::Layout::right_to_left(egui::Align::Center), |r| {
+                        let scan_lbl = if ui.watchdog_scan_in_progress {
+                            "Scanning…"
+                        } else {
+                            "Rescan Machine"
+                        };
+                        if r.add_enabled(
+                            !ui.watchdog_scan_in_progress,
+                            egui::Button::new(egui::RichText::new(scan_lbl).size(10.0)),
+                        )
+                        .on_hover_text(
+                            "Scan this machine for running file watchers, VEXPL bridges, installed hooks, mounts, and background monitors",
+                        )
+                        .clicked()
+                        {
+                            ui.trigger_watchdog_scan(
+                                cfg_dir.clone(),
+                                current_root_path.to_path_buf(),
+                            );
+                        }
+                    });
+                });
+                w.separator();
 
                 egui::ScrollArea::vertical()
                     .id_salt("watchdog_mgr_scroll")
                     .max_height(460.0)
                     .show(w, |sc| {
-                        // 1. Detection Rules
-                        sc.label(
-                            egui::RichText::new("ROOT-UP DETECTION RULES")
-                                .monospace()
-                                .strong()
-                                .size(10.2)
-                                .color(c32(125, 211, 252, 255)),
-                        );
+                        if ui.watchdog_tab == 0 {
+                            // ---- TAB 0: LIVE MACHINE WATCHDOGS & MONITORS ----
+                            sc.label(
+                                egui::RichText::new("BUILT-IN VEXPL WATCHDOGS (LIVE)")
+                                    .monospace()
+                                    .strong()
+                                    .size(10.0)
+                                    .color(c32(127, 227, 181, 255)),
+                            );
+                            sc.add_space(3.0);
+
+                            // Card A: OS Kernel Directory Watcher
+                            let kernel_engine = if cfg!(windows) {
+                                "ReadDirectoryChangesW (Windows Kernel)"
+                            } else {
+                                "inotify (Linux Kernel)"
+                            };
+                            let (dir_cnt, file_cnt, scan_ms) = state
+                                .tree
+                                .as_ref()
+                                .map(|t| {
+                                    (
+                                        t.root().total_dir_count + 1,
+                                        t.root().total_file_count,
+                                        t.scan_duration_ms,
+                                    )
+                                })
+                                .unwrap_or((0, 0, 0));
+                            egui::Frame::NONE
+                                .fill(c32(12, 20, 34, 215))
+                                .stroke(egui::Stroke::new(1.0_f32, c32(56, 189, 248, 85)))
+                                .inner_margin(egui::Margin::same(8))
+                                .show(sc, |c| {
+                                    c.horizontal(|h| {
+                                        h.label(
+                                            egui::RichText::new("[KERNEL]")
+                                                .monospace()
+                                                .strong()
+                                                .size(9.4)
+                                                .color(c32(56, 189, 248, 255)),
+                                        );
+                                        h.label(
+                                            egui::RichText::new(kernel_engine)
+                                                .strong()
+                                                .size(10.5)
+                                                .color(c32(241, 245, 249, 255)),
+                                        );
+                                        h.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |r| {
+                                                if r.small_button(if ui.live_watch_paused {
+                                                    "Resume"
+                                                } else {
+                                                    "Pause"
+                                                })
+                                                .clicked()
+                                                {
+                                                    ui.live_watch_paused = !ui.live_watch_paused;
+                                                    let _ = fs_cmd.0.send(
+                                                        WatcherCommand::SetWatchPaused(
+                                                            ui.live_watch_paused,
+                                                        ),
+                                                    );
+                                                }
+                                                r.label(
+                                                    egui::RichText::new(if ui.live_watch_paused {
+                                                        "PAUSED"
+                                                    } else {
+                                                        "ACTIVE"
+                                                    })
+                                                    .monospace()
+                                                    .size(9.2)
+                                                    .color(if ui.live_watch_paused {
+                                                        c32(251, 191, 36, 255)
+                                                    } else {
+                                                        c32(127, 227, 181, 255)
+                                                    }),
+                                                );
+                                            },
+                                        );
+                                    });
+                                    c.label(
+                                        egui::RichText::new(format!(
+                                            "Watching {} ({} folders, {} files, last scan {}ms) · {} disk syncs received",
+                                            current_root_path.display(),
+                                            format_number(dir_cnt),
+                                            format_number(file_cnt),
+                                            scan_ms,
+                                            state.hot_update_count
+                                        ))
+                                        .size(9.6)
+                                        .color(c32(186, 204, 226, 255)),
+                                    );
+                                });
+                            sc.add_space(4.0);
+
+                            // Card B: Workspace Security Watchdog Engine
+                            let hotspots = state.watchdog.active_write_hotspots(now);
+                            egui::Frame::NONE
+                                .fill(c32(12, 20, 34, 215))
+                                .stroke(egui::Stroke::new(1.0_f32, c32(127, 227, 181, 85)))
+                                .inner_margin(egui::Margin::same(8))
+                                .show(sc, |c| {
+                                    c.horizontal(|h| {
+                                        h.label(
+                                            egui::RichText::new("[GUARD]")
+                                                .monospace()
+                                                .strong()
+                                                .size(9.4)
+                                                .color(c32(127, 227, 181, 255)),
+                                        );
+                                        h.label(
+                                            egui::RichText::new("Workspace Security Watchdog")
+                                                .strong()
+                                                .size(10.5)
+                                                .color(c32(241, 245, 249, 255)),
+                                        );
+                                        h.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |r| {
+                                                if r.small_button("Configure Rules").clicked() {
+                                                    ui.watchdog_tab = 1;
+                                                }
+                                                r.label(
+                                                    egui::RichText::new(
+                                                        if state.watchdog.config.enabled {
+                                                            "ACTIVE"
+                                                        } else {
+                                                            "PAUSED"
+                                                        },
+                                                    )
+                                                    .monospace()
+                                                    .size(9.2)
+                                                    .color(if state.watchdog.config.enabled {
+                                                        c32(127, 227, 181, 255)
+                                                    } else {
+                                                        c32(148, 163, 184, 255)
+                                                    }),
+                                                );
+                                            },
+                                        );
+                                    });
+                                    c.label(
+                                        egui::RichText::new(format!(
+                                            "Monitors every folder from root outward · {} events inspected · {} sensitive rules · {} protected folders · {} alerts",
+                                            state.watchdog.events_inspected,
+                                            state.watchdog.config.sensitive_patterns.len(),
+                                            state.watchdog.config.protected_folders.len(),
+                                            state.watchdog.alerts.len()
+                                        ))
+                                        .size(9.6)
+                                        .color(c32(186, 204, 226, 255)),
+                                    );
+                                    if let Some(ref last_s) = state.watchdog.last_inspected_summary {
+                                        c.label(
+                                            egui::RichText::new(format!("Last checked: {last_s}"))
+                                                .monospace()
+                                                .size(9.2)
+                                                .color(c32(148, 163, 184, 255)),
+                                        );
+                                    }
+                                    if !hotspots.is_empty() {
+                                        let hs_text: Vec<String> = hotspots
+                                            .iter()
+                                            .take(3)
+                                            .map(|(f, cnt)| {
+                                                let tail = Path::new(f)
+                                                    .file_name()
+                                                    .and_then(|n| n.to_str())
+                                                    .unwrap_or(f);
+                                                format!("{tail} ({cnt}w)")
+                                            })
+                                            .collect();
+                                        c.label(
+                                            egui::RichText::new(format!(
+                                                "Active write window: {}",
+                                                hs_text.join(" · ")
+                                            ))
+                                            .monospace()
+                                            .size(9.2)
+                                            .color(c32(251, 191, 36, 255)),
+                                        );
+                                    }
+                                });
+                            sc.add_space(4.0);
+
+                            // Card C: AI Agent Bridge & LAN Monitor
+                            let lan_status = match agent_bridge.0.lan_port() {
+                                Some(lp) => format!("LAN ON (0.0.0.0:{lp} · Bearer Auth)"),
+                                None => "LAN OFF (loopback only)".to_string(),
+                            };
+                            egui::Frame::NONE
+                                .fill(c32(12, 20, 34, 215))
+                                .stroke(egui::Stroke::new(1.0_f32, c32(192, 132, 252, 85)))
+                                .inner_margin(egui::Margin::same(8))
+                                .show(sc, |c| {
+                                    c.horizontal(|h| {
+                                        h.label(
+                                            egui::RichText::new("[BRIDGE]")
+                                                .monospace()
+                                                .strong()
+                                                .size(9.4)
+                                                .color(c32(192, 132, 252, 255)),
+                                        );
+                                        h.label(
+                                            egui::RichText::new(format!(
+                                                "AI Agent Bridge ({} · 127.0.0.1:{})",
+                                                agent_bridge.0.machine_name, agent_bridge.0.port
+                                            ))
+                                            .strong()
+                                            .size(10.5)
+                                            .color(c32(241, 245, 249, 255)),
+                                        );
+                                        h.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |r| {
+                                                r.label(
+                                                    egui::RichText::new("LISTENING")
+                                                        .monospace()
+                                                        .size(9.2)
+                                                        .color(c32(127, 227, 181, 255)),
+                                                );
+                                            },
+                                        );
+                                    });
+                                    c.label(
+                                        egui::RichText::new(format!(
+                                            "{} registered agent(s) · {} · Onboarding gate: http://127.0.0.1:{}/onboarding",
+                                            ui.registered_agents.len(),
+                                            lan_status,
+                                            agent_bridge.0.port
+                                        ))
+                                        .size(9.6)
+                                        .color(c32(186, 204, 226, 255)),
+                                    );
+                                });
+
+                            sc.add_space(10.0);
+                            sc.separator();
+                            sc.add_space(4.0);
+
+                            // Detected Watchdogs & Monitors Across This Machine
+                            sc.horizontal_wrapped(|h| {
+                                h.label(
+                                    egui::RichText::new("DETECTED WATCHDOGS & MONITORS ON THIS MACHINE")
+                                        .monospace()
+                                        .strong()
+                                        .size(10.0)
+                                        .color(c32(125, 211, 252, 255)),
+                                );
+                                if let Some(ref snap) = ui.machine_watchdogs {
+                                    h.label(
+                                        egui::RichText::new(format!(
+                                            "· Scanned {} · {}",
+                                            snap.scanned_at, snap.os_note
+                                        ))
+                                        .monospace()
+                                        .size(9.0)
+                                        .color(c32(148, 163, 184, 255)),
+                                    );
+                                }
+                            });
+                            sc.add_space(4.0);
+
+                            // Category Filter Chips
+                            sc.horizontal_wrapped(|f| {
+                                for (idx, lbl) in [
+                                    (0u8, "All"),
+                                    (1, "VEXPL"),
+                                    (2, "Hooks"),
+                                    (3, "Watchers & Mounts"),
+                                    (4, "AI Agents"),
+                                    (5, "System"),
+                                ] {
+                                    if f.selectable_label(ui.watchdog_cat_filter == idx, lbl).clicked() {
+                                        ui.watchdog_cat_filter = idx;
+                                        ui.watchdog_expanded_idx = None;
+                                    }
+                                }
+                            });
+                            sc.add_space(5.0);
+
+                            if ui.watchdog_scan_in_progress && ui.machine_watchdogs.is_none() {
+                                sc.label(
+                                    egui::RichText::new("Scanning machine for active watchdogs, bridges, hooks, mounts, and file monitors…")
+                                        .size(10.2)
+                                        .color(c32(125, 211, 252, 255)),
+                                );
+                            } else if let Some(snap) = ui.machine_watchdogs.clone() {
+                                let mut shown = 0usize;
+                                for (idx, item) in snap.entries.iter().enumerate() {
+                                    let matches_cat = match ui.watchdog_cat_filter {
+                                        1 => item.category == "VEXPL",
+                                        2 => item.category == "HOOK",
+                                        3 => item.category == "WATCHER" || item.category == "MOUNT",
+                                        4 => item.category == "AI AGENT",
+                                        5 => item.category == "SYSTEM",
+                                        _ => true,
+                                    };
+                                    if !matches_cat {
+                                        continue;
+                                    }
+                                    shown += 1;
+                                    let expanded = ui.watchdog_expanded_idx == Some(idx);
+                                    egui::Frame::NONE
+                                        .fill(c32(14, 22, 36, 210))
+                                        .stroke(egui::Stroke::new(
+                                            1.0_f32,
+                                            c32(item.rgb[0], item.rgb[1], item.rgb[2], 70),
+                                        ))
+                                        .inner_margin(egui::Margin::same(7))
+                                        .show(sc, |card| {
+                                            card.horizontal(|h| {
+                                                h.label(
+                                                    egui::RichText::new(format!("[{}]", item.category))
+                                                        .monospace()
+                                                        .strong()
+                                                        .size(9.0)
+                                                        .color(rgb32(item.rgb)),
+                                                );
+                                                let title = match item.pid {
+                                                    Some(p) => format!("{} (PID {p})", item.name),
+                                                    None => item.name.clone(),
+                                                };
+                                                h.label(
+                                                    egui::RichText::new(title)
+                                                        .strong()
+                                                        .size(10.2)
+                                                        .color(c32(241, 245, 249, 255)),
+                                                );
+                                                h.with_layout(
+                                                    egui::Layout::right_to_left(egui::Align::Center),
+                                                    |r| {
+                                                        if r.small_button(if expanded {
+                                                            "Hide"
+                                                        } else {
+                                                            "Details"
+                                                        })
+                                                        .clicked()
+                                                        {
+                                                            ui.watchdog_expanded_idx = if expanded {
+                                                                None
+                                                            } else {
+                                                                Some(idx)
+                                                            };
+                                                        }
+                                                        r.label(
+                                                            egui::RichText::new(&item.status)
+                                                                .monospace()
+                                                                .size(8.8)
+                                                                .color(rgb32(item.rgb)),
+                                                        );
+                                                    },
+                                                );
+                                            });
+                                            card.label(
+                                                egui::RichText::new(&item.summary)
+                                                    .size(9.6)
+                                                    .color(c32(186, 204, 226, 255)),
+                                            );
+                                            if expanded {
+                                                card.add_space(3.0);
+                                                egui::Frame::NONE
+                                                    .fill(c32(8, 13, 24, 235))
+                                                    .inner_margin(egui::Margin::same(6))
+                                                    .show(card, |det| {
+                                                        det.label(
+                                                            egui::RichText::new(&item.details)
+                                                                .monospace()
+                                                                .size(9.0)
+                                                                .color(c32(203, 213, 225, 255)),
+                                                        );
+                                                        if det.small_button("Copy Details").clicked() {
+                                                            ctx.copy_text(format!(
+                                                                "[{}] {}\n{}\n{}",
+                                                                item.category,
+                                                                item.name,
+                                                                item.summary,
+                                                                item.details
+                                                            ));
+                                                            state.status_toast = Some((
+                                                                format!(
+                                                                    "Copied details for {} to clipboard",
+                                                                    item.name
+                                                                ),
+                                                                now,
+                                                                false,
+                                                            ));
+                                                        }
+                                                    });
+                                            }
+                                        });
+                                    sc.add_space(3.0);
+                                }
+                                if shown == 0 {
+                                    sc.label(
+                                        egui::RichText::new("No watchdogs found in this filter category.")
+                                            .size(10.0)
+                                            .color(c32(148, 163, 184, 255)),
+                                    );
+                                }
+                            }
+                        } else {
+                            // ---- TAB 1: WORKSPACE WATCHDOG RULES & ALERTS ----
+                            sc.label(
+                                egui::RichText::new("WORKSPACE DETECTION RULES")
+                                    .monospace()
+                                    .strong()
+                                    .size(10.2)
+                                    .color(c32(125, 211, 252, 255)),
+                            );
+                            sc.label(
+                                egui::RichText::new(
+                                    "Monitors your entire workspace from the open root folder through every subfolder.",
+                                )
+                                .size(9.6)
+                                .color(c32(148, 163, 184, 255)),
+                            );
+                            sc.add_space(3.0);
                         if sc
                             .checkbox(
                                 &mut state.watchdog.config.watch_sensitive_files,
@@ -2804,6 +3276,7 @@ pub(super) fn render_modals(
                                     });
                                 sc.add_space(3.0);
                             }
+                        }
                         }
                     });
 
@@ -3505,7 +3978,7 @@ pub(super) fn render_modals(
                                     ("Glowing Side Panels & File Row", "Active side panel lights up + exact touched file highlights on the 3D cube"),
                                     ("Alt+L · Live Telemetry Console", "Open/hide VEXPL-owned activity log, live counters & 1-click Edit → Live IDE"),
                                     ("Live Agent IDE Window", "Syntax highlighting, multi-file tabs, auto-scroll to edited line, gutter diff markers & Split Diff"),
-                                    ("Ctrl+Shift+W · Watchdog Manager", "Root-up rules: sensitive files, perms, collisions, hotspots & protected folders"),
+                                    ("Ctrl+Shift+W · Watchdog Manager", "Live machine watchdogs & monitors + workspace rules (sensitive files, perms, collisions, hotspots, protected folders)"),
                                     ("Out-of-Root AI Radar Pill", "1-click jump when a connected AI edits outside your open root"),
                                 ],
                             ),
