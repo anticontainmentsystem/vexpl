@@ -641,24 +641,43 @@ pub fn launch_downloaded_update(file_path: &Path) -> Result<(String, bool), Stri
                 true,
             ));
         }
-        // .deb package: open a terminal with the exact `sudo apt install` command ready
+        // .deb package: open a native terminal (preferring gnome-terminal -- / konsole / xfce4-terminal -x
+        // before x-terminal-emulator), run `sudo apt install -y`, close the old VEXPL instance,
+        // and automatically relaunch `/usr/bin/vexpl` on success.
         let esc = file_path.to_string_lossy().replace('\'', "'\\''");
-        let cmd_str = format!("sudo apt install -y '{esc}'; echo ''; read -p 'Press Enter to close...'");
-        for (term, args) in [
-            ("x-terminal-emulator", vec!["-e", "bash", "-c", &cmd_str]),
+        let cmd_str = format!(
+            "echo 'Installing VEXPL update...'; \
+             if sudo apt install -y '{esc}'; then \
+               echo ''; echo 'VEXPL updated! Relaunching...'; \
+               nohup /usr/bin/vexpl >/dev/null 2>&1 & \
+               sleep 1; \
+             else \
+               echo ''; read -r -p 'Install failed — press Enter to close...'; \
+             fi"
+        );
+        let terminals: [(&str, Vec<&str>); 8] = [
             ("gnome-terminal", vec!["--", "bash", "-c", &cmd_str]),
             ("konsole", vec!["-e", "bash", "-c", &cmd_str]),
-            ("xfce4-terminal", vec!["-e", &format!("bash -c \"{cmd_str}\"")]),
-        ] {
+            ("xfce4-terminal", vec!["-x", "bash", "-c", &cmd_str]),
+            ("mate-terminal", vec!["--", "bash", "-c", &cmd_str]),
+            ("kitty", vec!["bash", "-c", &cmd_str]),
+            ("alacritty", vec!["-e", "bash", "-c", &cmd_str]),
+            ("tilix", vec!["-e", "bash", "-c", &cmd_str]),
+            ("x-terminal-emulator", vec!["-e", "bash", "-c", &cmd_str]),
+        ];
+        for (term, args) in terminals {
             if Command::new(term).args(&args).spawn().is_ok() {
                 return Ok((
-                    format!("Opened terminal to install {}", file_path.display()),
-                    false,
+                    "Opened terminal to install .deb update — closing VEXPL and relaunching automatically once apt finishes.".to_string(),
+                    true,
                 ));
             }
         }
         Ok((
-            format!("Run in terminal: sudo apt install -y '{}'", file_path.display()),
+            format!(
+                "No supported terminal found. Run manually: sudo apt install -y '{}' && /usr/bin/vexpl &",
+                file_path.display()
+            ),
             false,
         ))
     }
