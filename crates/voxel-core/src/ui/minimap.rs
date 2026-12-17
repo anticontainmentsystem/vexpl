@@ -140,7 +140,7 @@ pub(super) fn render_pan_minimap(
 
                     hdr_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |r| {
                         let pin_btn = egui::Button::new(
-                            egui::RichText::new(if ui.minimap_pinned { "📌" } else { "📍" })
+                            egui::RichText::new(if ui.minimap_pinned { "Pin" } else { "Pin" })
                                 .size(11.0),
                         )
                         .fill(if ui.minimap_pinned {
@@ -376,16 +376,33 @@ pub(super) fn render_minimap_canvas_and_footer(
                             }
                         }
 
+                        let search_hits = state
+                            .search_highlighted_nodes
+                            .get(&n.node_id)
+                            .copied()
+                            .unwrap_or(0);
+                        let is_search_anc = state.search_ancestor_nodes.contains(&n.node_id);
+                        let has_any_search = !state.search_highlighted_nodes.is_empty();
+                        let srgb = state.search_highlight_rgb;
+
                         // Dark voxel cube interior + colored top accent strip + crisp border
-                        let bg = if n.is_active {
+                        let bg = if search_hits > 0 {
+                            c32(10, 44, 58, 250)
+                        } else if n.is_active {
                             c32(12, 42, 68, 245)
                         } else if is_hovered {
                             c32(22, 34, 58, 248)
+                        } else if has_any_search && !is_search_anc {
+                            c32(8, 12, 22, 185)
                         } else {
                             c32(11, 18, 34, 242)
                         };
-                        let accent_col = if n.is_active {
+                        let accent_col = if search_hits > 0 {
+                            c32(srgb[0], srgb[1], srgb[2], 255)
+                        } else if n.is_active {
                             c32(56, 189, 248, 255)
+                        } else if has_any_search && !is_search_anc {
+                            c32(n.rgb[0], n.rgb[1], n.rgb[2], 110)
                         } else {
                             c32(n.rgb[0], n.rgb[1], n.rgb[2], 235)
                         };
@@ -427,6 +444,35 @@ pub(super) fn render_minimap_canvas_and_footer(
                                 egui::CornerRadius::ZERO,
                                 egui::Stroke::new(1.5_f32, c32(hrgb[0], hrgb[1], hrgb[2], alpha)),
                                 egui::StrokeKind::Outside,
+                            );
+                        }
+                        if search_hits > 0 {
+                            painter.rect_stroke(
+                                nrect.expand(1.5),
+                                egui::CornerRadius::ZERO,
+                                egui::Stroke::new(1.5_f32, c32(srgb[0], srgb[1], srgb[2], 235)),
+                                egui::StrokeKind::Outside,
+                            );
+                            let htxt = if search_hits > 99 {
+                                "99+".to_string()
+                            } else {
+                                search_hits.to_string()
+                            };
+                            let hrect = egui::Rect::from_min_max(
+                                egui::pos2(nrect.left() - 2.0, nrect.top() - 7.0),
+                                egui::pos2(nrect.left() + 14.0, nrect.top() + 3.0),
+                            );
+                            painter.rect_filled(
+                                hrect,
+                                egui::CornerRadius::ZERO,
+                                c32(srgb[0], srgb[1], srgb[2], 245),
+                            );
+                            painter.text(
+                                hrect.center(),
+                                egui::Align2::CENTER_CENTER,
+                                htxt,
+                                egui::FontId::monospace(7.5),
+                                c32(6, 12, 20, 255),
                             );
                         }
                         let mut dot_x = nrect.right() - 4.0;
@@ -658,7 +704,7 @@ pub(super) fn render_minimap_canvas_and_footer(
 
                         let at_root = state.active_id == root_id;
                         let root_btn = egui::Button::new(
-                            egui::RichText::new("🏠 Root")
+                            egui::RichText::new("Root")
                                 .strong()
                                 .size(11.0)
                                 .color(c32(243, 232, 255, 255)),

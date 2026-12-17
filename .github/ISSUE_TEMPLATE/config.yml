@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: GitHub Discussions (Questions, Ideas & Show and Tell)
+    url: https://github.com/anticontainmentsystem/vexpl/discussions
+    about: Ask questions, share screenshots or workflows, and discuss ideas with the community.
+  - name: Security Vulnerability Reporting
+    url: https://github.com/anticontainmentsystem/vexpl/security/advisories/new
+    about: Report security issues privately instead of opening a public issue.

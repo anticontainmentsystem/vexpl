@@ -92,22 +92,33 @@ impl PlatformAdapter for WindowsPlatform {
 
     fn quick_root_presets(&self) -> Vec<(String, PathBuf)> {
         let mut out = Vec::new();
+        let push_unique = |list: &mut Vec<(String, PathBuf)>, label: &str, p: PathBuf| {
+            if p.exists()
+                && p.is_dir()
+                && !list
+                    .iter()
+                    .any(|(_, existing)| existing.as_os_str().eq_ignore_ascii_case(p.as_os_str()))
+            {
+                list.push((label.to_string(), p));
+            }
+        };
         if let Ok(home) = std::env::var("USERPROFILE") {
             let hp = PathBuf::from(&home);
+            let onedrive = std::env::var("OneDrive").ok().map(PathBuf::from);
             for (label, sub) in [
                 ("Documents", "Documents"),
                 ("Desktop", "Desktop"),
                 ("Downloads", "Downloads"),
                 ("Pictures", "Pictures"),
             ] {
-                let p = hp.join(sub);
-                if p.exists() && p.is_dir() {
-                    out.push((label.to_string(), p));
+                let direct = hp.join(sub);
+                if direct.exists() && direct.is_dir() {
+                    push_unique(&mut out, label, direct);
+                } else if let Some(ref od) = onedrive {
+                    push_unique(&mut out, label, od.join(sub));
                 }
             }
-            if hp.exists() && hp.is_dir() {
-                out.push(("Home Folder".to_string(), hp));
-            }
+            push_unique(&mut out, "Home Folder", hp);
         }
         out
     }

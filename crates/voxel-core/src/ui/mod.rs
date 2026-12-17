@@ -3,6 +3,7 @@ mod live_diff;
 mod minimap;
 mod modals;
 mod right_panel;
+mod search_panel;
 mod state;
 mod syntax;
 mod telemetry;
@@ -15,6 +16,9 @@ use live_diff::{
 use minimap::{render_minimap_canvas_and_footer, render_pan_minimap};
 use modals::render_modals;
 use right_panel::render_right_widgets_panel;
+use search_panel::{
+    poll_background_search, render_search_drawer_tab, trigger_workspace_search,
+};
 use syntax::{highlight_code_job, CodeLang};
 use telemetry::render_callouts_and_telemetry_console;
 
@@ -217,7 +221,7 @@ pub fn render_hud_system(
                     ui.registered_agents.push(agent);
                 }
                 state.fire_demo_pipe_pulses(ActivityKind::Agent);
-                let msg = format!("⚡ AI Agent onboarded & connected: {name}");
+                let msg = format!("AI Agent onboarded & connected: {name}");
                 ui.push_notification(msg.clone(), false);
                 state.status_toast = Some((msg, now, false));
             }
@@ -226,6 +230,24 @@ pub fn render_hud_system(
             }
             AgentBridgeEvent::Activity { path, kind, source } => {
                 state.record_activity(&path, kind, source);
+            }
+            AgentBridgeEvent::Search {
+                agent,
+                query,
+                mode,
+                hit_count,
+                matched_folders,
+                primary_path,
+            } => {
+                state.record_agent_search(
+                    agent,
+                    query,
+                    mode,
+                    hit_count,
+                    matched_folders,
+                    primary_path,
+                    now,
+                );
             }
             AgentBridgeEvent::FocusPath(target_path) => {
                 let target_norm = normalize_path_cmp(&target_path);
@@ -242,14 +264,50 @@ pub fn render_hud_system(
         }
     }
 
-    // Keep live bridge GET /status synced with current root & focused voxel
+    // Poll background search engine so 3D voxel highlights & Search Panel update immediately
+    poll_background_search(&mut state, &mut ui);
+
+    // Keep live bridge GET /status, GET /map, and POST /search synced with current tree & search
     if let Ok(mut shared) = agent_bridge.0.shared_state.lock() {
         shared.agent_count = ui.registered_agents.len();
+        shared.active_node_id = state.active_id;
+        if ui.search_pin_for_agents {
+            shared.active_search_query = ui.search_query.trim().to_string();
+            shared.pinned_hits = ui
+                .search_results
+                .hits
+                .iter()
+                .take(15)
+                .map(|h| h.full_path.to_string_lossy().to_string())
+                .collect();
+        } else {
+            shared.active_search_query.clear();
+            shared.pinned_hits.clear();
+        }
+        if let Some(ref git) = ui.git_info {
+            if shared.dirty_paths.len() != git.changed_files.len() {
+                shared.dirty_paths = git
+                    .changed_files
+                    .iter()
+                    .map(|rel| {
+                        git.repo_root
+                            .join(rel)
+                            .to_string_lossy()
+                            .replace('\\', "/")
+                            .to_ascii_lowercase()
+                    })
+                    .collect();
+            }
+        }
         if let Some(ref t) = state.tree {
             shared.root_path = t.root_path.clone();
             if let Some(n) = t.nodes.get(state.active_id) {
                 shared.active_folder = n.full_path.clone();
                 shared.active_name = n.name.clone();
+            }
+            if shared.tree.is_none() || ui.bridge_synced_tree_gen != t.generation {
+                shared.tree = Some(std::sync::Arc::new(t.clone()));
+                ui.bridge_synced_tree_gen = t.generation;
             }
         }
     }
@@ -311,7 +369,7 @@ pub fn render_hud_system(
                     let tname = node.name.clone();
                     state.set_active_immediate(tid);
                     ui.pending_follow_target = None;
-                    ui.push_notification(format!("⚡ Followed RustyFiles → {tname}"), false);
+                    ui.push_notification(format!("Followed RustyFiles → {tname}"), false);
                 }
             }
         }
@@ -387,7 +445,7 @@ pub fn render_hud_system(
                     if state.active_id != target_id {
                         state.navigate_to(target_id);
                         ui.push_notification(
-                            format!("⚡ Followed RustyFiles → {target_name}"),
+                            format!("Followed RustyFiles → {target_name}"),
                             false,
                         );
                     }
@@ -395,7 +453,7 @@ pub fn render_hud_system(
                     if platform.0.is_root_drive(&active_rf_path) {
                         ui.push_notification(
                             format!(
-                                "⚡ RustyFiles at {} (skipped full-drive auto-scan)",
+                                "RustyFiles at {} (skipped full-drive auto-scan)",
                                 active_rf_path.display()
                             ),
                             false,
@@ -413,7 +471,7 @@ pub fn render_hud_system(
                         );
                         ui.push_notification(
                             format!(
-                                "⚡ Switching root to follow RustyFiles → {}",
+                                "Switching root to follow RustyFiles → {}",
                                 active_rf_path.display()
                             ),
                             false,
@@ -422,7 +480,7 @@ pub fn render_hud_system(
                 } else {
                     ui.push_notification(
                         format!(
-                            "⚡ RustyFiles outside current root: {}",
+                            "RustyFiles outside current root: {}",
                             active_rf_path.display()
                         ),
                         false,
@@ -473,7 +531,7 @@ pub fn render_hud_system(
                                     .map(|n| n.to_string_lossy().to_string())
                                     .unwrap_or_else(|| push_path.to_string_lossy().to_string());
                                 ui.push_notification(
-                                    format!("⚡ Synced RustyFiles → {label}"),
+                                    format!("Synced RustyFiles → {label}"),
                                     false,
                                 );
                             }
@@ -678,42 +736,34 @@ pub fn render_hud_system(
 
                 // ---- FILE ----
                 mb.menu_button("File", |m| {
-                    m.set_min_width(310.0);
-                    if m.add(hk_btn("📄 New File… (Left Ops)", Action::NewFile, &hotkeys))
+                    m.set_min_width(300.0);
+                    if m.add(hk_btn("New File…", Action::NewFile, &hotkeys))
                         .clicked()
                     {
                         pending_actions.push(Action::NewFile);
                         m.close_menu();
                     }
-                    if m.add(hk_btn(
-                        "📁 New Sibling Folder… (Left Ops)",
-                        Action::NewSiblingFolder,
-                        &hotkeys,
-                    ))
-                    .clicked()
+                    if m.add(hk_btn("New Sibling Folder…", Action::NewSiblingFolder, &hotkeys))
+                        .clicked()
                     {
                         pending_actions.push(Action::NewSiblingFolder);
                         m.close_menu();
                     }
-                    if m.add(hk_btn(
-                        "📂 New Child Folder… (Left Ops)",
-                        Action::NewChildFolder,
-                        &hotkeys,
-                    ))
-                    .clicked()
+                    if m.add(hk_btn("New Child Folder…", Action::NewChildFolder, &hotkeys))
+                        .clicked()
                     {
                         pending_actions.push(Action::NewChildFolder);
                         m.close_menu();
                     }
                     m.separator();
-                    if m.add(hk_btn("📂 Set Parent / Root Folder… (Browse)", Action::SetRootBrowse, &hotkeys))
-                        .on_hover_text("Open folder picker to set any folder as the root")
+                    if m.add(hk_btn("Set Root Folder (Browse)…", Action::SetRootBrowse, &hotkeys))
+                        .on_hover_text("Open folder picker to set any folder as workspace root")
                         .clicked()
                     {
                         pending_actions.push(Action::SetRootBrowse);
                         m.close_menu();
                     }
-                    if m.add(hk_btn("⌨ Set Parent / Root Folder by Path…", Action::SetRootByPath, &hotkeys))
+                    if m.add(hk_btn("Set Root Folder by Path…", Action::SetRootByPath, &hotkeys))
                         .on_hover_text("Type or paste any folder path")
                         .clicked()
                     {
@@ -723,7 +773,7 @@ pub fn render_hud_system(
                     if let Some(ref tree) = tree_opt {
                         let active = tree.node(state.active_id.min(tree.nodes.len() - 1));
                         let can_promote = active.parent.is_some();
-                        let label = format!("📌 Make '{}' the Root", truncate_str(&active.name, 18));
+                        let label = format!("Make '{}' the Root", truncate_str(&active.name, 20));
                         let sc = hotkeys.label_for(Action::PromoteCurrentToRoot);
                         let btn = if sc.is_empty() {
                             egui::Button::new(label)
@@ -738,10 +788,14 @@ pub fn render_hud_system(
 
                     m.menu_button("Recent Root Folders", |sub| {
                         let recents = ui.recent_roots.clone();
-                        for r in recents {
-                            if sub.button(r.to_string_lossy().as_ref()).clicked() {
-                                pending_set_root = Some(r);
-                                sub.close_menu();
+                        if recents.is_empty() {
+                            sub.label("No recent folders");
+                        } else {
+                            for r in recents {
+                                if sub.button(r.to_string_lossy().as_ref()).clicked() {
+                                    pending_set_root = Some(r);
+                                    sub.close_menu();
+                                }
                             }
                         }
                     });
@@ -749,22 +803,44 @@ pub fn render_hud_system(
                     m.separator();
 
                     if platform.0.supports_virtual_folders() {
-                        if m.add(hk_btn(
-                            "⚙ Virtual Folders (FUSE / virtio-fs)…",
-                            Action::OpenVirtualFolders,
-                            &hotkeys,
-                        ))
-                        .clicked()
+                        let vfs_menu_lbl = if cfg!(windows) {
+                            "MCP Mounts (WinFsp / mcpmount)…"
+                        } else {
+                            "Virtual Folders & MCPFS…"
+                        };
+                        if m.add(hk_btn(vfs_menu_lbl, Action::OpenVirtualFolders, &hotkeys))
+                            .clicked()
                         {
                             pending_actions.push(Action::OpenVirtualFolders);
                             m.close_menu();
                         }
-                        m.separator();
                     }
+
+                    let cache_menu_lbl = if ui.cache_enabled {
+                        "Tree Snapshot Cache… [ON]"
+                    } else {
+                        "Tree Snapshot Cache… [OFF]"
+                    };
+                    if m.add(hk_btn(cache_menu_lbl, Action::OpenCacheManager, &hotkeys))
+                        .on_hover_text("Opt-in tree snapshot cache (off by default)")
+                        .clicked()
+                    {
+                        pending_actions.push(Action::OpenCacheManager);
+                        m.close_menu();
+                    }
+
+                    if m.add(hk_btn("Rescan Root Folder", Action::RescanDisk, &hotkeys))
+                        .clicked()
+                    {
+                        pending_actions.push(Action::RescanDisk);
+                        m.close_menu();
+                    }
+
+                    m.separator();
 
                     if ui.rustyfiles_exe.is_some() {
                         if m.add(hk_btn(
-                            "⚡ Open Current Folder in RustyFiles",
+                            "Open Folder in RustyFiles",
                             Action::OpenInExplorer,
                             &hotkeys,
                         ))
@@ -774,7 +850,7 @@ pub fn render_hud_system(
                             m.close_menu();
                         }
                         if m.add(hk_btn(
-                            "Open Current Folder in System Explorer",
+                            "Open Folder in System Explorer",
                             Action::OpenInSystemManager,
                             &hotkeys,
                         ))
@@ -784,12 +860,12 @@ pub fn render_hud_system(
                             m.close_menu();
                         }
                         let addon_lbl = if ui.rustyfiles_addon_installed {
-                            "☑ RustyFiles Dock & Menu Integrated (Refresh)"
+                            "[x] RustyFiles Integration (Refresh)"
                         } else {
-                            "■ Integrate into RustyFiles (Dock, Menu & `vexpl .`)"
+                            "Integrate with RustyFiles"
                         };
                         if m.button(addon_lbl)
-                            .on_hover_text("Pins VEXPL to RustyFiles Dock, registers right-click 'Open in VEXPL', and enables `vexpl .` in RustyFiles's address bar")
+                            .on_hover_text("Registers VEXPL in RustyFiles Dock and context menu")
                             .clicked()
                         {
                             match platform.0.install_as_rustyfiles_addon() {
@@ -809,37 +885,27 @@ pub fn render_hud_system(
                             m.close_menu();
                         }
                     } else {
-                        if m.add(hk_btn(
-                            "Open Current Folder in File Manager",
-                            Action::OpenInExplorer,
-                            &hotkeys,
-                        ))
-                        .clicked()
-                        {
-                            pending_actions.push(Action::OpenInExplorer);
-                            m.close_menu();
-                        }
-                        if m.button("✨ Optional Companion: RustyFiles…")
-                            .on_hover_text(
-                                "Not required — VEXPL works standalone, and auto-integrates with RustyFiles if installed",
-                            )
+                        let fm_lbl = if cfg!(windows) {
+                            "Open Folder in Windows Explorer"
+                        } else {
+                            "Open Folder in File Manager"
+                        };
+                        if m.add(hk_btn(fm_lbl, Action::OpenInExplorer, &hotkeys))
                             .clicked()
                         {
-                            ctx.open_url(egui::OpenUrl::new_tab(
-                                "https://github.com/gelenmedya/rustyfiles",
-                            ));
+                            pending_actions.push(Action::OpenInExplorer);
                             m.close_menu();
                         }
                     }
 
                     if platform.0.supports_context_menu_integration() {
                         let ctx_lbl = if ui.context_menu_registered {
-                            "☑ 'Open in VEXPL' Context Menu (Remove)"
+                            "[x] 'Open in VEXPL' Context Menu (Remove)"
                         } else {
-                            "📌 Register 'Open in VEXPL' Context Menu"
+                            "Register 'Open in VEXPL' Context Menu"
                         };
                         if m.button(ctx_lbl)
-                            .on_hover_text("Adds right-click 'Open in VEXPL' inside RustyFiles and Windows Explorer (no admin needed)")
+                            .on_hover_text("Adds right-click 'Open in VEXPL' in Windows Explorer (no admin needed)")
                             .clicked()
                         {
                             let res = if ui.context_menu_registered {
@@ -863,83 +929,6 @@ pub fn render_hud_system(
                         }
                     }
 
-                    if m.add(hk_btn("↻ Rescan Root Folder", Action::RescanDisk, &hotkeys))
-                        .clicked()
-                    {
-                        pending_actions.push(Action::RescanDisk);
-                        m.close_menu();
-                    }
-
-                    let unack_wd = state.watchdog.unacknowledged_count();
-                    let wd_menu_lbl = if unack_wd > 0 {
-                        format!("⚙ Watchdog Manager…  [{unack_wd} ALERT]")
-                    } else if state.watchdog.config.enabled {
-                        "⚙ Watchdog Manager…  [ON]".to_string()
-                    } else {
-                        "⚙ Watchdog Manager…  [OFF]".to_string()
-                    };
-                    if m.add(hk_btn(&wd_menu_lbl, Action::OpenWatchdogManager, &hotkeys))
-                        .on_hover_text(
-                            "Root-Up Watchdog Manager: sensitive file rules, permission alerts, multi-agent collision guard, hotspot loops & protected folders",
-                        )
-                        .clicked()
-                    {
-                        pending_actions.push(Action::OpenWatchdogManager);
-                        m.close_menu();
-                    }
-
-                    let cache_menu_lbl = if ui.cache_enabled {
-                        "⚙ Cache Manager…  [ON]"
-                    } else {
-                        "⚙ Cache Manager…  [OFF]"
-                    };
-                    if m.add(hk_btn(cache_menu_lbl, Action::OpenCacheManager, &hotkeys))
-                        .on_hover_text(
-                            "Opt-in tree snapshot cache (OFF by default): pick cache folder, inspect snapshots & clear any or all cache",
-                        )
-                        .clicked()
-                    {
-                        pending_actions.push(Action::OpenCacheManager);
-                        m.close_menu();
-                    }
-
-                    m.separator();
-                    if m.add(hk_btn("⌨ Hotkey Assigning Station…", Action::OpenHotkeyStation, &hotkeys))
-                        .clicked()
-                    {
-                        pending_actions.push(Action::OpenHotkeyStation);
-                        m.close_menu();
-                    }
-                    let has_prev = AppSettings::has_last_good_backup(&platform.0.config_dir());
-                    if m.add_enabled(
-                        has_prev,
-                        hk_btn(
-                            "↺ Revert to Last Good Settings",
-                            Action::RevertLastGoodSettings,
-                            &hotkeys,
-                        ),
-                    )
-                    .on_hover_text(
-                        "Restores the single previous saved settings snapshot (vexpl.conf.prev) immediately",
-                    )
-                    .clicked()
-                    {
-                        pending_actions.push(Action::RevertLastGoodSettings);
-                        m.close_menu();
-                    }
-                    if m.add(hk_btn(
-                        "⚠ Factory Reset VEXPL…",
-                        Action::FactoryResetVexpl,
-                        &hotkeys,
-                    ))
-                    .on_hover_text(
-                        "Resets settings, hotkeys, watchdog & agents to factory defaults (keeps Encrypted Secrets Vault safe by default)",
-                    )
-                    .clicked()
-                    {
-                        pending_actions.push(Action::FactoryResetVexpl);
-                        m.close_menu();
-                    }
                     m.separator();
                     if m.add(egui::Button::new("Exit").shortcut_text("Alt+F4")).clicked() {
                         ui.request_app_exit = true;
@@ -949,7 +938,7 @@ pub fn render_hud_system(
 
                 // ---- EDIT ----
                 mb.menu_button("Edit", |m| {
-                    m.set_min_width(270.0);
+                    m.set_min_width(275.0);
                     if m.add(hk_btn("Copy Folder Path", Action::CopyFolderPath, &hotkeys))
                         .clicked()
                     {
@@ -962,34 +951,52 @@ pub fn render_hud_system(
                         pending_actions.push(Action::CopyFolderName);
                         m.close_menu();
                     }
-                    if m.add(hk_btn("Copy Folder Specs Summary", Action::CopyFolderSummary, &hotkeys))
+                    if m.add(hk_btn("Copy Folder Summary", Action::CopyFolderSummary, &hotkeys))
                         .clicked()
                     {
                         pending_actions.push(Action::CopyFolderSummary);
                         m.close_menu();
                     }
                     m.separator();
-                    if m.add(hk_btn("Find Folders & Files…", Action::FocusSearch, &hotkeys))
+                    if m.add(hk_btn("Quick Find…", Action::FocusSearch, &hotkeys))
                         .clicked()
                     {
                         pending_actions.push(Action::FocusSearch);
                         m.close_menu();
                     }
-                    if m.add(hk_btn("Clear Search & File Filters", Action::ClearFilters, &hotkeys))
+                    if m.add(hk_btn("Open Search Panel", Action::OpenSearchPanel, &hotkeys))
+                        .clicked()
+                    {
+                        pending_actions.push(Action::OpenSearchPanel);
+                        m.close_menu();
+                    }
+                    if m.add(hk_btn("Next Search Hit", Action::NextSearchHit, &hotkeys))
+                        .clicked()
+                    {
+                        pending_actions.push(Action::NextSearchHit);
+                        m.close_menu();
+                    }
+                    if m.add(hk_btn("Previous Search Hit", Action::PrevSearchHit, &hotkeys))
+                        .clicked()
+                    {
+                        pending_actions.push(Action::PrevSearchHit);
+                        m.close_menu();
+                    }
+                    if m.add(hk_btn("Clear Search & Filters", Action::ClearFilters, &hotkeys))
                         .clicked()
                     {
                         pending_actions.push(Action::ClearFilters);
                         m.close_menu();
                     }
                     m.separator();
-                    if m.add(hk_btn("⌨ Hotkey Assigning Station…", Action::OpenHotkeyStation, &hotkeys))
+                    if m.add(hk_btn("Keyboard Shortcuts…", Action::OpenHotkeyStation, &hotkeys))
                         .clicked()
                     {
                         pending_actions.push(Action::OpenHotkeyStation);
                         m.close_menu();
                     }
-                    if m.button("⚙ File Type Rules & Unknown Extensions…")
-                        .on_hover_text("View 5-tier auto-classification stats and assign custom categories to extensions")
+                    if m.button("File Type Rules…")
+                        .on_hover_text("View classification stats and assign custom categories to extensions")
                         .clicked()
                     {
                         ui.show_file_rules_modal = true;
@@ -999,8 +1006,8 @@ pub fn render_hud_system(
 
                 // ---- SELECTION ----
                 mb.menu_button("Selection", |m| {
-                    m.set_min_width(280.0);
-                    if m.add(hk_btn("Flip Active Voxel (Front ↔ Back)", Action::FlipFrontBack, &hotkeys))
+                    m.set_min_width(275.0);
+                    if m.add(hk_btn("Flip Active Voxel (Front <-> Back)", Action::FlipFrontBack, &hotkeys))
                         .clicked()
                     {
                         pending_actions.push(Action::FlipFrontBack);
@@ -1023,20 +1030,12 @@ pub fn render_hud_system(
                         }
                     });
                     m.separator();
-                    if m.add(hk_btn("Inspect Direct Files", Action::ToggleFilesDrawer, &hotkeys))
-                        .clicked()
-                    {
-                        ui.drawer_open = true;
-                        ui.drawer_tab = DrawerTab::Files;
-                        m.close_menu();
-                    }
-                    if m.add(hk_btn("Inspect 6 Faces & Specs", Action::InspectSpecsTab, &hotkeys))
+                    if m.add(hk_btn("Inspect Folder Specs & Tree", Action::InspectSpecsTab, &hotkeys))
                         .clicked()
                     {
                         pending_actions.push(Action::InspectSpecsTab);
                         m.close_menu();
                     }
-                    m.separator();
                     m.menu_button("Filter Files by Category", |sub| {
                         if sub
                             .selectable_label(ui.selected_category.is_none(), "All Categories")
@@ -1063,13 +1062,7 @@ pub fn render_hud_system(
 
                 // ---- VIEW ----
                 mb.menu_button("View", |m| {
-                    m.set_min_width(290.0);
-                    if m.add(hk_btn("↻ Flip Voxel: Front ↔ Back", Action::FlipFrontBack, &hotkeys))
-                        .clicked()
-                    {
-                        pending_actions.push(Action::FlipFrontBack);
-                        m.close_menu();
-                    }
+                    m.set_min_width(295.0);
                     if m.add(hk_btn(
                         if state.direct_only {
                             "Front Mode: Direct Only (Switch to Subtree)"
@@ -1087,9 +1080,9 @@ pub fn render_hud_system(
                     m.separator();
                     if m.add(hk_btn(
                         if state.include_system {
-                            "☑ System Folders (.git, target, .venv)"
+                            "[x] System Folders (.git, target, .venv)"
                         } else {
-                            "☐ System Folders (.git, target, .venv)"
+                            "[ ] System Folders (.git, target, .venv)"
                         },
                         Action::ToggleSystemDirs,
                         &hotkeys,
@@ -1101,9 +1094,9 @@ pub fn render_hud_system(
                     }
                     if m.add(hk_btn(
                         if state.include_symlinks {
-                            "☑ Symlinks & Linked Folders"
+                            "[x] Symlinks & Linked Folders"
                         } else {
-                            "☐ Symlinks & Linked Folders"
+                            "[ ] Symlinks & Linked Folders"
                         },
                         Action::ToggleSymlinks,
                         &hotkeys,
@@ -1113,11 +1106,12 @@ pub fn render_hud_system(
                         pending_actions.push(Action::ToggleSymlinks);
                         m.close_menu();
                     }
+                    m.separator();
                     if m.add(hk_btn(
                         if ui.drawer_open {
-                            "☑ Left Operations Panel (Files / Create / Tree)"
+                            "[x] Left Operations Panel"
                         } else {
-                            "☐ Left Operations Panel (Files / Create / Tree)"
+                            "[ ] Left Operations Panel"
                         },
                         Action::ToggleFilesDrawer,
                         &hotkeys,
@@ -1128,10 +1122,24 @@ pub fn render_hud_system(
                         m.close_menu();
                     }
                     if m.add(hk_btn(
-                        if ui.minimap_pinned {
-                            "☑ Inline Pan Minimap (Right Widget)"
+                        if ui.right_panel_open {
+                            "[x] Right Widgets Panel"
                         } else {
-                            "☐ Inline Pan Minimap (Right Widget)"
+                            "[ ] Right Widgets Panel"
+                        },
+                        Action::ToggleRightWidgetsPanel,
+                        &hotkeys,
+                    ))
+                    .clicked()
+                    {
+                        pending_actions.push(Action::ToggleRightWidgetsPanel);
+                        m.close_menu();
+                    }
+                    if m.add(hk_btn(
+                        if ui.minimap_pinned {
+                            "[x] Pan Minimap"
+                        } else {
+                            "[ ] Pan Minimap"
                         },
                         Action::ToggleMinimapPin,
                         &hotkeys,
@@ -1143,9 +1151,9 @@ pub fn render_hud_system(
                     }
                     if m.add(hk_btn(
                         if ui.show_legend {
-                            "☑ 6-Sided Voxel Guide (Right)"
+                            "[x] 6-Sided Voxel Guide"
                         } else {
-                            "☐ 6-Sided Voxel Guide (Right)"
+                            "[ ] 6-Sided Voxel Guide"
                         },
                         Action::ToggleLegend,
                         &hotkeys,
@@ -1155,11 +1163,10 @@ pub fn render_hud_system(
                         pending_actions.push(Action::ToggleLegend);
                         m.close_menu();
                     }
-                    m.separator();
                     if m.button(if ui.show_controls_widget {
-                        "☑ Live Controls Widget (Right)"
+                        "[x] Live Controls Widget"
                     } else {
-                        "☐ Live Controls Widget (Right)"
+                        "[ ] Live Controls Widget"
                     })
                     .clicked()
                     {
@@ -1169,31 +1176,21 @@ pub fn render_hud_system(
                         }
                         m.close_menu();
                     }
-                    if m.add(hk_btn(
-                        if ui.right_panel_open {
-                            "☑ Right Guides & Widgets Panel"
-                        } else {
-                            "☐ Right Guides & Widgets Panel"
-                        },
-                        Action::ToggleRightWidgetsPanel,
-                        &hotkeys,
-                    ))
+                    if m.button(if ui.show_notifications {
+                        "[x] Alerts & Notifications Widget"
+                    } else {
+                        "[ ] Alerts & Notifications Widget"
+                    })
                     .clicked()
                     {
-                        pending_actions.push(Action::ToggleRightWidgetsPanel);
-                        m.close_menu();
-                    }
-                    if m.button("↺ Reset Right Widget Order").clicked() {
-                        ui.right_widget_order = RightWidgetKind::default_order();
-                        let cur_root = state.tree.as_ref().map(|t| t.root_path.clone());
-                        ui.persist_settings(&platform.0.config_dir(), cur_root.as_deref());
+                        ui.show_notifications = !ui.show_notifications;
                         m.close_menu();
                     }
                     if m.add(hk_btn(
                         if ui.show_telemetry_terminal {
-                            "☑ Live Telemetry Console"
+                            "[x] Telemetry Console"
                         } else {
-                            "☐ Live Telemetry Console"
+                            "[ ] Telemetry Console"
                         },
                         Action::ToggleTelemetryConsole,
                         &hotkeys,
@@ -1203,11 +1200,18 @@ pub fn render_hud_system(
                         pending_actions.push(Action::ToggleTelemetryConsole);
                         m.close_menu();
                     }
+                    if m.button("Reset Right Widget Order").clicked() {
+                        ui.right_widget_order = RightWidgetKind::default_order();
+                        let cur_root = state.tree.as_ref().map(|t| t.root_path.clone());
+                        ui.persist_settings(&platform.0.config_dir(), cur_root.as_deref());
+                        m.close_menu();
+                    }
+                    m.separator();
                     if m.add(hk_btn(
                         if state.follow_ai_camera {
-                            "☑ Follow AI Camera"
+                            "[x] Follow AI Camera"
                         } else {
-                            "☐ Follow AI Camera"
+                            "[ ] Follow AI Camera"
                         },
                         Action::ToggleFollowAiCamera,
                         &hotkeys,
@@ -1218,10 +1222,24 @@ pub fn render_hud_system(
                         m.close_menu();
                     }
                     if m.add(hk_btn(
-                        if state.auto_turn_face {
-                            "☑ Auto-Turn Voxel Face on Activity"
+                        if state.follow_ai_searches {
+                            "[x] Follow AI Searches"
                         } else {
-                            "☐ Auto-Turn Voxel Face on Activity"
+                            "[ ] Follow AI Searches"
+                        },
+                        Action::ToggleFollowAiSearches,
+                        &hotkeys,
+                    ))
+                    .clicked()
+                    {
+                        pending_actions.push(Action::ToggleFollowAiSearches);
+                        m.close_menu();
+                    }
+                    if m.add(hk_btn(
+                        if state.auto_turn_face {
+                            "[x] Auto-Turn Voxel Face on Activity"
+                        } else {
+                            "[ ] Auto-Turn Voxel Face on Activity"
                         },
                         Action::ToggleAutoTurnFace,
                         &hotkeys,
@@ -1232,36 +1250,36 @@ pub fn render_hud_system(
                         m.close_menu();
                     }
                     m.separator();
-                    if m.add(hk_btn("⚡ AI Agents & MCP Hub", Action::OpenAiMcpTab, &hotkeys))
+                    if m.add(hk_btn("AI Agents & MCP Hub", Action::OpenAiMcpTab, &hotkeys))
                         .clicked()
                     {
                         pending_actions.push(Action::OpenAiMcpTab);
                         m.close_menu();
                     }
-                    if m.add(hk_btn("■ AI Markdown Studio", Action::OpenMarkdownStudio, &hotkeys))
+                    if m.add(hk_btn("Markdown Studio", Action::OpenMarkdownStudio, &hotkeys))
                         .clicked()
                     {
                         pending_actions.push(Action::OpenMarkdownStudio);
                         m.close_menu();
                     }
-                    if m.add(hk_btn("■ Encrypted Secrets Vault", Action::OpenSecretsVault, &hotkeys))
+                    if m.add(hk_btn("Encrypted Secrets Vault", Action::OpenSecretsVault, &hotkeys))
                         .clicked()
                     {
                         pending_actions.push(Action::OpenSecretsVault);
                         m.close_menu();
                     }
-                    if m.button("⚙ Watchdog Manager…").clicked() {
-                        ui.show_watchdog_manager = true;
-                        m.close_menu();
-                    }
-                    if m.button(if ui.show_notifications {
-                        "☑ Notifications Feed (Right)"
+                    let unack_wd = state.watchdog.unacknowledged_count();
+                    let wd_menu_lbl = if unack_wd > 0 {
+                        format!("Watchdog Manager… [{unack_wd} ALERT]")
+                    } else if state.watchdog.config.enabled {
+                        "Watchdog Manager… [ON]".to_string()
                     } else {
-                        "☐ Notifications Feed (Right)"
-                    })
-                    .clicked()
+                        "Watchdog Manager… [OFF]".to_string()
+                    };
+                    if m.add(hk_btn(&wd_menu_lbl, Action::OpenWatchdogManager, &hotkeys))
+                        .clicked()
                     {
-                        ui.show_notifications = !ui.show_notifications;
+                        pending_actions.push(Action::OpenWatchdogManager);
                         m.close_menu();
                     }
                     m.separator();
@@ -1298,7 +1316,7 @@ pub fn render_hud_system(
 
                         if m.add_enabled(
                             !state.history_back.is_empty(),
-                            hk_btn("◀ Back in History", Action::GoBack, &hotkeys),
+                            hk_btn("Back in History", Action::GoBack, &hotkeys),
                         )
                         .clicked()
                         {
@@ -1307,7 +1325,7 @@ pub fn render_hud_system(
                         }
                         if m.add_enabled(
                             !state.history_forward.is_empty(),
-                            hk_btn("▶ Forward in History", Action::GoForward, &hotkeys),
+                            hk_btn("Forward in History", Action::GoForward, &hotkeys),
                         )
                         .clicked()
                         {
@@ -1315,7 +1333,7 @@ pub fn render_hud_system(
                             m.close_menu();
                         }
                         m.separator();
-                        if m.add(hk_btn("🏠 Root Folder", Action::GoRoot, &hotkeys))
+                        if m.add(hk_btn("Root Folder", Action::GoRoot, &hotkeys))
                             .clicked()
                         {
                             pending_actions.push(Action::GoRoot);
@@ -1323,7 +1341,7 @@ pub fn render_hud_system(
                         }
                         if m.add_enabled(
                             active.parent.is_some(),
-                            hk_btn("↓ Parent Below", Action::GoParent, &hotkeys),
+                            hk_btn("Parent Below", Action::GoParent, &hotkeys),
                         )
                         .clicked()
                         {
@@ -1332,7 +1350,7 @@ pub fn render_hud_system(
                         }
                         if m.add_enabled(
                             first_child.is_some(),
-                            hk_btn("↑ Enter First Child Above", Action::GoFirstChild, &hotkeys),
+                            hk_btn("Enter First Child Above", Action::GoFirstChild, &hotkeys),
                         )
                         .clicked()
                         {
@@ -1341,7 +1359,7 @@ pub fn render_hud_system(
                         }
                         if m.add_enabled(
                             prev_sib.is_some(),
-                            hk_btn("← Previous Sibling (A–Z)", Action::GoPrevSibling, &hotkeys),
+                            hk_btn("Previous Sibling (A–Z)", Action::GoPrevSibling, &hotkeys),
                         )
                         .clicked()
                         {
@@ -1350,7 +1368,7 @@ pub fn render_hud_system(
                         }
                         if m.add_enabled(
                             next_sib.is_some(),
-                            hk_btn("→ Next Sibling (A–Z)", Action::GoNextSibling, &hotkeys),
+                            hk_btn("Next Sibling (A–Z)", Action::GoNextSibling, &hotkeys),
                         )
                         .clicked()
                         {
@@ -1405,11 +1423,11 @@ pub fn render_hud_system(
                             let two_way = ui.follow_rustyfiles && ui.sync_vexpl_to_rf;
                             if m.add(hk_btn(
                                 if two_way {
-                                    "⚡ ☑ Two-Way Sync (VEXPL ↔ RustyFiles)"
+                                    "[x] Two-Way Sync (VEXPL <-> RustyFiles)"
                                 } else if ui.follow_rustyfiles {
-                                    "⚡ ◐ Follow RustyFiles (Click for Off)"
+                                    "[-] Follow RustyFiles (Click for Off)"
                                 } else {
-                                    "⚡ ☐ Two-Way Sync (VEXPL ↔ RustyFiles)"
+                                    "[ ] Two-Way Sync (VEXPL <-> RustyFiles)"
                                 },
                                 Action::ToggleFollowRustyFiles,
                                 &hotkeys,
@@ -1420,9 +1438,9 @@ pub fn render_hud_system(
                                 m.close_menu();
                             }
                             if m.button(if ui.sync_vexpl_to_rf {
-                                "⚡ ☑ Sync VEXPL → RustyFiles"
+                                "[x] Sync VEXPL -> RustyFiles"
                             } else {
-                                "⚡ ☐ Sync VEXPL → RustyFiles"
+                                "[ ] Sync VEXPL -> RustyFiles"
                             })
                             .clicked()
                             {
@@ -1431,16 +1449,16 @@ pub fn render_hud_system(
                                 ui.pending_vexpl_push = None;
                                 state.status_toast = Some((
                                     if ui.sync_vexpl_to_rf {
-                                        "⚡ Sync VEXPL → RustyFiles enabled".to_string()
+                                        "Sync VEXPL -> RustyFiles enabled".to_string()
                                     } else {
-                                        "Sync VEXPL → RustyFiles paused".to_string()
+                                        "Sync VEXPL -> RustyFiles paused".to_string()
                                     },
                                     now,
                                     false,
                                 ));
                                 m.close_menu();
                             }
-                            m.menu_button("⚡ Recent in RustyFiles", |sub| {
+                            m.menu_button("Recent in RustyFiles", |sub| {
                                 sub.set_min_width(300.0);
                                 let recents = ui.rf_recent_cache.clone();
                                 if recents.is_empty() {
@@ -1461,9 +1479,9 @@ pub fn render_hud_system(
                                                 })
                                                 .map(|n| n.id);
                                             let label = if in_tree.is_some() {
-                                                format!("⚡ {}", truncate_str(&p_str, 38))
+                                                format!("[in tree] {}", truncate_str(&p_str, 34))
                                             } else {
-                                                format!("📂 {}", truncate_str(&p_str, 38))
+                                                truncate_str(&p_str, 40)
                                             };
                                             if sc.button(label).on_hover_text(&p_str).clicked() {
                                                 if let Some(nid) = in_tree {
@@ -1486,15 +1504,15 @@ pub fn render_hud_system(
                 // ---- TERMINAL ----
                 let (t_primary, t_secondary, t_modern) = platform.0.terminal_labels();
                 mb.menu_button("Terminal", |m| {
-                    m.set_min_width(330.0);
+                    m.set_min_width(320.0);
                     let lbl1 = format!("Open {t_primary} (Current Folder)");
                     let lbl2 = format!("Open {t_secondary} (Current Folder)");
                     let lbl3 = format!("Open {t_modern} (Current Folder)");
-                    let lbl1a = format!("[ADMIN] {t_primary} as Admin (Current)");
-                    let lbl2a = format!("[ADMIN] {t_secondary} as Admin (Current)");
-                    let lbl3a = format!("[ADMIN] {t_modern} as Admin (Current)");
+                    let lbl1a = format!("[ADMIN] {t_primary} (Current)");
+                    let lbl2a = format!("[ADMIN] {t_secondary} (Current)");
+                    let lbl3a = format!("[ADMIN] {t_modern} (Current)");
                     let lblr = format!("Open {t_primary} (Root Folder)");
-                    let lblra = format!("[ADMIN] {t_primary} as Admin (Root)");
+                    let lblra = format!("[ADMIN] {t_primary} (Root)");
 
                     if m.add(hk_btn(&lbl1, Action::OpenPowerShell, &hotkeys)).clicked() {
                         pending_actions.push(Action::OpenPowerShell);
@@ -1510,7 +1528,7 @@ pub fn render_hud_system(
                     }
                     if ui.inalterm_exe.is_some() {
                         if m.add(hk_btn(
-                            "⚡ Open Inalterm (RustyFiles Add-on)",
+                            "Open Inalterm (RustyFiles)",
                             Action::OpenInalterm,
                             &hotkeys,
                         ))
@@ -1535,7 +1553,7 @@ pub fn render_hud_system(
                     }
                     if ui.inalterm_exe.is_some() {
                         if m.add(hk_btn(
-                            "[ADMIN] Inalterm as Admin (RustyFiles)",
+                            "[ADMIN] Inalterm (RustyFiles)",
                             Action::OpenInaltermAdmin,
                             &hotkeys,
                         ))
@@ -1556,17 +1574,17 @@ pub fn render_hud_system(
                     }
                     m.separator();
                     let detected_ides = ui.ai_snapshot.ides.clone();
-                    m.menu_button("■ Open Focused Voxel in IDE", |sub| {
+                    m.menu_button("Open Focused Folder in IDE", |sub| {
                         sub.set_min_width(230.0);
                         if detected_ides.is_empty() {
                             sub.label(
-                                egui::RichText::new("No supported IDEs detected in PATH")
+                                egui::RichText::new("No installed IDEs detected in PATH")
                                     .size(11.0)
                                     .color(c32(148, 163, 184, 255)),
                             );
                         } else {
                             for ide in &detected_ides {
-                                if sub.button(format!("▸ {}", ide.name)).clicked() {
+                                if sub.button(ide.name).clicked() {
                                     match launch_ide_target(ide, &current_focus_path) {
                                         Ok(_) => {
                                             state.record_activity(
@@ -1589,21 +1607,59 @@ pub fn render_hud_system(
                             }
                         }
                     });
+                    let reg_launchers: Vec<(String, String)> = ui
+                        .registered_agents
+                        .iter()
+                        .filter(|a| !a.command.trim().is_empty())
+                        .map(|a| (a.name.clone(), a.command.clone()))
+                        .collect();
                     let detected_harnesses = ui.ai_snapshot.harnesses.clone();
-                    m.menu_button("⚡ Drop AI Agent Here", |sub| {
+                    m.menu_button("Launch Agent in Focused Folder", |sub| {
                         sub.set_min_width(250.0);
-                        if detected_harnesses.is_empty() {
+                        if reg_launchers.is_empty() && detected_harnesses.is_empty() {
                             sub.label(
                                 egui::RichText::new(
-                                    "No agent CLIs in PATH (claude, codex, gemini, agy, aider...)",
+                                    "No registered agents or agent CLIs detected.",
                                 )
                                 .size(11.0)
                                 .color(c32(148, 163, 184, 255)),
                             );
                         } else {
+                            for (name, cmd) in &reg_launchers {
+                                if sub.button(format!("{name} ({cmd})")).clicked() {
+                                    match platform
+                                        .0
+                                        .open_terminal_with_command(&current_focus_path, cmd)
+                                    {
+                                        Ok(_) => {
+                                            state.record_activity(
+                                                &current_focus_path,
+                                                ActivityKind::Agent,
+                                                format!("Launched {name}"),
+                                            );
+                                            state.status_toast = Some((
+                                                format!(
+                                                    "Launched {name} in {}",
+                                                    current_focus_path.display()
+                                                ),
+                                                now,
+                                                false,
+                                            ));
+                                        }
+                                        Err(e) => state.status_toast = Some((e, now, true)),
+                                    }
+                                    sub.close_menu();
+                                }
+                            }
                             for h in &detected_harnesses {
+                                if reg_launchers
+                                    .iter()
+                                    .any(|(_, c)| c.eq_ignore_ascii_case(h.command_name))
+                                {
+                                    continue;
+                                }
                                 if sub
-                                    .button(format!("⚡ {} ({})", h.name, h.command_name))
+                                    .button(format!("{} ({})", h.name, h.command_name))
                                     .on_hover_text(h.tagline)
                                     .clicked()
                                 {
@@ -1638,10 +1694,10 @@ pub fn render_hud_system(
                     });
                     if !ui.ai_snapshot.markdown_apps.is_empty() {
                         let md_apps = ui.ai_snapshot.markdown_apps.clone();
-                        m.menu_button("■ Open in Markdown App", |sub| {
+                        m.menu_button("Open in Markdown App", |sub| {
                             sub.set_min_width(210.0);
                             for app in &md_apps {
-                                if sub.button(format!("▸ {}", app.name)).clicked() {
+                                if sub.button(app.name).clicked() {
                                     match launch_markdown_app(app, &current_focus_path) {
                                         Ok(_) => {
                                             state.status_toast = Some((
@@ -1657,65 +1713,51 @@ pub fn render_hud_system(
                             }
                         });
                     }
-                    if m.button("⚡ AI, Agents, MCP & Vault Hub…").clicked() {
-                        ui.drawer_open = true;
-                        ui.drawer_tab = DrawerTab::AiHub;
-                        m.close_menu();
-                    }
                 });
 
                 // ---- HELP ----
                 mb.menu_button("Help", |m| {
                     m.set_min_width(270.0);
-                    if m.add(hk_btn("⌨ Hotkey Assigning Station…", Action::OpenHotkeyStation, &hotkeys))
-                        .clicked()
-                    {
-                        pending_actions.push(Action::OpenHotkeyStation);
-                        m.close_menu();
-                    }
-                    if m.add(hk_btn("Controls & Mouse Gestures", Action::OpenHelpControls, &hotkeys))
+                    if m.add(hk_btn("Controls & Shortcuts", Action::OpenHelpControls, &hotkeys))
                         .clicked()
                     {
                         pending_actions.push(Action::OpenHelpControls);
                         m.close_menu();
                     }
-                    if m.add(hk_btn("Toggle 6-Sided Voxel Legend", Action::ToggleLegend, &hotkeys))
-                        .clicked()
-                    {
-                        pending_actions.push(Action::ToggleLegend);
-                        m.close_menu();
-                    }
-                    m.separator();
-                    if m.button("✨ Welcome / Choose Root Setup…").clicked() {
+                    if m.button("Welcome / Choose Root Folder…").clicked() {
                         ui.onboarding_path_input = current_root_path.to_string_lossy().to_string();
                         ui.show_onboarding = true;
                         m.close_menu();
                     }
+                    m.separator();
                     let has_prev_help = AppSettings::has_last_good_backup(&platform.0.config_dir());
                     if m.add_enabled(
                         has_prev_help,
                         hk_btn(
-                            "↺ Revert to Last Good Settings",
+                            "Revert to Last Good Settings",
                             Action::RevertLastGoodSettings,
                             &hotkeys,
                         ),
                     )
+                    .on_hover_text("Restores the previous saved settings file (vexpl.conf.prev)")
                     .clicked()
                     {
                         pending_actions.push(Action::RevertLastGoodSettings);
                         m.close_menu();
                     }
                     if m.add(hk_btn(
-                        "⚠ Factory Reset VEXPL…",
+                        "Factory Reset VEXPL…",
                         Action::FactoryResetVexpl,
                         &hotkeys,
                     ))
+                    .on_hover_text("Resets VEXPL settings to defaults (keeps Encrypted Secrets Vault safe by default)")
                     .clicked()
                     {
                         pending_actions.push(Action::FactoryResetVexpl);
                         m.close_menu();
                     }
-                    if m.button("↑ Check for Updates…").clicked() {
+                    m.separator();
+                    if m.button("Check for Updates…").clicked() {
                         ui.show_update_modal = true;
                         ui.trigger_update_check();
                         m.close_menu();
@@ -1808,7 +1850,7 @@ pub fn render_hud_system(
                                 );
                                 h.with_layout(egui::Layout::right_to_left(egui::Align::Center), |r| {
                                     if r.small_button(
-                                        egui::RichText::new("✕ Cancel")
+                                        egui::RichText::new("× Cancel")
                                             .monospace()
                                             .strong()
                                             .size(9.5)
@@ -1888,7 +1930,7 @@ pub fn render_hud_system(
                                             state.scan_recent_items.iter().enumerate().skip(start)
                                         {
                                             let is_latest = i + 1 == count;
-                                            let prefix = if *is_dir { "📁" } else { "📄" };
+                                            let prefix = if *is_dir { "" } else { "" };
                                             let text = if is_latest {
                                                 format!("▸ {prefix} {}", truncate_str(item, 58))
                                             } else {
@@ -1977,7 +2019,7 @@ pub fn render_hud_system(
             bar.horizontal_wrapped(|row| {
                 row.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
 
-                // Interactive Watcher Status Badge (`● ACTIVE` / `● UPDATED` / `⏸ PAUSED` / `SCANNING…`)
+                // Interactive Watcher Status Badge (`● ACTIVE` / `● UPDATED` / `|| PAUSED` / `SCANNING…`)
                 // Hover shows live watcher diagnostics; click opens live watcher options!
                 let recently_updated = !ui.live_watch_paused
                     && state
@@ -1988,7 +2030,7 @@ pub fn render_hud_system(
                     row.spinner();
                     if row
                         .small_button(
-                            egui::RichText::new("✕ Stop")
+                            egui::RichText::new("× Stop")
                                 .monospace()
                                 .strong()
                                 .size(9.5)
@@ -2005,7 +2047,7 @@ pub fn render_hud_system(
                 let (badge_text, badge_color) = if state.is_scanning {
                     ("SCANNING…", c32(56, 189, 248, 255))
                 } else if ui.live_watch_paused {
-                    ("⏸ PAUSED", c32(251, 191, 36, 255))
+                    ("|| PAUSED", c32(251, 191, 36, 255))
                 } else if recently_updated {
                     ("● UPDATED", c32(52, 211, 153, 255))
                 } else {
@@ -2043,7 +2085,7 @@ pub fn render_hud_system(
                         let pause_lbl = if ui.live_watch_paused {
                             "▶ Resume Live Watch"
                         } else {
-                            "⏸ Pause Live Watch"
+                            "|| Pause Live Watch"
                         };
                         if m.button(pause_lbl).clicked() {
                             ui.live_watch_paused = !ui.live_watch_paused;
@@ -2070,11 +2112,11 @@ pub fn render_hud_system(
                         if ui.rustyfiles_exe.is_some() {
                             let two_way = ui.follow_rustyfiles && ui.sync_vexpl_to_rf;
                             if m.button(if two_way {
-                                "⚡ ☑ Two-Way RustyFiles Sync (⇄)"
+                                "[x] Two-Way RustyFiles Sync (⇄)"
                             } else if ui.follow_rustyfiles || ui.sync_vexpl_to_rf {
-                                "⚡ ◐ RustyFiles Sync Active"
+                                "[-] RustyFiles Sync Active"
                             } else {
-                                "⚡ ☐ Two-Way RustyFiles Sync (⇄)"
+                                "[ ] Two-Way RustyFiles Sync (⇄)"
                             })
                             .clicked()
                             {
@@ -2084,9 +2126,9 @@ pub fn render_hud_system(
                         }
                         m.separator();
                         if m.button(if state.include_system {
-                            "☑ Watch System Folders (.git, target…)"
+                            "[x] Watch System Folders (.git, target…)"
                         } else {
-                            "☐ Watch System Folders (.git, target…)"
+                            "[ ] Watch System Folders (.git, target…)"
                         })
                         .clicked()
                         {
@@ -2094,9 +2136,9 @@ pub fn render_hud_system(
                             m.close_menu();
                         }
                         if m.button(if state.include_symlinks {
-                            "☑ Watch Symlinks & Junctions"
+                            "[x] Watch Symlinks & Junctions"
                         } else {
-                            "☐ Watch Symlinks & Junctions"
+                            "[ ] Watch Symlinks & Junctions"
                         })
                         .clicked()
                         {
@@ -2140,7 +2182,7 @@ pub fn render_hud_system(
                 badge_resp.response.on_hover_ui(|tip| {
                     tip.label(
                         egui::RichText::new(if ui.live_watch_paused {
-                            "⏸ Live Watcher Paused"
+                            "|| Live Watcher Paused"
                         } else {
                             "● Live Watcher Active"
                         })
@@ -2205,7 +2247,7 @@ pub fn render_hud_system(
                     let cn = tree.node(cid);
                     let is_cur = cid == active_id;
                     let label = if i == 0 {
-                        format!("{}\\", cn.name)
+                        format!("{}{}", cn.name, std::path::MAIN_SEPARATOR)
                     } else {
                         cn.name.clone()
                     };
@@ -2250,10 +2292,10 @@ pub fn render_hud_system(
                     if ui.rustyfiles_exe.is_some() {
                         let rf_sync_on = ui.follow_rustyfiles || ui.sync_vexpl_to_rf;
                         let rf_lbl = match (ui.follow_rustyfiles, ui.sync_vexpl_to_rf) {
-                            (true, true) => "⚡ RF: ⇄",
-                            (true, false) => "⚡ RF: ←",
-                            (false, true) => "⚡ RF: →",
-                            (false, false) => "⚡ RF",
+                            (true, true) => "RF: ⇄",
+                            (true, false) => "RF: ←",
+                            (false, true) => "RF: →",
+                            (false, false) => "RF",
                         };
                         let rf_btn = egui::Button::new(rf_lbl).fill(if rf_sync_on {
                             c32(52, 211, 153, 68)
@@ -2283,11 +2325,11 @@ pub fn render_hud_system(
                         .filter(|a| a.connected_live)
                         .count();
                     let ai_label = if unack_wd > 0 {
-                        format!("⚡ AI · ⚠{unack_wd}")
+                        format!("AI · [!]{unack_wd}")
                     } else if ai_live_cnt > 0 {
-                        format!("⚡ AI ({ai_live_cnt})")
+                        format!("AI ({ai_live_cnt})")
                     } else {
-                        "⚡ AI".to_string()
+                        "AI".to_string()
                     };
                     let ai_btn = egui::Button::new(
                         egui::RichText::new(ai_label)
@@ -2332,7 +2374,7 @@ pub fn render_hud_system(
                     }
 
                     let files_btn = egui::Button::new(format!(
-                        "☰ Ops & Files ({})",
+                        "Ops & Files ({})",
                         format_number(active_node.direct_file_count)
                     ))
                     .fill(if ui.drawer_open && ui.drawer_tab == DrawerTab::Files {
@@ -2353,22 +2395,28 @@ pub fn render_hud_system(
                         }
                     }
 
-                    // Search box
+                    // Search box (press Enter for full Search Panel + 3D voxel highlights)
                     let search_resp = right.add(
                         egui::TextEdit::singleline(&mut ui.search_query)
                             .desired_width(195.0)
-                            .hint_text("Search folders & files… (Ctrl+F)"),
+                            .hint_text("Search… (Ctrl+F · Enter=Full)"),
                     );
                     if ui.request_focus_search {
                         search_resp.request_focus();
                         ui.request_focus_search = false;
+                    }
+                    if search_resp.lost_focus() && ctx.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        ui.drawer_open = true;
+                        ui.drawer_tab = DrawerTab::Search;
+                        trigger_workspace_search(&mut state, &mut ui, &tree, true);
                     }
                 });
             });
         });
 
     /* ---------------- 1b. SEARCH DROPDOWN OVERLAY ---------------- */
-    if !ui.search_query.trim().is_empty() {
+    if !ui.search_query.trim().is_empty() && !(ui.drawer_open && ui.drawer_tab == DrawerTab::Search)
+    {
         let (folder_hits, file_hits) = tree.search(&ui.search_query);
         egui::Area::new(egui::Id::new("search_results_popup"))
             .anchor(egui::Align2::RIGHT_TOP, [-16.0, 78.0])
@@ -2380,14 +2428,23 @@ pub fn render_hud_system(
                         box_ui.set_width(360.0);
                         box_ui.horizontal(|h| {
                             h.label(
-                                egui::RichText::new("SEARCH RESULTS")
+                                egui::RichText::new("QUICK SEARCH")
                                     .monospace()
                                     .size(10.5)
                                     .color(c32(100, 116, 139, 255)),
                             );
                             h.with_layout(egui::Layout::right_to_left(egui::Align::Center), |r| {
-                                if r.small_button("✕").clicked() {
+                                if r.small_button("×").clicked() {
                                     ui.search_query.clear();
+                                    state.clear_search_highlights();
+                                }
+                                if r.small_button("▸ Full Search & Content")
+                                    .on_hover_text("Open persistent Search Panel (content, symbols, filters, 3D highlights)")
+                                    .clicked()
+                                {
+                                    ui.drawer_open = true;
+                                    ui.drawer_tab = DrawerTab::Search;
+                                    trigger_workspace_search(&mut state, &mut ui, &tree, true);
                                 }
                             });
                         });
@@ -2416,7 +2473,7 @@ pub fn render_hud_system(
                                     for fid in folder_hits {
                                         let n = tree.node(fid);
                                         let label = format!(
-                                            "📁 {}   ({})",
+                                            "{}   ({})",
                                             truncate_str(&n.name, 24),
                                             format_bytes(n.total_bytes)
                                         );
@@ -2515,11 +2572,11 @@ pub fn render_hud_system(
                         );
                     });
                     h.with_layout(egui::Layout::right_to_left(egui::Align::Center), |r| {
-                        if r.button("✕").on_hover_text("Close operations panel (I)").clicked() {
+                        if r.button("×").on_hover_text("Close operations panel (I)").clicked() {
                             ui.drawer_open = false;
                         }
                         if ui.rustyfiles_exe.is_some() {
-                            if r.button("⚡")
+                            if r.button("RF")
                                 .on_hover_text("Open folder in RustyFiles (Ctrl+E)")
                                 .clicked()
                             {
@@ -2530,7 +2587,7 @@ pub fn render_hud_system(
                                 }
                             }
                         }
-                        if r.button("📂")
+                        if r.button("Open")
                             .on_hover_text("Open folder in system file manager")
                             .clicked()
                         {
@@ -2558,6 +2615,18 @@ pub fn render_hud_system(
                     {
                         ui.drawer_tab = DrawerTab::Files;
                     }
+                    let search_tab_lbl = if !ui.search_results.hits.is_empty() {
+                        format!("Search ({})", ui.search_results.hits.len())
+                    } else {
+                        "Search".to_string()
+                    };
+                    if tabs
+                        .selectable_label(ui.drawer_tab == DrawerTab::Search, search_tab_lbl)
+                        .on_hover_text("Persistent Search Panel: names, file content, symbols, archives, duplicates, filters & recent AI agent searches (Ctrl+Shift+F)")
+                        .clicked()
+                    {
+                        ui.drawer_tab = DrawerTab::Search;
+                    }
                     if tabs
                         .selectable_label(ui.drawer_tab == DrawerTab::Create, "+ Create")
                         .on_hover_text("Left Face: Create Folders/Files & Workspace/Vault/Env Scaffolder")
@@ -2573,7 +2642,7 @@ pub fn render_hud_system(
                         ui.drawer_tab = DrawerTab::Specs;
                     }
                     if tabs
-                        .selectable_label(ui.drawer_tab == DrawerTab::AiHub, "⚡ AI & MCP")
+                        .selectable_label(ui.drawer_tab == DrawerTab::AiHub, "AI & MCP")
                         .on_hover_text("Self-Service AI Agent Onboarding Bridge, Live 3D Pipe Activity & MCP Mounts (WinFsp / FUSE)")
                         .clicked()
                     {
@@ -2595,7 +2664,7 @@ pub fn render_hud_system(
                     }
                     if ui.rustyfiles_exe.is_some() {
                         if tabs
-                            .selectable_label(ui.drawer_tab == DrawerTab::RustyFiles, "⚡ RustyFiles")
+                            .selectable_label(ui.drawer_tab == DrawerTab::RustyFiles, "RustyFiles")
                             .on_hover_text("Two-Way Sync, Accent Theme Sync, Ecosystem Tools, DirectLook, Ferry & Dock Pin")
                             .clicked()
                         {
@@ -2612,6 +2681,18 @@ pub fn render_hud_system(
                 panel.separator();
 
                 match ui.drawer_tab {
+                    DrawerTab::Search => {
+                        let cfg_dir = platform.0.config_dir();
+                        render_search_drawer_tab(
+                            panel,
+                            ctx,
+                            &mut state,
+                            &mut ui,
+                            &tree,
+                            &cfg_dir,
+                            now,
+                        );
+                    }
                     DrawerTab::Files => {
                         let has_rf = ui.rustyfiles_exe.is_some();
                         let has_dl = ui.directlook_exe.is_some();
@@ -2652,7 +2733,7 @@ pub fn render_hud_system(
                                     ac.horizontal_wrapped(|btns| {
                                         if has_rf
                                             && btns
-                                                .button("⚡ Browse & Edit in RustyFiles")
+                                                .button("Browse & Edit in RustyFiles")
                                                 .on_hover_text("Open this archive directly as a live editable folder in RustyFiles")
                                                 .clicked()
                                         {
@@ -2662,7 +2743,7 @@ pub fn render_hud_system(
                                         }
                                         if let Some(ref pdir) = parent_dir {
                                             if btns
-                                                .button(format!("📂 Extract → {}/", truncate_str(&stem, 14)))
+                                                .button(format!("Extract → {}/", truncate_str(&stem, 14)))
                                                 .on_hover_text("Extract contents into a new subfolder right beside this archive")
                                                 .clicked()
                                             {
@@ -2679,7 +2760,7 @@ pub fn render_hud_system(
                                                 ));
                                             }
                                             if btns
-                                                .button("📂 Extract Here")
+                                                .button("Extract Here")
                                                 .on_hover_text("Extract directly into the parent folder")
                                                 .clicked()
                                             {
@@ -2723,7 +2804,7 @@ pub fn render_hud_system(
                                     af.horizontal(|h| {
                                         h.label(
                                             egui::RichText::new(format!(
-                                                "⚡ AGENT FILES ({})",
+                                                "AGENT FILES ({})",
                                                 ui.agent_touched_files.len()
                                             ))
                                             .monospace()
@@ -2734,7 +2815,7 @@ pub fn render_hud_system(
                                         h.with_layout(
                                             egui::Layout::right_to_left(egui::Align::Center),
                                             |r| {
-                                                if r.small_button("⤢ IDE")
+                                                if r.small_button("IDE")
                                                     .on_hover_text("Open Full Live IDE Editor Window")
                                                     .clicked()
                                                 {
@@ -2813,7 +2894,7 @@ pub fn render_hud_system(
                             panel.add_space(6.0);
                         }
 
-                        // Inline live code editor (when docked in Left Panel — click ⤢ IDE to expand to full IDE window!)
+                        // Inline live code editor (when docked in Left Panel — click IDE to expand to full IDE window!)
                         if !ui.show_ide_editor {
                         if let Some(edit_path) = ui.editing_file_path.clone() {
                             let fname = edit_path
@@ -2855,19 +2936,19 @@ pub fn render_hud_system(
                                         h.with_layout(
                                             egui::Layout::right_to_left(egui::Align::Center),
                                             |r| {
-                                                if r.small_button("✕").on_hover_text("Close editor").clicked() {
+                                                if r.small_button("×").on_hover_text("Close editor").clicked() {
                                                     ui.editing_file_path = None;
                                                     ui.editing_file_content.clear();
                                                     ui.editing_file_dirty = false;
                                                     ui.editing_external_changed = None;
                                                 }
-                                                if r.small_button("⤢ IDE")
+                                                if r.small_button("IDE")
                                                     .on_hover_text("Expand into large IDE-style live editor window")
                                                     .clicked()
                                                 {
                                                     ui.show_ide_editor = true;
                                                 }
-                                                if r.small_button("↗ Ext")
+                                                if r.small_button("Ext")
                                                     .on_hover_text("Open in external editor")
                                                     .clicked()
                                                 {
@@ -2958,7 +3039,7 @@ pub fn render_hud_system(
                                     if let Some((ref who, rgb)) = ui.editing_external_changed.clone() {
                                         ed.horizontal_wrapped(|warn| {
                                             warn.label(
-                                                egui::RichText::new(format!("⚠ Updated by {who}"))
+                                                egui::RichText::new(format!("[!] Updated by {who}"))
                                                     .monospace()
                                                     .size(9.5)
                                                     .color(rgb32(rgb)),
@@ -3079,7 +3160,7 @@ pub fn render_hud_system(
                                                 ui.convert_target_file = None;
                                             }
                                         }
-                                        if h.small_button("✕").clicked() {
+                                        if h.small_button("×").clicked() {
                                             ui.convert_target_file = None;
                                         }
                                     });
@@ -3163,7 +3244,7 @@ pub fn render_hud_system(
                                                 .strong()
                                                 .color(c32(254, 202, 202, 255)),
                                         );
-                                        if h.small_button("✕ Confirm Delete").clicked() {
+                                        if h.small_button("× Confirm Delete").clicked() {
                                             match fs::remove_file(&del_path) {
                                                 Ok(_) => {
                                                     if ui.editing_file_path.as_ref() == Some(&del_path) {
@@ -3420,7 +3501,7 @@ pub fn render_hud_system(
                                                             acts.spacing_mut().item_spacing =
                                                                 egui::vec2(3.0, 2.0);
                                                             if acts
-                                                                .small_button("✕")
+                                                                .small_button("×")
                                                                 .on_hover_text("Delete file")
                                                                 .clicked()
                                                             {
@@ -3492,7 +3573,7 @@ pub fn render_hud_system(
                                                                 }
                                                             }
                                                             if acts
-                                                                .small_button("↗")
+                                                                .small_button("^")
                                                                 .on_hover_text(if has_rf {
                                                                     "Reveal in RustyFiles"
                                                                 } else {
@@ -3569,7 +3650,7 @@ pub fn render_hud_system(
                                                                 }
                                                             }
                                                             if acts
-                                                                .small_button("✏")
+                                                                .small_button("Edit")
                                                                 .on_hover_text("Edit inline (text/code) or external editor")
                                                                 .clicked()
                                                             {
@@ -3638,7 +3719,7 @@ pub fn render_hud_system(
                                                                     }
                                                                 }
                                                             }
-                                                            if sub.small_button("✕").clicked() {
+                                                            if sub.small_button("×").clicked() {
                                                                 ui.renaming_file = None;
                                                             }
                                                         } else {
@@ -3744,7 +3825,7 @@ pub fn render_hud_system(
 
                                 let parent_dir = active_node.full_path.parent().map(|p| p.to_path_buf());
 
-                                // 0. 📋 PASTE COPIED / CUT FOLDER CARD
+                                // 0. PASTE COPIED / CUT FOLDER CARD
                                 if let Some(clip) = ui.folder_clipboard.clone() {
                                     let is_cut = clip.op == FolderClipboardOp::Cut;
                                     let badge = if is_cut { "CUT / MOVE" } else { "COPY" };
@@ -3765,7 +3846,7 @@ pub fn render_hud_system(
                                             card.horizontal(|h| {
                                                 h.label(
                                                     egui::RichText::new(format!(
-                                                        "📋 Paste {} [{badge}]",
+                                                        "Paste {} [{badge}]",
                                                         if clip.is_archive { "Archive" } else { "Folder" }
                                                     ))
                                                     .strong()
@@ -3816,7 +3897,7 @@ pub fn render_hud_system(
                                             let paste_label = if is_cut {
                                                 "▸ Paste & Move Here"
                                             } else {
-                                                "📋 Paste Folder Here"
+                                                "Paste Folder Here"
                                             };
                                             if card.button(paste_label).clicked() {
                                                 let target_parent = if ui.paste_folder_in_parent || active_node.is_archive {
@@ -3902,7 +3983,7 @@ pub fn render_hud_system(
                                     .show(sc, |card| {
                                         card.set_width(card_inner_w);
                                         card.label(
-                                            egui::RichText::new("📁 New Sibling Folder (A–Z Pipe)")
+                                            egui::RichText::new("New Sibling Folder (A–Z Pipe)")
                                                 .strong()
                                                 .size(12.5)
                                                 .color(c32(56, 189, 248, 255)),
@@ -3976,7 +4057,7 @@ pub fn render_hud_system(
                                     .show(sc, |card| {
                                         card.set_width(card_inner_w);
                                         card.label(
-                                            egui::RichText::new("📂 New Child Folder (Top Pipe ↑)")
+                                            egui::RichText::new("New Child Folder (Top Pipe ↑)")
                                                 .strong()
                                                 .size(12.5)
                                                 .color(c32(52, 211, 153, 255)),
@@ -4051,7 +4132,7 @@ pub fn render_hud_system(
                                     .show(sc, |card| {
                                         card.set_width(card_inner_w);
                                         card.label(
-                                            egui::RichText::new("📄 New File & Starter Templates")
+                                            egui::RichText::new("New File & Starter Templates")
                                                 .strong()
                                                 .size(12.5)
                                                 .color(c32(251, 191, 36, 255)),
@@ -4406,7 +4487,7 @@ pub fn render_hud_system(
                                                     }
                                                 }
                                                 if let Some(agent) = ui.ai_snapshot.harnesses.first().cloned() {
-                                                    if h.small_button(format!("⚡ {}", agent.name)).clicked() {
+                                                    if h.small_button(format!("{}", agent.name)).clicked() {
                                                         match platform.0.open_terminal_with_command(
                                                             &active_node.full_path,
                                                             agent.command_name,
@@ -4520,7 +4601,7 @@ pub fn render_hud_system(
                                                         );
                                                         if h.add_enabled(
                                                             !is_root_node,
-                                                            egui::Button::new("✏ Rename"),
+                                                            egui::Button::new("Rename"),
                                                         )
                                                         .on_hover_text(if is_root_node {
                                                             "Cannot rename the workspace root while open"
@@ -4561,7 +4642,7 @@ pub fn render_hud_system(
                                                     card.add_space(6.0);
                                                     card.horizontal_wrapped(|btns| {
                                                         if btns
-                                                            .add_enabled(!is_root_node, egui::Button::new("📋 Copy"))
+                                                            .add_enabled(!is_root_node, egui::Button::new("Copy"))
                                                             .on_hover_text("Copy folder — switch to Left Face / Create tab to Paste")
                                                             .clicked()
                                                         {
@@ -4602,7 +4683,7 @@ pub fn render_hud_system(
                                                         }
                                                         if active_node.is_archive {
                                                             if ui.rustyfiles_exe.is_some()
-                                                                && btns.button("⚡ Open in RustyFiles").clicked()
+                                                                && btns.button("Open in RustyFiles").clicked()
                                                             {
                                                                 let _ = platform.0.open_in_rustyfiles(&active_node.full_path);
                                                             }
@@ -4612,7 +4693,7 @@ pub fn render_hud_system(
                                                                     .file_stem()
                                                                     .map(|s| s.to_string_lossy().to_string())
                                                                     .unwrap_or_else(|| "extracted".to_string());
-                                                                if btns.button("📂 Extract Here").clicked() {
+                                                                if btns.button("Extract Here").clicked() {
                                                                     platform.0.extract_archive(
                                                                         &active_node.full_path,
                                                                         &pdir.join(&stem),
@@ -4647,7 +4728,7 @@ pub fn render_hud_system(
                                                             }
                                                         }
                                                         let del_btn = egui::Button::new(
-                                                            egui::RichText::new("✕ Delete…")
+                                                            egui::RichText::new("× Delete…")
                                                                 .color(c32(254, 202, 202, 255)),
                                                         )
                                                         .fill(c32(127, 29, 29, 145))
@@ -4662,7 +4743,7 @@ pub fn render_hud_system(
                                                         }
                                                     });
 
-                                                    // ⚠ Red Permanent Delete Warning Confirmation
+                                                    // [!] Red Permanent Delete Warning Confirmation
                                                     if ui.confirm_delete_folder.as_ref()
                                                         == Some(&active_node.full_path)
                                                     {
@@ -4676,7 +4757,7 @@ pub fn render_hud_system(
                                                                 warn.set_width((card_inner_w - 18.0).max(160.0));
                                                                 warn.label(
                                                                     egui::RichText::new(format!(
-                                                                        "⚠ PERMANENT DELETE WARNING: '{}'",
+                                                                        "[!] PERMANENT DELETE WARNING: '{}'",
                                                                         active_node.name
                                                                     ))
                                                                     .strong()
@@ -4697,7 +4778,7 @@ pub fn render_hud_system(
                                                                 warn.add_space(4.0);
                                                                 warn.horizontal(|h| {
                                                                     let confirm_btn = egui::Button::new(
-                                                                        egui::RichText::new("✕ Confirm Permanent Delete")
+                                                                        egui::RichText::new("× Confirm Permanent Delete")
                                                                             .strong()
                                                                             .color(c32(255, 255, 255, 255)),
                                                                     )
@@ -4755,7 +4836,7 @@ pub fn render_hud_system(
                                                             props.checkbox(&mut ui.folder_props.archive_attr, "Archive");
                                                         }
                                                     });
-                                                    if card.small_button("💾 Apply Properties").clicked() {
+                                                    if card.small_button("Apply Properties").clicked() {
                                                         match platform.0.set_folder_properties(
                                                             &active_node.full_path,
                                                             ui.folder_props,
@@ -4890,7 +4971,7 @@ pub fn render_hud_system(
                                                             } else {
                                                                 "├─"
                                                             };
-                                                            let icon = if ch.is_archive { "[ZIP]" } else { "📁" };
+                                                            let icon = if ch.is_archive { "[ZIP]" } else { "" };
                                                             card.horizontal(|r| {
                                                                 if r.button(format!("{branch} {icon} {}", ch.name))
                                                                     .clicked()
@@ -4964,7 +5045,7 @@ pub fn render_hud_system(
                                                     card.horizontal_wrapped(|w| {
                                                         if ancs.is_empty() {
                                                             w.label(
-                                                                egui::RichText::new("⚓ At workspace root")
+                                                                egui::RichText::new("At workspace root")
                                                                     .size(11.0)
                                                                     .color(c32(192, 132, 252, 255)),
                                                             );
@@ -4983,13 +5064,13 @@ pub fn render_hud_system(
                                                         if tools
                                                             .add_enabled(
                                                                 active_node.parent.is_some(),
-                                                                egui::Button::new("📌 Promote to Root"),
+                                                                egui::Button::new("Promote to Root"),
                                                             )
                                                             .clicked()
                                                         {
                                                             pending_actions.push(Action::PromoteCurrentToRoot);
                                                         }
-                                                        if tools.button("💻 Open Terminal").clicked() {
+                                                        if tools.button("Open Terminal").clicked() {
                                                             pending_actions.push(Action::OpenPowerShell);
                                                         }
                                                         if tools.button("↻ Rescan").clicked() {
@@ -5011,7 +5092,7 @@ pub fn render_hud_system(
                             .show(panel, |sc| {
                                 let card_inner_w = (sc.available_width() - 24.0).max(180.0);
                                 sc.label(
-                                    egui::RichText::new("⚡ RUSTYFILES COMPANION HUB (OPTIONAL INTEGRATION)")
+                                    egui::RichText::new("RUSTYFILES COMPANION HUB (OPTIONAL INTEGRATION)")
                                         .monospace()
                                         .size(10.0)
                                         .strong()
@@ -5257,7 +5338,7 @@ pub fn render_hud_system(
                                                     ui.pending_vexpl_push = None;
                                                 }
                                                 let msg = if next {
-                                                    "⚡ Two-Way Sync enabled (VEXPL ↔ RustyFiles)"
+                                                    "Two-Way Sync enabled (VEXPL ↔ RustyFiles)"
                                                 } else {
                                                     "Two-Way Sync paused"
                                                 };
@@ -5286,7 +5367,7 @@ pub fn render_hud_system(
                                                 ui.last_rf_poll_time = -10.0;
                                             }
                                             let msg = if ui.follow_rustyfiles {
-                                                "⚡ Follow RustyFiles enabled"
+                                                "Follow RustyFiles enabled"
                                             } else {
                                                 "Follow RustyFiles paused"
                                             };
@@ -5305,7 +5386,7 @@ pub fn render_hud_system(
                                                 Some(active_node.full_path.clone());
                                             ui.pending_vexpl_push = None;
                                             let msg = if ui.sync_vexpl_to_rf {
-                                                "⚡ Sync VEXPL → RustyFiles enabled (opens new tab per jump)"
+                                                "Sync VEXPL → RustyFiles enabled (opens new tab per jump)"
                                             } else {
                                                 "Sync VEXPL → RustyFiles paused"
                                             };
@@ -5406,7 +5487,7 @@ pub fn render_hud_system(
                                         card.add_space(4.0);
                                         card.horizontal_wrapped(|btns| {
                                             if btns
-                                                .button("⚡ Open in RustyFiles")
+                                                .button("Open in RustyFiles")
                                                 .on_hover_text("Open focused voxel folder in RustyFiles")
                                                 .clicked()
                                             {
@@ -5474,7 +5555,7 @@ pub fn render_hud_system(
                                                 }
                                             }
                                             if ui.inalterm_exe.is_some() {
-                                                if btns.button("💻 Inalterm").clicked() {
+                                                if btns.button("Inalterm").clicked() {
                                                     pending_actions.push(Action::OpenInalterm);
                                                 }
                                                 if btns.button("[ADMIN] Inalterm Admin").clicked() {
@@ -5594,7 +5675,7 @@ pub fn render_hud_system(
                                             for peer in peers {
                                                 card.horizontal(|r| {
                                                     r.label(
-                                                        egui::RichText::new(format!("🖥 {}", peer.name))
+                                                        egui::RichText::new(format!("{}", peer.name))
                                                             .strong()
                                                             .size(11.5),
                                                     );
@@ -5612,7 +5693,7 @@ pub fn render_hud_system(
                                                             egui::Align::Center,
                                                         ),
                                                         |b| {
-                                                            if b.small_button("Send Folder ↗")
+                                                            if b.small_button("Send Folder ^")
                                                                 .on_hover_text(
                                                                     "Open current folder in RustyFiles to send via Ferry",
                                                                 )
@@ -5650,7 +5731,7 @@ pub fn render_hud_system(
                                             card.set_width(card_inner_w);
                                             card.horizontal(|h| {
                                                 h.label(
-                                                    egui::RichText::new("📌 APP FOLDERS & ALIASES")
+                                                    egui::RichText::new("APP FOLDERS & ALIASES")
                                                         .monospace()
                                                         .size(10.0)
                                                         .strong()
@@ -5683,7 +5764,7 @@ pub fn render_hud_system(
                                                     })
                                                     .map(|n| n.id);
                                                 card.horizontal(|r| {
-                                                    let tag = if in_tree.is_some() { "⚡" } else { "📂" };
+                                                    let tag = if in_tree.is_some() { "" } else { "" };
                                                     if r.button(format!(
                                                         "{tag} {}: {}",
                                                         truncate_str(&app_label, 14),
@@ -5752,7 +5833,7 @@ pub fn render_hud_system(
                                                     })
                                                     .map(|n| n.id);
                                                 card.horizontal(|r| {
-                                                    let tag = if in_tree.is_some() { "⚡" } else { "📂" };
+                                                    let tag = if in_tree.is_some() { "" } else { "" };
                                                     if r.button(format!(
                                                         "{tag} {}",
                                                         truncate_str(&p_str, 34)
@@ -5794,7 +5875,7 @@ pub fn render_hud_system(
                                         card.set_width(card_inner_w);
                                         card.horizontal(|h| {
                                             h.label(
-                                                egui::RichText::new("⚡ AI AGENT ONBOARDING BRIDGE")
+                                                egui::RichText::new("AI AGENT ONBOARDING BRIDGE")
                                                     .monospace()
                                                     .size(10.0)
                                                     .strong()
@@ -5852,7 +5933,7 @@ pub fn render_hud_system(
                                         );
                                         card.label(
                                             egui::RichText::new(
-                                                "Works with OpenCode, Goose, OpenClaw, Codex, Claude Code, Antigravity & any future AI — agents read AGENTS.md or your pasted prompt and register via localhost HTTP.",
+                                                "Works with any AI agent or CLI that can read AGENTS.md or call localhost HTTP.",
                                             )
                                             .size(9.6)
                                             .color(c32(148, 163, 184, 255)),
@@ -5989,7 +6070,7 @@ pub fn render_hud_system(
                                                 }
                                             }
                                             if h.small_button(if ui.show_manual_agent_form {
-                                                "✕ Close Form"
+                                                "× Close Form"
                                             } else {
                                                 "+ Register Manually"
                                             })
@@ -6084,82 +6165,143 @@ pub fn render_hud_system(
                                             }
                                         });
                                         card.add_space(4.0);
-                                        card.label(
-                                            egui::RichText::new(
-                                                "NATIVE HOOK TEMPLATES (● installed in scope · ○ not installed)",
-                                            )
-                                            .monospace()
-                                            .size(8.8)
-                                            .color(c32(148, 163, 184, 215)),
-                                        );
-                                        for harness in [
+                                        // Only show harness hook rows for tools the user has registered or already installed
+                                        // in this workspace (never show unsolicited hardcoded agent CLIs!).
+                                        let harness_registered = |target: HarnessTarget| -> bool {
+                                            let needles: &[&str] = match target {
+                                                HarnessTarget::Antigravity => &["antigravity", "agy"],
+                                                HarnessTarget::ClaudeCode => &["claude"],
+                                                HarnessTarget::Cursor => &["cursor"],
+                                            };
+                                            ui.registered_agents.iter().any(|a| {
+                                                let low = a.name.to_ascii_lowercase();
+                                                needles.iter().any(|n| low.contains(n))
+                                            })
+                                        };
+                                        let all_targets = [
                                             HarnessTarget::Antigravity,
                                             HarnessTarget::ClaudeCode,
                                             HarnessTarget::Cursor,
-                                        ] {
-                                            let installed = is_harness_hook_installed(
-                                                &target_scope_dir,
-                                                harness,
+                                        ];
+                                        let visible_targets: Vec<HarnessTarget> = all_targets
+                                            .iter()
+                                            .copied()
+                                            .filter(|&ht| {
+                                                is_harness_hook_installed(&target_scope_dir, ht)
+                                                    || harness_registered(ht)
+                                            })
+                                            .collect();
+                                        let other_targets: Vec<HarnessTarget> = all_targets
+                                            .iter()
+                                            .copied()
+                                            .filter(|ht| !visible_targets.contains(ht))
+                                            .collect();
+
+                                        if !visible_targets.is_empty() {
+                                            card.label(
+                                                egui::RichText::new("DETECTED HARNESS HOOKS")
+                                                    .monospace()
+                                                    .size(8.8)
+                                                    .color(c32(148, 163, 184, 215)),
                                             );
-                                            card.horizontal(|h| {
-                                                h.label(
-                                                    egui::RichText::new(if installed {
-                                                        "●"
-                                                    } else {
-                                                        "○"
-                                                    })
-                                                    .size(9.5)
-                                                    .color(if installed {
-                                                        c32(52, 211, 153, 255)
-                                                    } else {
-                                                        c32(100, 116, 139, 255)
-                                                    }),
+                                            for harness in &visible_targets {
+                                                let harness = *harness;
+                                                let installed = is_harness_hook_installed(
+                                                    &target_scope_dir,
+                                                    harness,
                                                 );
-                                                h.label(
-                                                    egui::RichText::new(harness.label())
-                                                        .strong()
-                                                        .size(10.2)
-                                                        .color(c32(226, 232, 240, 255)),
-                                                );
-                                                h.label(
-                                                    egui::RichText::new(harness.rel_config_path())
+                                                card.horizontal(|h| {
+                                                    h.label(
+                                                        egui::RichText::new(if installed {
+                                                            "[ON]"
+                                                        } else {
+                                                            "[--]"
+                                                        })
                                                         .monospace()
-                                                        .size(9.2)
-                                                        .color(c32(148, 163, 184, 255)),
-                                                );
-                                                h.with_layout(
-                                                    egui::Layout::right_to_left(
-                                                        egui::Align::Center,
-                                                    ),
-                                                    |r| {
-                                                        if installed {
-                                                            if r.small_button("Remove")
-                                                                .on_hover_text(
-                                                                    "Cleanly remove VEXPL hook (restores backup if original settings existed)",
-                                                                )
-                                                                .clicked()
-                                                            {
-                                                                match remove_harness_hook(
-                                                                    &target_scope_dir,
-                                                                    harness,
-                                                                ) {
-                                                                    Ok(msg) => {
-                                                                        state.status_toast = Some((
-                                                                            msg, now, false,
-                                                                        ));
-                                                                        trigger_rescan = true;
-                                                                    }
-                                                                    Err(e) => {
-                                                                        state.status_toast = Some((
-                                                                            e, now, true,
-                                                                        ));
+                                                        .size(9.0)
+                                                        .color(if installed {
+                                                            c32(52, 211, 153, 255)
+                                                        } else {
+                                                            c32(100, 116, 139, 255)
+                                                        }),
+                                                    );
+                                                    h.label(
+                                                        egui::RichText::new(harness.label())
+                                                            .strong()
+                                                            .size(10.2)
+                                                            .color(c32(226, 232, 240, 255)),
+                                                    );
+                                                    h.label(
+                                                        egui::RichText::new(harness.rel_config_path())
+                                                            .monospace()
+                                                            .size(9.2)
+                                                            .color(c32(148, 163, 184, 255)),
+                                                    );
+                                                    h.with_layout(
+                                                        egui::Layout::right_to_left(
+                                                            egui::Align::Center,
+                                                        ),
+                                                        |r| {
+                                                            if installed {
+                                                                if r.small_button("Remove")
+                                                                    .on_hover_text(
+                                                                        "Remove VEXPL hook (restores backup if original settings existed)",
+                                                                    )
+                                                                    .clicked()
+                                                                {
+                                                                    match remove_harness_hook(
+                                                                        &target_scope_dir,
+                                                                        harness,
+                                                                    ) {
+                                                                        Ok(msg) => {
+                                                                            state.status_toast = Some((
+                                                                                msg, now, false,
+                                                                            ));
+                                                                            trigger_rescan = true;
+                                                                        }
+                                                                        Err(e) => {
+                                                                            state.status_toast = Some((
+                                                                                e, now, true,
+                                                                            ));
+                                                                        }
                                                                     }
                                                                 }
-                                                            }
-                                                            if r.small_button("↻")
-                                                                .on_hover_text(
-                                                                    "Update hook with current options",
-                                                                )
+                                                                if r.small_button("Refresh")
+                                                                    .on_hover_text(
+                                                                        "Update hook with current options",
+                                                                    )
+                                                                    .clicked()
+                                                                {
+                                                                    match install_harness_hook(
+                                                                        &target_scope_dir,
+                                                                        &cfg_dir,
+                                                                        bridge_port,
+                                                                        ui.hook_opts,
+                                                                        harness,
+                                                                    ) {
+                                                                        Ok(p) => {
+                                                                            state.status_toast = Some((
+                                                                                format!(
+                                                                                    "Updated {}",
+                                                                                    p.display()
+                                                                                ),
+                                                                                now,
+                                                                                false,
+                                                                            ));
+                                                                        }
+                                                                        Err(e) => {
+                                                                            state.status_toast = Some((
+                                                                                e, now, true,
+                                                                            ));
+                                                                        }
+                                                                    }
+                                                                }
+                                                            } else if r
+                                                                .small_button("+ Install")
+                                                                .on_hover_text(format!(
+                                                                    "Install VEXPL hook into {}",
+                                                                    harness.rel_config_path()
+                                                                ))
                                                                 .clicked()
                                                             {
                                                                 match install_harness_hook(
@@ -6172,54 +6314,63 @@ pub fn render_hud_system(
                                                                     Ok(p) => {
                                                                         state.status_toast = Some((
                                                                             format!(
-                                                                                "Updated {}",
+                                                                                "Installed {}",
                                                                                 p.display()
                                                                             ),
                                                                             now,
                                                                             false,
                                                                         ));
+                                                                        trigger_rescan = true;
                                                                     }
                                                                     Err(e) => {
-                                                                        state.status_toast = Some((
-                                                                            e, now, true,
-                                                                        ));
+                                                                        state.status_toast =
+                                                                            Some((e, now, true));
                                                                     }
                                                                 }
                                                             }
-                                                        } else if r
-                                                            .small_button("+ Install")
-                                                            .on_hover_text(format!(
-                                                                "Install VEXPL hook into {}",
-                                                                harness.rel_config_path()
-                                                            ))
-                                                            .clicked()
-                                                        {
-                                                            match install_harness_hook(
-                                                                &target_scope_dir,
-                                                                &cfg_dir,
-                                                                bridge_port,
-                                                                ui.hook_opts,
-                                                                harness,
-                                                            ) {
-                                                                Ok(p) => {
-                                                                    state.status_toast = Some((
-                                                                        format!(
-                                                                            "Installed {}",
-                                                                            p.display()
-                                                                        ),
-                                                                        now,
-                                                                        false,
-                                                                    ));
-                                                                    trigger_rescan = true;
-                                                                }
-                                                                Err(e) => {
-                                                                    state.status_toast =
-                                                                        Some((e, now, true));
-                                                                }
+                                                        },
+                                                    );
+                                                });
+                                            }
+                                        }
+                                        if !other_targets.is_empty() {
+                                            card.menu_button("+ Add Hook Template…", |sub| {
+                                                for harness in &other_targets {
+                                                    let harness = *harness;
+                                                    if sub
+                                                        .button(format!(
+                                                            "{} ({})",
+                                                            harness.label(),
+                                                            harness.rel_config_path()
+                                                        ))
+                                                        .clicked()
+                                                    {
+                                                        match install_harness_hook(
+                                                            &target_scope_dir,
+                                                            &cfg_dir,
+                                                            bridge_port,
+                                                            ui.hook_opts,
+                                                            harness,
+                                                        ) {
+                                                            Ok(p) => {
+                                                                state.status_toast = Some((
+                                                                    format!(
+                                                                        "Installed {}",
+                                                                        p.display()
+                                                                    ),
+                                                                    now,
+                                                                    false,
+                                                                ));
+                                                                trigger_rescan = true;
+                                                            }
+                                                            Err(e) => {
+                                                                state.status_toast =
+                                                                    Some((e, now, true));
                                                             }
                                                         }
-                                                    },
-                                                );
+                                                        sub.close_menu();
+                                                    }
+                                                }
                                             });
                                         }
 
@@ -6357,7 +6508,7 @@ pub fn render_hud_system(
                                                             egui::Align::Center,
                                                         ),
                                                         |r| {
-                                                            if r.small_button("✕")
+                                                            if r.small_button("×")
                                                                 .on_hover_text("Unregister agent")
                                                                 .clicked()
                                                             {
@@ -6438,7 +6589,7 @@ pub fn render_hud_system(
                                             h.with_layout(
                                                 egui::Layout::right_to_left(egui::Align::Center),
                                                 |r| {
-                                                    if r.small_button("⚡ Pulse")
+                                                    if r.small_button("Pulse")
                                                         .on_hover_text("Fire live HDR data orbs through the 3D glass pipes now")
                                                         .clicked()
                                                     {
@@ -6660,7 +6811,7 @@ pub fn render_hud_system(
                                         if servers.is_empty() {
                                             card.label(
                                                 egui::RichText::new(
-                                                    "No local MCP configs discovered yet (scans Antigravity, Gemini, Claude, Codex, Cursor, Windsurf).",
+                                                    "No local MCP server configs discovered yet.",
                                                 )
                                                 .size(9.8)
                                                 .color(c32(100, 116, 139, 255)),
@@ -7302,7 +7453,7 @@ pub fn render_hud_system(
                                                 }
                                             }
                                             if vault_dir(&cfg_dir).exists()
-                                                && h.small_button("📂 Vault Dir").clicked()
+                                                && h.small_button("Vault Dir").clicked()
                                             {
                                                 platform.0.open_in_file_manager(&vault_dir(&cfg_dir));
                                             }
@@ -7524,7 +7675,7 @@ pub fn render_hud_system(
                                                             egui::Align::Center,
                                                         ),
                                                         |r| {
-                                                            if r.small_button("✕")
+                                                            if r.small_button("×")
                                                                 .on_hover_text("Delete secret")
                                                                 .clicked()
                                                             {

@@ -118,6 +118,7 @@ pub struct TelemetryCounters {
     pub modified: u64,
     pub removed: u64,
     pub reads: u64,
+    pub searches: u64,
     pub perms: u64,
     pub alerts: u64,
 }
@@ -613,6 +614,7 @@ pub struct VoxelWorldState {
     /// Multi-agent active voxel positions for Pan Minimap radar: agent_key -> (node_id, callsign, rgb, remaining_secs)
     pub active_agent_nodes: HashMap<String, (NodeId, String, [u8; 3], f32)>,
     pub follow_ai_camera: bool,
+    pub follow_ai_searches: bool,
     pub auto_turn_face: bool,
     /// Multi-hop pipe-riding queue for smooth Follow-AI travel up/down nested directories
     pub follow_path_queue: VecDeque<NodeId>,
@@ -621,6 +623,15 @@ pub struct VoxelWorldState {
     /// Queued post-rebuild arrival comet pulse when Follow-AI shifts the scene/map to a deep folder: (target_node_id, rgb, is_read_outward)
     pub pending_arrival_pulse: Option<(NodeId, [u8; 3], bool)>,
     pub last_auto_follow_secs: f64,
+    pub last_search_follow_secs: f64,
+    /// Active 3D spatial search highlight map: node_id -> match count in that folder
+    pub search_highlighted_nodes: HashMap<NodeId, usize>,
+    /// Ancestor nodes along pipes connecting root to search matches
+    pub search_ancestor_nodes: std::collections::HashSet<NodeId>,
+    pub search_highlight_rgb: [u8; 3],
+    pub search_highlights_dirty: bool,
+    /// Recent searches performed by AI agents (HTTP /search, /search/symbols, or search hooks)
+    pub recent_agent_searches: VecDeque<crate::search::AgentSearchRecord>,
     /// Clicked Above-Root Parent stub below the root voxel -> ui.rs invokes request_set_root (with drive-root safety check!)
     pub pending_above_root_jump: Option<PathBuf>,
     pub watchdog: crate::watchdog::WatchdogEngine,
@@ -685,11 +696,18 @@ impl Default for VoxelWorldState {
             recent_agent_file_events: VecDeque::new(),
             active_agent_nodes: HashMap::new(),
             follow_ai_camera: true,
+            follow_ai_searches: false,
             auto_turn_face: true,
             follow_path_queue: VecDeque::new(),
             pending_arrival_face: None,
             pending_arrival_pulse: None,
             last_auto_follow_secs: 0.0,
+            last_search_follow_secs: 0.0,
+            search_highlighted_nodes: HashMap::new(),
+            search_ancestor_nodes: std::collections::HashSet::new(),
+            search_highlight_rgb: [34, 211, 238],
+            search_highlights_dirty: false,
+            recent_agent_searches: VecDeque::new(),
             pending_above_root_jump: None,
             watchdog: crate::watchdog::WatchdogEngine::default(),
         }
@@ -697,6 +715,165 @@ impl Default for VoxelWorldState {
 }
 
 impl VoxelWorldState {
+    pub fn apply_search_highlights(&mut self, folder_counts: HashMap<NodeId, usize>, rgb: [u8; 3]) {
+        self.search_highlighted_nodes = folder_counts;
+        self.search_ancestor_nodes.clear();
+        self.search_highlight_rgb = rgb;
+        if let Some(ref tree) = self.tree {
+            for &nid in self.search_highlighted_nodes.keys() {
+                if nid < tree.nodes.len() {
+                    for anc in tree.ancestors(nid) {
+                        self.search_ancestor_nodes.insert(anc);
+                    }
+                }
+            }
+        }
+        self.search_highlights_dirty = true;
+    }
+
+    pub fn clear_search_highlights(&mut self) {
+        if !self.search_highlighted_nodes.is_empty() || !self.search_ancestor_nodes.is_empty() {
+            self.search_highlighted_nodes.clear();
+            self.search_ancestor_nodes.clear();
+            self.search_highlights_dirty = true;
+        }
+    }
+
+    pub fn record_agent_search(
+        &mut self,
+        agent: String,
+        query: String,
+        mode: String,
+        hit_count: usize,
+        mut matched_folders: Vec<NodeId>,
+        primary_path: Option<PathBuf>,
+        now_secs: f64,
+    ) {
+        let (agent_rgb, callsign, _) = agent_identity_color_and_callsign(&agent);
+        if matched_folders.is_empty() {
+            if let (Some(ref tree), Some(ref pp)) = (&self.tree, &primary_path) {
+                let p_norm = pp.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
+                let mut best: Option<(usize, NodeId)> = None;
+                for n in &tree.nodes {
+                    let nn = n
+                        .full_path
+                        .to_string_lossy()
+                        .replace('\\', "/")
+                        .to_ascii_lowercase();
+                    if p_norm == nn || p_norm.starts_with(&format!("{nn}/")) {
+                        if best.map_or(true, |(l, _)| nn.len() >= l) {
+                            best = Some((nn.len(), n.id));
+                        }
+                    }
+                }
+                if let Some((_, nid)) = best {
+                    matched_folders.push(nid);
+                }
+            }
+        }
+
+        // Light up matched folders + send outward radar pulses along visible pipes
+        let mut pulsed = 0usize;
+        for &fid in matched_folders.iter().take(12) {
+            self.node_heat.insert(fid, (0.95, agent_rgb));
+            if pulsed < 4 {
+                if let Some(wps) = self.route_map.get(&fid) {
+                    let mut pts = wps.clone();
+                    pts.reverse();
+                    if self.pending_pipe_pulses.len() < 42 {
+                        self.pending_pipe_pulses.push(PendingPipePulse {
+                            waypoints: pts,
+                            rgb: agent_rgb,
+                            delay: (pulsed as f32) * 0.08,
+                            scale_mult: 1.05,
+                            glow_mult: 4.2,
+                        });
+                        pulsed += 1;
+                    }
+                }
+            }
+        }
+
+        // Floating 3D callout on the primary matched folder
+        if let (Some(ref tree), Some(&primary_nid)) = (&self.tree, matched_folders.first()) {
+            if primary_nid < tree.nodes.len() {
+                let node_name = tree.node(primary_nid).name.clone();
+                let short_q: String = query.chars().take(26).collect();
+                let file_lbl = if hit_count > 0 {
+                    format!("\"{short_q}\" · {hit_count} hits")
+                } else {
+                    format!("\"{short_q}\"")
+                };
+                self.active_callouts.retain(|c| {
+                    !(c.node_id == primary_nid
+                        && c.actor.eq_ignore_ascii_case(&agent)
+                        && c.action_label == "SEARCH")
+                });
+                self.active_callouts.push(ActiveVoxelCallout {
+                    node_id: primary_nid,
+                    node_name,
+                    actor: agent.clone(),
+                    callsign: callsign.clone(),
+                    rgb: agent_rgb,
+                    action_label: "SEARCH".to_string(),
+                    file_label: file_lbl,
+                    is_alert: false,
+                    remaining_secs: 6.5,
+                });
+                while self.active_callouts.len() > 14 {
+                    self.active_callouts.remove(0);
+                }
+                if self.follow_ai_searches
+                    && self.voxel_drag.is_none()
+                    && !self.is_panning
+                    && primary_nid != self.active_id
+                    && (now_secs - self.last_search_follow_secs) >= 2.2
+                {
+                    self.last_search_follow_secs = now_secs;
+                    self.pending_arrival_pulse = Some((primary_nid, agent_rgb, true));
+                    self.navigate_along_tree(primary_nid);
+                }
+            }
+        }
+
+        // Log into Telemetry Console (only when triggered by direct /search API where /event didn't log it)
+        if !self.telemetry_paused {
+            self.telemetry_counters.searches += 1;
+            let short_q: String = query.chars().take(48).collect();
+            self.telemetry_lines.push_front(TelemetryEntry {
+                time_str: Local::now().format("%H:%M:%S").to_string(),
+                actor: agent.clone(),
+                callsign: callsign.clone(),
+                actor_rgb: agent_rgb,
+                kind: ActivityKind::Search,
+                file_label: format!("\"{short_q}\" ({mode})"),
+                full_path: primary_path.unwrap_or_default(),
+                node_id: matched_folders.first().copied(),
+                detail: format!("{hit_count} hits"),
+                is_agent: true,
+                is_alert: false,
+            });
+            while self.telemetry_lines.len() > 140 {
+                self.telemetry_lines.pop_back();
+            }
+        }
+
+        // Store in Recent Agent Searches strip for 1-click replay inside Search Panel
+        self.recent_agent_searches.push_front(crate::search::AgentSearchRecord {
+            agent,
+            callsign,
+            rgb: agent_rgb,
+            query,
+            mode,
+            hit_count,
+            matched_folders,
+            timestamp_sec: now_secs,
+        });
+        while self.recent_agent_searches.len() > 16 {
+            self.recent_agent_searches.pop_back();
+        }
+    }
+
     pub fn trigger_flip(&mut self) {
         if self.pipe_travel.is_some() {
             return;
@@ -947,8 +1124,8 @@ impl VoxelWorldState {
                     if let Some(wps) = self.route_map.get(&cid) {
                         self.node_heat.insert(cid, (1.0, pulse_rgb));
                         let mut pts = wps.clone();
-                        // Read flows OUT toward camera/active; Create/Write/Agent flows IN toward target
-                        if kind == ActivityKind::Read {
+                        // Read & Search flow OUT toward camera/active; Create/Write/Agent flow IN toward target
+                        if matches!(kind, ActivityKind::Read | ActivityKind::Search) {
                             pts.reverse();
                         }
                         pipe_routes.push(pts);
@@ -1037,6 +1214,7 @@ impl VoxelWorldState {
             let target_face = match kind {
                 ActivityKind::Created => FaceKind::Left,
                 ActivityKind::Modified | ActivityKind::Read => FaceKind::Right,
+                ActivityKind::Search => FaceKind::Top,
                 ActivityKind::Removed | ActivityKind::Permission | ActivityKind::Rename => {
                     FaceKind::Back
                 }
@@ -1103,7 +1281,21 @@ impl VoxelWorldState {
                 )
                 && (now_secs - self.last_auto_follow_secs) >= 1.0;
             let mut did_auto_follow = false;
-            if (is_agent || fs_follow_ready)
+            if kind == ActivityKind::Search {
+                // Separate Search Follow toggle (OFF by default!) with burst debounce so high-frequency
+                // agent searches never yank the camera around unless explicitly enabled.
+                if self.follow_ai_searches
+                    && self.voxel_drag.is_none()
+                    && !self.is_panning
+                    && tid != self.active_id
+                    && (now_secs - self.last_search_follow_secs) >= 2.2
+                {
+                    self.last_search_follow_secs = now_secs;
+                    self.pending_arrival_pulse = Some((tid, final_rgb, true));
+                    self.navigate_along_tree(tid);
+                    did_auto_follow = true;
+                }
+            } else if (is_agent || fs_follow_ready)
                 && self.follow_ai_camera
                 && self.voxel_drag.is_none()
                 && !self.is_panning
@@ -1115,9 +1307,10 @@ impl VoxelWorldState {
                 did_auto_follow = true;
             }
 
-            // Optional Functional Auto-Turn Voxel Face
+            // Optional Functional Auto-Turn Voxel Face (skip passive Search events unless search-follow moved here)
             if self.auto_turn_face
                 && self.voxel_drag.is_none()
+                && (kind != ActivityKind::Search || did_auto_follow)
                 && (tid == self.active_id || did_auto_follow)
             {
                 if did_auto_follow || self.pipe_travel.is_some() || !self.follow_path_queue.is_empty()
@@ -1163,6 +1356,7 @@ impl VoxelWorldState {
                 ActivityKind::Modified => self.telemetry_counters.modified += 1,
                 ActivityKind::Removed => self.telemetry_counters.removed += 1,
                 ActivityKind::Read => self.telemetry_counters.reads += 1,
+                ActivityKind::Search => self.telemetry_counters.searches += 1,
                 ActivityKind::Permission => self.telemetry_counters.perms += 1,
                 ActivityKind::Rename => self.telemetry_counters.modified += 1,
                 ActivityKind::Agent => {}
@@ -3345,8 +3539,10 @@ pub fn animate_live_pipe_flow_system(
         tf.scale = Vec3::splat(((0.72 + 0.35 * env) * orb.scale_mult).max(0.01));
     }
 
-    // 3. Smoothly decay voxel activity heat & pulse heated voxel edges cleanly
-    if !state.node_heat.is_empty() {
+    // 3. Smoothly decay voxel activity heat & render active 3D search illumination
+    let has_search_hl = !state.search_highlighted_nodes.is_empty();
+    let search_dirty = state.search_highlights_dirty;
+    if !state.node_heat.is_empty() || has_search_hl || search_dirty {
         let mut cooled_nodes = Vec::new();
         for (&nid, (heat, _)) in state.node_heat.iter_mut() {
             *heat -= dt * 0.22;
@@ -3354,23 +3550,41 @@ pub fn animate_live_pipe_flow_system(
                 cooled_nodes.push(nid);
             }
         }
+        let srgb = state.search_highlight_rgb;
+        let scol = LinearRgba::from(Color::srgb_u8(srgb[0], srgb[1], srgb[2]));
+        let search_pulse = 0.72 + 0.28 * (t * 4.2).sin().abs();
+
         for ev in edges_q.iter() {
+            let Some(mat) = materials.get_mut(&ev.material) else {
+                continue;
+            };
             if let Some(&(heat, rgb)) = state.node_heat.get(&ev.node_id) {
-                if let Some(mat) = materials.get_mut(&ev.material) {
-                    if heat <= 0.01 {
-                        mat.emissive = LinearRgba::from(ev.base_color);
-                    } else {
-                        let hcol = LinearRgba::from(Color::srgb_u8(rgb[0], rgb[1], rgb[2]));
-                        let pulse = 0.75 + 0.25 * (t * 7.0).sin().abs();
-                        mat.emissive = LinearRgba::from(ev.base_color) * (1.0 - heat * 0.5)
-                            + hcol * (heat * 3.4 * pulse);
-                    }
+                if heat <= 0.01 && !has_search_hl {
+                    mat.emissive = LinearRgba::from(ev.base_color);
+                } else if heat > 0.01 {
+                    let hcol = LinearRgba::from(Color::srgb_u8(rgb[0], rgb[1], rgb[2]));
+                    let pulse = 0.75 + 0.25 * (t * 7.0).sin().abs();
+                    mat.emissive = LinearRgba::from(ev.base_color) * (1.0 - heat * 0.5)
+                        + hcol * (heat * 3.4 * pulse);
+                    continue;
                 }
+            }
+            if has_search_hl {
+                if state.search_highlighted_nodes.contains_key(&ev.node_id) {
+                    mat.emissive = scol * (2.6 * search_pulse);
+                } else if state.search_ancestor_nodes.contains(&ev.node_id) {
+                    mat.emissive = LinearRgba::from(ev.base_color) * 0.7 + scol * 0.85;
+                } else {
+                    mat.emissive = LinearRgba::from(ev.base_color) * 0.32;
+                }
+            } else if search_dirty {
+                mat.emissive = LinearRgba::from(ev.base_color);
             }
         }
         for nid in cooled_nodes {
             state.node_heat.remove(&nid);
         }
+        state.search_highlights_dirty = false;
     }
 
     // 3b. Refresh 3D voxel face textures in-place when a live file highlight arrives (zero scene flicker!)

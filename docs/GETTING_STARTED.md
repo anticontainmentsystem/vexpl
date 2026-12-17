@@ -54,10 +54,10 @@ On first run, VEXPL opens the workspace initializer:
 | Step above workspace root | Click the `PARENT ABOVE ROOT` stub beneath the root voxel |
 | Pan and open Pan Minimap | Hold Middle Mouse and drag (`0` resets pan and zoom) |
 | Zoom in / out | Mouse Wheel |
-| Search scanned folders and files | `Ctrl+F` |
+| Quick search / Persistent Search Panel | `Ctrl+F` (quick bar, `Enter` for full panel) · `Ctrl+Shift+F` (Search Panel) · `F3` / `Shift+F3` (step hits in 3D) |
 | Toggle Left Operations / Right Widgets panels | `I` (Left Panel) · `Ctrl+Shift+B` (Right Panel) |
 | Reorder Right Panel widgets | Drag `⋮⋮` vertically or use `↑`/`↓` arrows on each card (`Guide` is top by default) |
-| Rebind shortcuts (64 actions) | `Ctrl+K` |
+| Rebind shortcuts (68 actions) | `Ctrl+K` |
 | In-App Quick Reference | `F1` |
 
 ---
@@ -68,5 +68,5 @@ On first run, VEXPL opens the workspace initializer:
 2. Connect an agent or CLI harness using either path:
    - **Side 1 (Agent Self-Onboarding)**: Click `+ Add to AGENTS.md`, `Copy Onboarding Prompt`, or `+ VEXPL_CONNECT.md`.
    - **Side 2 (Automatic Harness Hooks)**: Install the notifier script (`vexpl-notify.ps1` / `vexpl-notify.sh`) or hook templates for Antigravity, Claude Code, or Cursor.
-3. Enable `Follow AI Camera` (`Alt+F`) and `Auto-Turn Voxel Face` (`Alt+T`) in the Right Panel `LIVE CONTROLS` card if you want the camera and voxel face to track incoming events.
+3. Enable `Follow AI Camera` (`Alt+F`) and `Auto-Turn Voxel Face` (`Alt+T`) in the Right Panel `LIVE CONTROLS` card if you want the camera and voxel face to track incoming edits (`Follow AI Searches` `Alt+S` is a separate toggle, off by default).
 4. Click `Edit` on a file in the Telemetry Console (`Alt+L`) to open it in the editor (`⤢ IDE`) with syntax highlighting, multi-file tabs, line diff markers, and `⫼ Split` side-by-side diff.

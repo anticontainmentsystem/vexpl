@@ -36,15 +36,16 @@
 
 ### Filesystem & 3D Navigation
 - **6-Sided Folders & 90° Pipes**: Click any pipe or neighboring folder to move along the path, hold middle-mouse to pan with the Pan Minimap, or use keyboard navigation (`←` / `→` / `↑` / `↓`, `1`–`6`, `F`, `Home`, `Ctrl+F`).
+- **Unified 3D Search (`Ctrl+F` / `Ctrl+Shift+F`)**: Persistent Search Panel supporting names, parallel full-text content search, `@symbol` / `#heading` lookup, `.zip` archive filenames, exact duplicate finder, inline query operators (`ext:`, `type:`, `size:>`, `modified:`, `git:dirty`, `agent:`, `secret:`, `-exclude`), regex, fuzzy matching, history, and saved searches. Matching voxels and ancestor paths light up in 3D and on the Pan Minimap, with `F3` / `Shift+F3` hit stepping.
 - **Real-Time Disk Watching**: Uses `ReadDirectoryChangesW` on Windows and `inotify` on Linux to update the tree and highlight changed files as they happen. Active scans can be cancelled via `✕ Stop` and are capped at 25,000 folders for safety.
 - **Compressed Archives**: `.zip`, `.7z`, `.rar`, `.tar`, `.tgz`, and `.iso` files appear alongside folders; `.zip` contents can be inspected, extracted, and created in pure Rust.
 - **File Classification & Model Headers**: 5-tier classifier (custom rules, extension/filename table, MIME lookup, OS lookup, magic-byte sniffing) plus header inspection for `.gguf`, `.safetensors`, `.onnx`, and `.pt` files.
 - **Git Status & IDE Launchers**: Displays Git branch and dirty counts per folder and launches installed editors (`Cursor`, `VS Code`, `Antigravity IDE`, `Windsurf`, `Zed`, `RustRover`, `IntelliJ`, `PyCharm`, `Neovim`).
 
 ### AI Agent Activity, Live Editor & Watchdog
-- **Local Agent Bridge (`127.0.0.1:47821`, `Ctrl+Shift+A`)**: Loopback-only HTTP/JSON server with two onboarding paths: self-onboarding instructions (`AGENTS.md`, `VEXPL_CONNECT.md`, or copyable prompt) for any agent, and deterministic hook scripts (`vexpl-notify.ps1` / `vexpl-notify.sh`) plus templates for Antigravity, Claude Code, and Cursor.
+- **Local Agent Bridge & Search API (`127.0.0.1:47821`, `Ctrl+Shift+A`)**: Loopback-only HTTP/JSON server with self-onboarding (`AGENTS.md`, `VEXPL_CONNECT.md`, copyable prompt), deterministic hook scripts (`vexpl-notify.ps1` / `vexpl-notify.sh`) plus templates for Antigravity, Claude Code, and Cursor, and fast local search endpoints (`GET /map`, `GET|POST /search`, `POST /search/symbols`) so agents can search the indexed workspace directly.
 - **Multi-Agent Identification**: Assigns 3-letter callsigns and colors to common IDEs, CLI harnesses, frameworks, and local runtimes (`AGY`, `CLD`, `CDX`, `GPT`, `GEM`, `CSR`, `WND`, `OPC`, `GSE`, `OCW`, `AID`, `CLN`, `ROO`, `COP`, `ZED`, `OLM`, `LMS`, `LCH`, `CRW`, `AGN`, `N8N`), with deterministic fallback callsigns for any other agent name.
-- **Telemetry Console (`Alt+L`) & Camera Follow (`Alt+F` / `Alt+T`)**: Logs OS disk events and agent bridge events with filters, jump links (`Go`), and direct editor links (`Edit`). Optional `Follow AI` and `Auto-Turn Face` modes follow activity across folders.
+- **Telemetry Console (`Alt+L`) & Camera Follow (`Alt+F` / `Alt+S` / `Alt+T`)**: Logs OS disk events and agent bridge events (including searches) with filters, jump links (`Go`), and direct editor links (`Edit`). Separate `Follow AI Camera` (`Alt+F`, on by default), `Follow AI Searches` (`Alt+S`, off by default), and `Auto-Turn Face` (`Alt+T`) controls.
 - **Inline & Expandable Code Editor (`⤢ IDE`)**: Tracks agent-touched files, reloads disk changes without overwriting unsaved manual edits, scrolls to the first changed line (`↓ L{line}`), and includes syntax highlighting (Rust, Python, JS/TS, JSON, TOML/YAML/CONF/`.env`, Markdown, Shell/PowerShell), multi-file tabs, gutter `+`/`~` diff markers, unified diff, and side-by-side split diff.
 - **Watchdog Manager (`Ctrl+Shift+W`)**: Configurable rules stored in `watchdog.conf` for sensitive files (`.env`, `*.pem`, `*.key`, `.mcp.json`, `.git/config`, SSH keys), permission changes (`PERM`), multi-agent write collisions (`COLLISION`), high-frequency write hotspots (`HOTSPOT`), protected folders, and muted folders.
 
@@ -60,7 +61,7 @@
 - **Factory Reset & Startup Recovery**: `File → Factory Reset VEXPL…` (`Ctrl+Alt+Shift+Backspace`) resets settings, hotkeys, rules, Watchdog config, registered agents, and default cache while keeping the Encrypted Secrets Vault intact unless explicitly checked. CLI flags `--safe-mode`, `--revert-settings`, `--factory-reset`, and (on Linux) `--software-render` / `--hardware-gpu` support recovery if startup fails; a startup sentinel detects crashes and offers recovery automatically (including Mesa software-rendering fallback on legacy OpenGL 3.3 Linux GPUs).
 - **Opt-In Tree Snapshot Cache (`Ctrl+Alt+S`)**: Disabled by default. When enabled, lets you pick a cache folder, inspect or delete individual `.vexplcache` files, and choose exit behavior (`Ask`, `Update & Keep`, `Leave As-Is`, `Clear on Exit`).
 - **In-App Update Checker (`Help → Check for Updates…`)**: Checks GitHub Releases (read-only), downloads the matching Windows or Linux package, verifies its SHA-256 hash against `SHA256SUMS.txt`, and launches the upgrade.
-- **Hotkeys & Optional RustyFiles Integration**: 64 rebindable shortcuts (`Ctrl+K`). Works standalone, with optional integration for [RustyFiles](https://github.com/gelenmedya/rustyfiles) when installed.
+- **Hotkeys & Optional RustyFiles Integration**: 68 rebindable shortcuts (`Ctrl+K`). Works standalone, with optional integration for [RustyFiles](https://github.com/gelenmedya/rustyfiles) when installed.
 
 ---
 
@@ -90,6 +91,7 @@ cargo test -p voxel-core
 | Document | Contents |
 | :--- | :--- |
 | [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md) | Installation, first launch, navigation, and basic workflow |
+| [docs/SEARCH.md](docs/SEARCH.md) | Unified 3D search, content/symbol/duplicate modes, operators, and AI Agent Search API |
 | [docs/SETTINGS_AND_RECOVERY.md](docs/SETTINGS_AND_RECOVERY.md) | Config files, 1-step rollback, factory reset, and startup recovery flags |
 | [docs/WATCHDOG_AND_TELEMETRY.md](docs/WATCHDOG_AND_TELEMETRY.md) | Telemetry console, agent callsigns, pipe animation, and Watchdog rules |
 | [docs/AGENT_BRIDGE.md](docs/AGENT_BRIDGE.md) | Localhost HTTP/JSON bridge (`127.0.0.1:47821`), onboarding, hooks, and file fallback |
@@ -100,6 +102,15 @@ cargo test -p voxel-core
 | [CHANGELOG.md](CHANGELOG.md) | Release history |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Development setup and PR guidelines |
 | [SECURITY.md](SECURITY.md) | Security model and vulnerability reporting |
+
+---
+
+## Contributing & Community
+
+Contributions, bug reports, forks, and platform testing are welcome.
+- Join [GitHub Discussions](https://github.com/anticontainmentsystem/vexpl/discussions) for questions, ideas, and feedback.
+- Open an issue using the templates in [Issues](https://github.com/anticontainmentsystem/vexpl/issues).
+- See [CONTRIBUTING.md](CONTRIBUTING.md) for local build setup and pull request guidelines.
 
 ---
 

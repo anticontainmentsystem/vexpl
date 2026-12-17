@@ -89,7 +89,7 @@ pub(super) fn render_callouts_and_telemetry_console(
                     for c in off_screen_items.iter().take(4) {
                         let btn = egui::Button::new(
                             egui::RichText::new(format!(
-                                "⚡ [{}] {} {} ({}) →",
+                                "[{}] {} {} ({}) →",
                                 c.callsign,
                                 c.action_label,
                                 truncate_str(&c.file_label, 18),
@@ -120,7 +120,7 @@ pub(super) fn render_callouts_and_telemetry_console(
                     for o in out_of_root.iter().take(3) {
                         let btn = egui::Button::new(
                             egui::RichText::new(format!(
-                                "⚡ [{}] {} {} (outside root) · Open →",
+                                "[{}] {} {} (outside root) · Open →",
                                 o.callsign,
                                 o.action_label,
                                 truncate_str(&o.file_label, 20),
@@ -160,7 +160,7 @@ pub(super) fn render_callouts_and_telemetry_console(
                 for o in out_of_root.iter().take(3) {
                     let btn = egui::Button::new(
                         egui::RichText::new(format!(
-                            "⚡ [{}] {} {} (outside root) · Open →",
+                            "[{}] {} {} (outside root) · Open →",
                             o.callsign,
                             o.action_label,
                             truncate_str(&o.file_label, 20),
@@ -217,8 +217,8 @@ pub(super) fn render_callouts_and_telemetry_console(
                             let tc = &state.telemetry_counters;
                             h.label(
                                 egui::RichText::new(format!(
-                                    "+{} ~{} -{} P:{} ⚠:{}",
-                                    tc.created, tc.modified, tc.removed, tc.perms, tc.alerts
+                                    "+{} ~{} -{} ?{} P:{} [!]:{}",
+                                    tc.created, tc.modified, tc.removed, tc.searches, tc.perms, tc.alerts
                                 ))
                                 .monospace()
                                 .size(9.5)
@@ -229,7 +229,7 @@ pub(super) fn render_callouts_and_telemetry_console(
                                 }),
                             );
                             h.with_layout(egui::Layout::right_to_left(egui::Align::Center), |r| {
-                                if r.small_button("✕")
+                                if r.small_button("×")
                                     .on_hover_text("Hide Telemetry Terminal (toggle via top bar '■ Log')")
                                     .clicked()
                                 {
@@ -256,6 +256,7 @@ pub(super) fn render_callouts_and_telemetry_console(
                                 (4, "Deletes"),
                                 (5, "Perms"),
                                 (6, "Alerts"),
+                                (7, "Searches"),
                             ] {
                                 f.selectable_value(&mut ui.telemetry_filter, idx, lbl);
                             }
@@ -283,6 +284,7 @@ pub(super) fn render_callouts_and_telemetry_console(
                                         4 => e.kind == ActivityKind::Removed,
                                         5 => e.kind == ActivityKind::Permission,
                                         6 => e.is_alert,
+                                        7 => e.kind == ActivityKind::Search,
                                         _ => true,
                                     })
                                     .take(40)

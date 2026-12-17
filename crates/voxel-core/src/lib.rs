@@ -7,6 +7,7 @@ pub mod integrations;
 pub mod platform;
 pub mod scanner;
 pub mod scene;
+pub mod search;
 pub mod settings;
 pub mod textures;
 pub mod ui;
@@ -183,6 +184,7 @@ pub fn run_app(platform: Arc<dyn PlatformAdapter>) {
     let mut world_state = VoxelWorldState::default();
     world_state.watchdog = watchdog::WatchdogEngine::load(&cfg_dir);
     world_state.follow_ai_camera = app_settings.follow_ai_camera;
+    world_state.follow_ai_searches = app_settings.follow_ai_searches;
     world_state.auto_turn_face = app_settings.auto_turn_face;
     world_state.include_system = app_settings.layout.include_system;
     world_state.include_symlinks = app_settings.layout.include_symlinks;

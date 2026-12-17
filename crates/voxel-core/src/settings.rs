@@ -161,6 +161,8 @@ pub struct AppSettings {
     pub right_widget_order: Vec<RightWidgetKind>,
     /// Follow live AI & disk activity across folders automatically (ON by default, persisted).
     pub follow_ai_camera: bool,
+    /// Follow high-frequency AI search events with the 3D camera (OFF by default, persisted).
+    pub follow_ai_searches: bool,
     /// Auto-turn the focused voxel to its matching functional face on edit/create/delete/read (ON by default, persisted).
     pub auto_turn_face: bool,
     /// Persisted panel open states, widget visibility, and drawer widths.
@@ -177,6 +179,7 @@ impl Default for AppSettings {
             cache_exit_policy: CacheExitPolicy::Ask,
             right_widget_order: RightWidgetKind::default_order(),
             follow_ai_camera: true,
+            follow_ai_searches: false,
             auto_turn_face: true,
             layout: WorkspaceLayoutSettings::default(),
         }
@@ -245,6 +248,7 @@ impl AppSettings {
             "custom_rules.conf",
             "watchdog.conf",
             "registered-agents.tsv",
+            "saved-searches.tsv",
             "agent-events.jsonl",
         ];
         for name in files_to_remove {
@@ -332,6 +336,10 @@ impl AppSettings {
                 "follow_ai_camera" => {
                     let lower = val.to_ascii_lowercase();
                     settings.follow_ai_camera = matches!(lower.as_str(), "1" | "true" | "yes" | "on");
+                }
+                "follow_ai_searches" => {
+                    let lower = val.to_ascii_lowercase();
+                    settings.follow_ai_searches = matches!(lower.as_str(), "1" | "true" | "yes" | "on");
                 }
                 "auto_turn_face" => {
                     let lower = val.to_ascii_lowercase();
@@ -443,6 +451,10 @@ impl AppSettings {
         out.push_str(&format!(
             "follow_ai_camera = {}\n",
             if self.follow_ai_camera { "true" } else { "false" }
+        ));
+        out.push_str(&format!(
+            "follow_ai_searches = {}\n",
+            if self.follow_ai_searches { "true" } else { "false" }
         ));
         out.push_str(&format!(
             "auto_turn_face = {}\n",

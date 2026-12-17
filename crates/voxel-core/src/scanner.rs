@@ -1137,6 +1137,7 @@ pub enum ActivityKind {
     Modified,
     Removed,
     Read,
+    Search,
     Rename,
     Permission,
     Agent,
@@ -1149,6 +1150,7 @@ impl ActivityKind {
             ActivityKind::Modified => "WRITE",
             ActivityKind::Removed => "DELETE",
             ActivityKind::Read => "READ",
+            ActivityKind::Search => "SEARCH",
             ActivityKind::Rename => "RENAME",
             ActivityKind::Permission => "PERM",
             ActivityKind::Agent => "AGENT",
@@ -1161,6 +1163,7 @@ impl ActivityKind {
             ActivityKind::Modified => [251, 191, 36],   // Amber Gold
             ActivityKind::Removed => [251, 113, 133],   // Alert Coral
             ActivityKind::Read => [125, 211, 252],      // Ice Sky Cyan
+            ActivityKind::Search => [34, 211, 238],     // Electric Radar Cyan
             ActivityKind::Rename => [56, 189, 248],     // Bright Sky
             ActivityKind::Permission => [249, 115, 22], // Vivid Orange
             ActivityKind::Agent => [192, 132, 252],     // Neon Violet

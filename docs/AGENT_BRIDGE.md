@@ -34,6 +34,10 @@ Checks that the bridge is running and lists available endpoints.
   "port": 47821,
   "endpoints": [
     "GET /status",
+    "GET /map",
+    "GET /search",
+    "POST /search",
+    "POST /search/symbols",
     "POST /register",
     "POST /unregister",
     "POST /event",
@@ -43,7 +47,7 @@ Checks that the bridge is running and lists available endpoints.
 ```
 
 ### `GET /status`
-Returns the current OS, workspace root, focused folder path, and registered agent count.
+Returns the current OS, workspace root, focused folder path, registered agent count, and (when `Share w/ AI` is enabled) the user's active search query and top hits.
 
 ```json
 {
@@ -51,9 +55,33 @@ Returns the current OS, workspace root, focused folder path, and registered agen
   "root_path": "<workspace-root>",
   "active_folder": "<focused-voxel-path>",
   "active_name": "<focused-folder-name>",
-  "registered_agents": 1
+  "registered_agents": 1,
+  "active_search": "",
+  "pinned_hits": []
 }
 ```
+
+### `GET /map`
+Returns a compact JSON overview of the workspace or focused subtree (`?scope=focused&max=80`): folder counts, sizes, top categories, instruction docs (`AGENTS.md`, `CLAUDE.md`, `SKILL.md`, `README.md`), and Git dirty file count.
+
+### `POST /search` & `GET /search`
+Runs VEXPL's indexed search engine across names, file contents, symbols, `.zip` archives, or duplicates, returns compact JSON, and highlights matching voxels in 3D.
+
+```json
+{
+  "agent": "Claude Code",
+  "query": "factory_reset ext:rs",
+  "mode": "content",
+  "scope": "focused",
+  "context_lines": 1,
+  "max_results": 40
+}
+```
+
+Modes: `all`, `names`, `content`, `symbols`, `archives`, `duplicates`. Optional booleans: `regex`, `case_sensitive`, `fuzzy`, `include_ignored`, `include_archives`.
+
+### `POST /search/symbols`
+Same parameters as `POST /search`, locked to `symbols` mode (functions, structs, enums, classes, traits, and Markdown `#` headings with exact 1-based line numbers).
 
 ### `POST /register`
 Registers an agent in `⚡ AI & MCP` and saves it to `<config_dir>/registered-agents.tsv`.
@@ -82,7 +110,7 @@ Sends a file or folder activity event to animate along the pipes and highlight t
 }
 ```
 
-Supported `action` values: `create` (`created`/`add`/`new`), `edit` (`modify`/`modified`/`edited`/`write`), `read` (`reading`/`inspect`/`scan`/`view`), `delete` (`remove`/`removed`/`rm`), `rename` (`renamed`/`move`/`mv`), `perm` (`permission`/`chmod`/`attrib`/`metadata`), and `agent`.
+Supported `action` values: `create` (`created`/`add`/`new`), `edit` (`modify`/`modified`/`edited`/`write`), `read` (`reading`/`inspect`/`scan`/`view`), `search` (`grep`/`glob`/`find`/`lookup`, accepts optional `"query"`), `delete` (`remove`/`removed`/`rm`), `rename` (`renamed`/`move`/`mv`), `perm` (`permission`/`chmod`/`attrib`/`metadata`), and `agent`.
 
 ### `POST /focus`
 Moves the 3D camera to the specified folder inside the loaded workspace tree.

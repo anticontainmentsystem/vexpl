@@ -20,6 +20,7 @@ pub struct GitRepoInfo {
     pub branch: String,
     pub modified_count: usize,
     pub untracked_count: usize,
+    pub changed_files: Vec<String>,
 }
 
 /// Fast git repository inspector (walks up for `.git`, reads HEAD, and queries `git status --porcelain`).
@@ -64,6 +65,7 @@ pub fn inspect_git_repo(dir: &Path) -> Option<GitRepoInfo> {
 
     let mut modified_count = 0usize;
     let mut untracked_count = 0usize;
+    let mut changed_files = Vec::new();
     let mut cmd = Command::new("git");
     cmd.args(["status", "--porcelain"])
         .current_dir(&repo_root)
@@ -81,6 +83,13 @@ pub fn inspect_git_repo(dir: &Path) -> Option<GitRepoInfo> {
                 } else if !line.trim().is_empty() {
                     modified_count += 1;
                 }
+                if line.len() > 3 {
+                    let rel = line[3..].trim().trim_matches('"');
+                    let rel = rel.rsplit(" -> ").next().unwrap_or(rel);
+                    if !rel.is_empty() {
+                        changed_files.push(rel.to_string());
+                    }
+                }
             }
         }
     }
@@ -90,6 +99,7 @@ pub fn inspect_git_repo(dir: &Path) -> Option<GitRepoInfo> {
         branch,
         modified_count,
         untracked_count,
+        changed_files,
     })
 }
 

@@ -1,9 +1,14 @@
-use crate::scanner::ActivityKind;
-use std::collections::HashMap;
+use crate::scanner::{ActivityKind, NodeId, ScannedTree};
+use crate::search::{
+    results_to_json, run_search_sync, workspace_map_to_json, SearchExternalContext, SearchMode,
+    SearchRequest,
+};
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -31,6 +36,14 @@ pub enum AgentBridgeEvent {
         kind: ActivityKind,
         source: String,
     },
+    Search {
+        agent: String,
+        query: String,
+        mode: String,
+        hit_count: usize,
+        matched_folders: Vec<NodeId>,
+        primary_path: Option<PathBuf>,
+    },
     FocusPath(PathBuf),
 }
 
@@ -40,7 +53,12 @@ pub struct SharedWorkspaceState {
     pub root_path: PathBuf,
     pub active_folder: PathBuf,
     pub active_name: String,
+    pub active_node_id: NodeId,
     pub agent_count: usize,
+    pub tree: Option<Arc<ScannedTree>>,
+    pub dirty_paths: HashSet<String>,
+    pub active_search_query: String,
+    pub pinned_hits: Vec<String>,
 }
 
 pub struct AgentBridgeHandle {
@@ -122,13 +140,18 @@ pub fn onboarding_prompt_text(port: u16, config_dir: &Path) -> String {
 1. Register yourself with VEXPL:\n\
    POST {base}/register\n\
    Body: {{\"id\":\"<your-id>\",\"name\":\"<Your Name>\",\"kind\":\"coding-agent\",\"command\":\"<cli-command-if-any>\",\"description\":\"<short role>\"}}\n\
-2. Check which 3D folder voxel I am currently looking at:\n\
+2. Check current root, focused voxel, and active user search:\n\
    GET {base}/status\n\
-3. Stream live visual activity into VEXPL's 3D glass pipes whenever you read, create, edit, or delete files:\n\
+3. Fast workspace map & search (saves tokens vs repeated CLI scans):\n\
+   GET {base}/map\n\
+   POST {base}/search\n\
+   Body: {{\"agent\":\"<Your Name>\",\"query\":\"<terms or ext:rs size:>10kb>\",\"mode\":\"all|names|content|symbols|archives|duplicates\",\"max_results\":40,\"context_lines\":1}}\n\
+   POST {base}/search/symbols  (fast function/class/heading index)\n\
+4. Stream file & search activity into VEXPL:\n\
    POST {base}/event\n\
-   Body: {{\"agent\":\"<Your Name>\",\"action\":\"edit\",\"path\":\"<absolute-file-or-folder-path>\"}}\n\
-   (Actions: create | edit | remove | agent — or append JSON lines to {})\n\
-4. Glide VEXPL's 3D camera to a folder you want to highlight:\n\
+   Body: {{\"agent\":\"<Your Name>\",\"action\":\"read|edit|create|delete|search\",\"path\":\"<absolute-path>\",\"query\":\"<optional-search-query>\"}}\n\
+   (File fallback: append JSON lines to {})\n\
+5. Move VEXPL's 3D camera to a folder:\n\
    POST {base}/focus\n\
    Body: {{\"path\":\"<absolute-folder-path>\"}}",
         events_file.display()
@@ -138,23 +161,26 @@ pub fn onboarding_prompt_text(port: u16, config_dir: &Path) -> String {
 pub fn write_vexpl_connect_doc(target_dir: &Path, port: u16, config_dir: &Path) -> Result<PathBuf, String> {
     let dest = target_dir.join("VEXPL_CONNECT.md");
     let body = format!(
-        "# VEXPL Agent Onboarding & Live 3D Bridge\n\n\
-This workspace is visually explored with **VEXPL** (3D Voxel File & AI Workspace).\n\
-AI coding agents, IDEs, and local tools can onboard themselves by connecting to VEXPL's local loopback bridge.\n\n\
+        "# VEXPL Agent Bridge & Local Search API\n\n\
+This workspace is open in **VEXPL** (3D voxel file explorer and AI workspace viewer).\n\
+AI coding agents, IDEs, and local tools can connect via the loopback HTTP bridge.\n\n\
 ## Endpoints (`http://127.0.0.1:{port}`)\n\n\
-- `GET /status` — Returns the currently open root folder and active focused voxel path.\n\
+- `GET /status` — Returns OS, root folder, focused voxel path, active user search, and pinned hits.\n\
+- `GET /map` — Compact workspace/subtree overview (folder counts, sizes, top types, agent docs, Git dirty count).\n\
+- `POST /search` (or `GET /search?q=...&mode=content`) — Fast indexed search across names, file contents, symbols, `.zip` archives, and duplicates:\n\
+```json\n\
+{{\"agent\": \"My AI Agent\", \"query\": \"factory_reset ext:rs\", \"mode\": \"content\", \"max_results\": 40, \"context_lines\": 1}}\n\
+```\n\
+- `POST /search/symbols` — Function, struct, class, and Markdown `#` heading lookup with exact line numbers.\n\
 - `POST /register` — Register yourself in VEXPL's Connected Agents panel:\n\
 ```json\n\
 {{\"id\": \"my-agent\", \"name\": \"My AI Agent\", \"kind\": \"coding-agent\", \"command\": \"claude\", \"description\": \"Project coding assistant\"}}\n\
 ```\n\
-- `POST /event` — Animate glowing 3D data pulses along VEXPL's translucent pipes and highlight the touched voxel:\n\
+- `POST /event` — Report file or search activity (`read`, `edit`, `create`, `delete`, `rename`, `perm`, `search`, `agent`):\n\
 ```json\n\
 {{\"agent\": \"My AI Agent\", \"action\": \"edit\", \"path\": \"/absolute/path/to/file\"}}\n\
 ```\n\
-- `POST /focus` — Glide VEXPL's 3D camera to a specific folder:\n\
-```json\n\
-{{\"path\": \"/absolute/path/to/folder\"}}\n\
-```\n\
+- `POST /focus` — Move VEXPL's 3D camera to a folder (`{{\"path\": \"/absolute/path/to/folder\"}}`).\n\
 - `POST /unregister` — Remove your registration (`{{\"id\": \"my-agent\"}}`).\n\n\
 ## File Fallback (No HTTP Required)\n\
 Append one JSON line per event to `{}`.\n",
@@ -193,6 +219,72 @@ fn json_get_str(json: &str, key: &str) -> Option<String> {
         }
     }
     None
+}
+
+fn json_get_bool(json: &str, key: &str) -> Option<bool> {
+    let needle = format!("\"{key}\"");
+    let idx = json.find(&needle)?;
+    let rest = &json[idx + needle.len()..];
+    let colon = rest.find(':')?;
+    let after = rest[colon + 1..].trim_start();
+    if after.starts_with("true") {
+        Some(true)
+    } else if after.starts_with("false") {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+fn json_get_usize(json: &str, key: &str) -> Option<usize> {
+    let needle = format!("\"{key}\"");
+    let idx = json.find(&needle)?;
+    let rest = &json[idx + needle.len()..];
+    let colon = rest.find(':')?;
+    let after = rest[colon + 1..].trim_start();
+    let digits: String = after.chars().take_while(|c| c.is_ascii_digit()).collect();
+    digits.parse::<usize>().ok()
+}
+
+fn url_decode_param(s: &str) -> String {
+    let mut out = Vec::with_capacity(s.len());
+    let bytes = s.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'+' {
+            out.push(b' ');
+            i += 1;
+        } else if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
+                if let Ok(val) = u8::from_str_radix(hex, 16) {
+                    out.push(val);
+                    i += 3;
+                    continue;
+                }
+            }
+            out.push(bytes[i]);
+            i += 1;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).to_string()
+}
+
+fn parse_query_params(qs: &str) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    for pair in qs.split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        if let Some((k, v)) = pair.split_once('=') {
+            map.insert(url_decode_param(k), url_decode_param(v));
+        } else {
+            map.insert(url_decode_param(pair), String::new());
+        }
+    }
+    map
 }
 
 fn json_escape(s: &str) -> String {
@@ -334,24 +426,151 @@ fn handle_client(
         return;
     }
 
-    match (method, path) {
+    let (route_path, query_str) = match path.split_once('?') {
+        Some((p, q)) => (p, q),
+        None => (path, ""),
+    };
+
+    match (method, route_path) {
         ("GET", "/") | ("GET", "/health") => {
             let body = format!(
-                "{{\"app\":\"VEXPL\",\"bridge\":\"active\",\"port\":{port},\"endpoints\":[\"GET /status\",\"POST /register\",\"POST /unregister\",\"POST /event\",\"POST /focus\"]}}"
+                "{{\"app\":\"VEXPL\",\"bridge\":\"active\",\"port\":{port},\"endpoints\":[\"GET /status\",\"GET /map\",\"GET /search\",\"POST /search\",\"POST /search/symbols\",\"POST /register\",\"POST /unregister\",\"POST /event\",\"POST /focus\"]}}"
             );
             send_http_json(&mut stream, "200 OK", &body);
         }
         ("GET", "/status") => {
             let st = shared_state.lock().map(|g| g.clone()).unwrap_or_default();
+            let mut pinned_json = String::from("[");
+            for (i, p) in st.pinned_hits.iter().take(20).enumerate() {
+                if i > 0 {
+                    pinned_json.push(',');
+                }
+                pinned_json.push('"');
+                pinned_json.push_str(&json_escape(p));
+                pinned_json.push('"');
+            }
+            pinned_json.push(']');
             let body = format!(
-                "{{\"os\":\"{}\",\"root_path\":\"{}\",\"active_folder\":\"{}\",\"active_name\":\"{}\",\"registered_agents\":{}}}",
+                "{{\"os\":\"{}\",\"root_path\":\"{}\",\"active_folder\":\"{}\",\"active_name\":\"{}\",\"registered_agents\":{},\"active_search\":\"{}\",\"pinned_hits\":{}}}",
                 json_escape(&st.os_name),
                 json_escape(&st.root_path.to_string_lossy()),
                 json_escape(&st.active_folder.to_string_lossy()),
                 json_escape(&st.active_name),
-                st.agent_count
+                st.agent_count,
+                json_escape(&st.active_search_query),
+                pinned_json,
             );
             send_http_json(&mut stream, "200 OK", &body);
+        }
+        ("GET", "/map") => {
+            let st = shared_state.lock().map(|g| g.clone()).unwrap_or_default();
+            let Some(tree) = st.tree else {
+                send_http_json(&mut stream, "503 Service Unavailable", "{\"error\":\"Workspace tree not loaded yet\"}");
+                return;
+            };
+            let params = parse_query_params(query_str);
+            let max_folders = params
+                .get("max")
+                .and_then(|v| v.parse::<usize>().ok())
+                .unwrap_or(80);
+            let scope_node = params.get("scope").and_then(|sc| {
+                if sc.eq_ignore_ascii_case("focused") || sc.eq_ignore_ascii_case("active") {
+                    Some(st.active_node_id)
+                } else {
+                    let norm = sc.replace('\\', "/").trim_matches('/').to_ascii_lowercase();
+                    tree.nodes.iter().find(|n| {
+                        n.path_lower == norm
+                            || n.full_path.to_string_lossy().eq_ignore_ascii_case(sc)
+                    }).map(|n| n.id)
+                }
+            });
+            let json = workspace_map_to_json(&tree, scope_node, max_folders, &st.dirty_paths);
+            send_http_json(&mut stream, "200 OK", &json);
+        }
+        ("GET", "/search") | ("POST", "/search") | ("POST", "/search/symbols") => {
+            let st = shared_state.lock().map(|g| g.clone()).unwrap_or_default();
+            let Some(tree) = st.tree else {
+                send_http_json(&mut stream, "503 Service Unavailable", "{\"error\":\"Workspace tree not loaded yet\"}");
+                return;
+            };
+            let qparams = parse_query_params(query_str);
+            let mut query_text = json_get_str(body, "query")
+                .or_else(|| json_get_str(body, "q"))
+                .or_else(|| qparams.get("q").cloned())
+                .or_else(|| qparams.get("query").cloned())
+                .unwrap_or_default();
+            if let Some(ext) = json_get_str(body, "ext").or_else(|| qparams.get("ext").cloned()) {
+                if !ext.trim().is_empty() && !query_text.to_ascii_lowercase().contains("ext:") {
+                    query_text.push_str(&format!(" ext:{}", ext.trim()));
+                }
+            }
+            if let Some(ty) = json_get_str(body, "type").or_else(|| qparams.get("type").cloned()) {
+                if !ty.trim().is_empty() && !query_text.to_ascii_lowercase().contains("type:") {
+                    query_text.push_str(&format!(" type:{}", ty.trim()));
+                }
+            }
+            let mode = if route_path == "/search/symbols" {
+                SearchMode::Symbols
+            } else {
+                json_get_str(body, "mode")
+                    .or_else(|| qparams.get("mode").cloned())
+                    .map(|m| SearchMode::from_str_loose(&m))
+                    .unwrap_or(SearchMode::All)
+            };
+            let agent_name = json_get_str(body, "agent")
+                .or_else(|| qparams.get("agent").cloned())
+                .unwrap_or_else(|| "Agent".to_string());
+            let scope_raw = json_get_str(body, "scope").or_else(|| qparams.get("scope").cloned());
+            let scope_node = scope_raw.as_deref().and_then(|sc| {
+                if sc.eq_ignore_ascii_case("focused") || sc.eq_ignore_ascii_case("active") {
+                    Some(st.active_node_id)
+                } else {
+                    let norm = sc.replace('\\', "/").trim_matches('/').to_ascii_lowercase();
+                    tree.nodes.iter().find(|n| {
+                        n.path_lower == norm
+                            || n.full_path.to_string_lossy().eq_ignore_ascii_case(sc)
+                    }).map(|n| n.id)
+                }
+            });
+            let max_results = json_get_usize(body, "max_results")
+                .or_else(|| qparams.get("max").and_then(|v| v.parse().ok()))
+                .unwrap_or(60)
+                .clamp(1, 500);
+            let context_lines = json_get_usize(body, "context_lines")
+                .or_else(|| qparams.get("context").and_then(|v| v.parse().ok()))
+                .unwrap_or(0)
+                .min(4);
+            let req = SearchRequest {
+                query: query_text.trim().to_string(),
+                mode,
+                scope_node,
+                use_regex: json_get_bool(body, "regex").unwrap_or(false),
+                case_sensitive: json_get_bool(body, "case_sensitive").unwrap_or(false),
+                fuzzy: json_get_bool(body, "fuzzy").unwrap_or(true),
+                include_ignored: json_get_bool(body, "include_ignored").unwrap_or(false),
+                include_archives: json_get_bool(body, "include_archives").unwrap_or(true),
+                context_lines,
+                max_results,
+                agent_source: Some(agent_name.clone()),
+            };
+            let ext_ctx = SearchExternalContext {
+                dirty_paths: st.dirty_paths.clone(),
+                ..Default::default()
+            };
+            let cancel = AtomicBool::new(false);
+            let res = run_search_sync(&tree, &req, &ext_ctx, &cancel);
+            let matched_folders: Vec<NodeId> = res.folder_hit_counts.keys().copied().take(48).collect();
+            let primary_path = res.hits.first().map(|h| h.full_path.clone());
+            let _ = tx.send(AgentBridgeEvent::Search {
+                agent: agent_name,
+                query: req.query.clone(),
+                mode: mode.id_str().to_string(),
+                hit_count: res.hits.len(),
+                matched_folders,
+                primary_path,
+            });
+            let json = results_to_json(&res, max_results);
+            send_http_json(&mut stream, "200 OK", &json);
         }
         ("POST", "/register") => {
             let name = json_get_str(body, "name")
@@ -409,9 +628,11 @@ fn handle_client(
             let action = json_get_str(body, "action")
                 .or_else(|| json_get_str(body, "kind"))
                 .unwrap_or_else(|| "agent".to_string());
+            let query_opt = json_get_str(body, "query");
             let kind = match action.to_ascii_lowercase().as_str() {
                 "create" | "created" | "add" | "new" => ActivityKind::Created,
                 "delete" | "remove" | "removed" | "rm" => ActivityKind::Removed,
+                "search" | "grep" | "glob" | "find" | "lookup" => ActivityKind::Search,
                 "read" | "reading" | "inspect" | "scan" | "view" => ActivityKind::Read,
                 "rename" | "renamed" | "move" | "mv" => ActivityKind::Rename,
                 "perm" | "permission" | "chmod" | "attrib" | "metadata" => {
@@ -420,10 +641,31 @@ fn handle_client(
                 "modify" | "modified" | "edit" | "edited" | "write" => ActivityKind::Modified,
                 _ => ActivityKind::Agent,
             };
+            let pb = PathBuf::from(&target_path);
+            if kind == ActivityKind::Search {
+                let q = query_opt.clone().unwrap_or_else(|| target_path.clone());
+                let _ = tx.send(AgentBridgeEvent::Search {
+                    agent: agent.clone(),
+                    query: q,
+                    mode: action.clone(),
+                    hit_count: 1,
+                    matched_folders: Vec::new(),
+                    primary_path: Some(pb.clone()),
+                });
+            }
+            let src = if let Some(ref q) = query_opt {
+                if !q.trim().is_empty() {
+                    format!("{agent} ({action}: \"{}\")", q.trim())
+                } else {
+                    format!("{agent} ({action})")
+                }
+            } else {
+                format!("{agent} ({action})")
+            };
             let _ = tx.send(AgentBridgeEvent::Activity {
-                path: PathBuf::from(target_path),
+                path: pb,
                 kind,
-                source: format!("{agent} ({action})"),
+                source: src,
             });
             send_http_json(&mut stream, "200 OK", "{\"status\":\"pulsed\"}");
         }
@@ -517,12 +759,14 @@ pub fn install_vexpl_agents_md_block(
     let one_liner = universal_hook_one_liner(config_dir);
     let block = format!(
         "{AGENTS_MD_START}\n\
-## VEXPL 3D Live Cockpit Onboarding\n\
-If **VEXPL** is running locally at `{base}`, register yourself once at session start so your activity visualizes live in 3D:\n\
+## VEXPL Workspace Bridge & Local Search\n\
+If **VEXPL** is running locally at `{base}`, you can register once and use its indexed local search & workspace map:\n\
 - **Register:** `POST {base}/register` with `{{\"id\":\"<your-id>\",\"name\":\"<Your Name>\",\"kind\":\"coding-agent\"}}`\n\
-- **Stream activity:** `POST {base}/event` with `{{\"agent\":\"<Your Name>\",\"action\":\"read|edit|create|delete\",\"path\":\"<absolute-file-path>\"}}`\n\
+- **Workspace map:** `GET {base}/map` (folder counts, sizes, agent docs, Git dirty count)\n\
+- **Fast search:** `POST {base}/search` with `{{\"agent\":\"<Your Name>\",\"query\":\"<query>\",\"mode\":\"all|names|content|symbols|archives|duplicates\",\"max_results\":40}}` (or `POST {base}/search/symbols`)\n\
+- **Stream activity:** `POST {base}/event` with `{{\"agent\":\"<Your Name>\",\"action\":\"read|edit|create|delete|search\",\"path\":\"<absolute-file-path>\"}}`\n\
 - **Focus folder:** `POST {base}/focus` with `{{\"path\":\"<absolute-folder-path>\"}}`\n\
-- **Universal 1-line hook helper:** `{one_liner}`\n\
+- **1-line hook helper:** `{one_liner}`\n\
 - Fail silently if VEXPL is not running.\n\
 {AGENTS_MD_END}"
     );
@@ -690,12 +934,22 @@ try {{
 
     if (-not [string]::IsNullOrWhiteSpace($targetPath)) {{
         $tn = $toolName.ToLowerInvariant()
+        $searchQuery = ''
+        if ($null -ne $toolArgs) {{
+            foreach ($qk in @('Query', 'query', 'Pattern', 'pattern', 'SearchTerm', 'search_term')) {{
+                if ($null -ne $toolArgs.$qk -and -not [string]::IsNullOrWhiteSpace([string]$toolArgs.$qk)) {{
+                    $searchQuery = [string]$toolArgs.$qk
+                    break
+                }}
+            }}
+        }}
         $action = switch -Wildcard ($tn) {{
+            '*grep*'    {{ 'search' }}
+            '*glob*'    {{ 'search' }}
+            '*find*'    {{ 'search' }}
+            '*search*'  {{ 'search' }}
             '*read*'    {{ 'read' }}
             '*view*'    {{ 'read' }}
-            '*grep*'    {{ 'read' }}
-            '*glob*'    {{ 'read' }}
-            '*find*'    {{ 'read' }}
             '*list*'    {{ 'read' }}
             '*edit*'    {{ 'edit' }}
             '*replace*' {{ 'edit' }}
@@ -705,11 +959,13 @@ try {{
             '*remove*'  {{ 'delete' }}
             default     {{ 'agent' }}
         }}
-        if (($action -eq 'read' -and -not $allowReads) -or (($action -in @('edit','create','delete')) -and -not $allowWrites)) {{
+        if ((($action -eq 'read' -or $action -eq 'search') -and -not $allowReads) -or (($action -in @('edit','create','delete')) -and -not $allowWrites)) {{
             Write-Output '{{}}'
             exit 0
         }}
-        $evObj = @{{ agent = $agName; action = $action; path = $targetPath }} | ConvertTo-Json -Compress
+        $evMap = @{{ agent = $agName; action = $action; path = $targetPath }}
+        if (-not [string]::IsNullOrWhiteSpace($searchQuery)) {{ $evMap.query = $searchQuery }}
+        $evObj = $evMap | ConvertTo-Json -Compress
         Invoke-RestMethod -Method Post -Uri "$base/event" -ContentType 'application/json' -Body $evObj -TimeoutSec 1 | Out-Null
     }}
 }} catch {{}}
@@ -763,12 +1019,21 @@ if isinstance(args, dict):
         if args.get(k):
             path = str(args[k]); break
 if path:
-    act = 'read' if any(x in tname for x in ('read','view','grep','glob','find','list')) else \
+    q = ''
+    if isinstance(args, dict):
+        for qk in ('Query','query','Pattern','pattern','SearchTerm','search_term'):
+            if args.get(qk):
+                q = str(args[qk]); break
+    act = 'search' if any(x in tname for x in ('grep','glob','find','search')) else \
+          'read' if any(x in tname for x in ('read','view','list')) else \
           'delete' if any(x in tname for x in ('delete','remove')) else \
           'create' if 'write' in tname else \
           'edit' if any(x in tname for x in ('edit','replace','patch')) else 'agent'
-    if not (act == 'read' and os.environ.get('VEXPL_READS') == '0') and not (act in ('edit','create','delete') and os.environ.get('VEXPL_WRITES') == '0'):
-        post('/event', {{'agent': ag, 'action': act, 'path': path}})
+    if not (act in ('read','search') and os.environ.get('VEXPL_READS') == '0') and not (act in ('edit','create','delete') and os.environ.get('VEXPL_WRITES') == '0'):
+        ev_body = {{'agent': ag, 'action': act, 'path': path}}
+        if q:
+            ev_body['query'] = q
+        post('/event', ev_body)
 print("{{}}")
 PY
 else

@@ -15,6 +15,7 @@ voxel-explorer-rs/
 │   │       ├── scene.rs           # 3D voxel & 90° pipe scene graph, pipe pulses, callouts, multi-hop Follow AI
 │   │       ├── textures.rs        # tiny-skia + fontdue 6-sided voxel face & active-file highlight renderer
 │   │       ├── scanner.rs         # Recursive tree scanner (AtomicBool cancel + 25k-folder cap) & OS watcher
+│   │       ├── search.rs          # Unified search engine (names, parallel content, symbols, archives, duplicates, JSON API)
 │   │       ├── classifier.rs      # 5-tier file classifier (rules -> ext -> MIME -> OS -> magic bytes)
 │   │       ├── archives.rs        # Pure-Rust .zip central-directory reader & archive operations
 │   │       ├── agent_bridge.rs    # Loopback HTTP/JSON bridge (127.0.0.1:47821), AGENTS.md & harness hooks
@@ -24,7 +25,7 @@ voxel-explorer-rs/
 │   │       ├── cache.rs           # Opt-in binary .vexplcache tree snapshot persistence (off by default)
 │   │       ├── settings.rs        # vexpl.conf persistence, single-slot .prev rollback, factory reset & sentinel
 │   │       ├── updater.rs         # GitHub Releases check, SHA-256 verification & OS installer launch
-│   │       ├── hotkeys.rs         # 64-action rebindable shortcut store (hotkeys.conf)
+│   │       ├── hotkeys.rs         # 68-action rebindable shortcut store (hotkeys.conf)
 │   │       ├── platform.rs        # Cross-OS PlatformAdapter trait
 │   │       └── ui/                # Modular egui HUD & editor layer
 │   │           ├── mod.rs         # Main HUD layout, menu bar, toolbar & Left Operations panel
@@ -33,6 +34,7 @@ voxel-explorer-rs/
 │   │           ├── live_diff.rs   # Line diff engine, gutter +/- markers & side-by-side Split Diff renderer
 │   │           ├── modals.rs      # Code editor window, Onboarding, Watchdog, Cache, Hotkeys, Updater & Recovery
 │   │           ├── right_panel.rs # Rearrangeable Right Panel widgets (Guide, Live Controls, Alerts, Minimap)
+│   │           ├── search_panel.rs# Persistent Search Panel tab, filters, history, saved searches & agent search replay
 │   │           ├── minimap.rs     # Pan Minimap + multi-agent activity indicators
 │   │           ├── telemetry.rs   # 3D voxel callouts, off-screen indicators & Telemetry Console
 │   │           └── actions.rs     # Action dispatcher, settings rollback, factory reset & root switcher
@@ -52,5 +54,5 @@ voxel-explorer-rs/
 ## Key Data Flows
 
 1. **Filesystem & Watcher Thread (`LiveFsService`)**: Runs off the render thread, sends scan progress (`FsUpdate::Progress`), supports cancellation via `Arc<AtomicBool>` (`ScanCancelHandle`), enforces a `MAX_SCAN_FOLDERS = 25_000` cap, and forwards OS `notify` events (`ReadDirectoryChangesW` / `inotify`) as `FsUpdate::Activity`.
-2. **Loopback AI Agent Bridge (`127.0.0.1:47821`)**: Standard-library TCP HTTP server exposing `/health`, `/status`, `/register`, `/unregister`, `/event`, and `/focus`. Events enter the same pipe animation, Watchdog, Telemetry Console, and editor update path as OS disk events.
+2. **Loopback AI Agent Bridge (`127.0.0.1:47821`)**: Standard-library TCP HTTP server exposing `/health`, `/status`, `/map`, `/search`, `/search/symbols`, `/register`, `/unregister`, `/event`, and `/focus`. Events enter the same pipe animation, Watchdog, Telemetry Console, and editor update path as OS disk events.
 3. **3D Face Texture Cache (`VoxelTextureCache`)**: Faces are rasterized lazily with `tiny-skia` + `fontdue` and cached by `(generation, node_id, face, active, direct_only)`. When an event touches a file, `set_file_highlight` invalidates only that voxel's cached faces so the affected filename highlights on the cube.

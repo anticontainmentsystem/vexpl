@@ -11,6 +11,9 @@ use crate::platform::{
     VirtualMountEntry,
 };
 use crate::scanner::{Category, DirectFileEntry, WatcherCommand};
+use crate::search::{
+    load_saved_searches, SavedSearch, SearchGroup, SearchMode, SearchResults, SearchSort,
+};
 use crate::settings::{AppSettings, CacheExitPolicy, RightWidgetKind, WorkspaceLayoutSettings};
 use crate::vault::{FolderSecretAudit, SecretEntry, SecretGroup};
 use bevy::prelude::*;
@@ -19,12 +22,14 @@ use chrono::Local;
 use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DrawerTab {
     Files,
+    Search,
     Create,
     Specs,
     AiHub,
@@ -115,6 +120,27 @@ pub struct UiState {
     pub drawer_tab: DrawerTab,
     pub search_query: String,
     pub request_focus_search: bool,
+    pub request_focus_search_panel: bool,
+    pub search_mode: SearchMode,
+    pub search_sort: SearchSort,
+    pub search_group: SearchGroup,
+    pub search_scope_focused: bool,
+    pub search_regex: bool,
+    pub search_case_sensitive: bool,
+    pub search_fuzzy: bool,
+    pub search_include_ignored: bool,
+    pub search_include_archives: bool,
+    pub search_pin_for_agents: bool,
+    pub search_in_progress: bool,
+    pub search_results: SearchResults,
+    pub search_selected_hit: usize,
+    pub search_last_executed_key: String,
+    pub search_history: Vec<String>,
+    pub search_history_cursor: Option<usize>,
+    pub saved_searches: Vec<SavedSearch>,
+    pub search_rx: Option<Mutex<Receiver<SearchResults>>>,
+    pub search_cancel_flag: Option<Arc<AtomicBool>>,
+    pub bridge_synced_tree_gen: u64,
     pub file_filter: String,
     pub file_sort: FileSort,
     pub selected_category: Option<Category>,
@@ -405,6 +431,27 @@ impl UiState {
             drawer_tab: DrawerTab::Files,
             search_query: String::new(),
             request_focus_search: false,
+            request_focus_search_panel: false,
+            search_mode: SearchMode::All,
+            search_sort: SearchSort::Relevance,
+            search_group: SearchGroup::Folder,
+            search_scope_focused: false,
+            search_regex: false,
+            search_case_sensitive: false,
+            search_fuzzy: true,
+            search_include_ignored: false,
+            search_include_archives: true,
+            search_pin_for_agents: true,
+            search_in_progress: false,
+            search_results: SearchResults::default(),
+            search_selected_hit: 0,
+            search_last_executed_key: String::new(),
+            search_history: Vec::new(),
+            search_history_cursor: None,
+            saved_searches: load_saved_searches(&cfg_dir),
+            search_rx: None,
+            search_cancel_flag: None,
+            bridge_synced_tree_gen: 0,
             file_filter: String::new(),
             file_sort: FileSort::Name,
             selected_category: None,
@@ -728,6 +775,7 @@ impl UiState {
         cfg.cache_exit_policy = self.cache_exit_policy;
         cfg.right_widget_order = self.right_widget_order.clone();
         cfg.follow_ai_camera = state.follow_ai_camera;
+        cfg.follow_ai_searches = state.follow_ai_searches;
         cfg.auto_turn_face = state.auto_turn_face;
         cfg.layout = self.current_layout_with_world(state);
         let _ = cfg.save(config_dir);
@@ -749,9 +797,16 @@ impl UiState {
         let _ = cfg.save(config_dir);
     }
 
-    pub fn persist_live_toggles(&self, config_dir: &Path, follow_ai: bool, auto_turn: bool) {
+    pub fn persist_live_toggles(
+        &self,
+        config_dir: &Path,
+        follow_ai: bool,
+        follow_searches: bool,
+        auto_turn: bool,
+    ) {
         let mut cfg = AppSettings::load(config_dir);
         cfg.follow_ai_camera = follow_ai;
+        cfg.follow_ai_searches = follow_searches;
         cfg.auto_turn_face = auto_turn;
         let _ = cfg.save(config_dir);
     }
@@ -828,6 +883,40 @@ impl UiState {
         self.editing_scroll_to_line = tab.focus_line;
         self.editing_last_agent_badge = tab.last_agent_badge;
         self.editing_external_changed = None;
+    }
+
+    /// Opens a file into the multi-file IDE (or switches to its existing tab) and scrolls to `focus_line`.
+    pub fn open_or_switch_ide_file(
+        &mut self,
+        path: PathBuf,
+        content: String,
+        focus_line: Option<usize>,
+    ) {
+        self.sync_active_to_ide_tabs();
+        let norm = normalize_path_cmp(&path);
+        if let Some(idx) = self
+            .ide_tabs
+            .iter()
+            .position(|t| normalize_path_cmp(&t.path) == norm)
+        {
+            self.switch_ide_tab(idx);
+            if focus_line.is_some() {
+                self.editing_focus_line = focus_line;
+                self.editing_scroll_to_line = focus_line;
+            }
+            return;
+        }
+        self.editing_file_path = Some(path);
+        self.editing_file_content = content.clone();
+        self.editing_prev_content = content;
+        self.editing_file_dirty = false;
+        self.editing_live_diff.clear();
+        self.editing_diff_stats = (0, 0);
+        self.editing_focus_line = focus_line;
+        self.editing_scroll_to_line = focus_line;
+        self.editing_last_agent_badge = None;
+        self.editing_external_changed = None;
+        self.sync_active_to_ide_tabs();
     }
 
     /// Closes an IDE tab by index (activating a neighbor if it was the active tab).

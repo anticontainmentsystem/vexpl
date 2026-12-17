@@ -14,7 +14,7 @@ pub(super) fn render_modals(
     let mut chosen_root: Option<(PathBuf, bool)> = None;
     let cfg_dir = platform.0.config_dir();
 
-    // ✨ Branded Animated Welcome Studio (sharp 90° VEXPL geometry + live 3D trio backdrop)
+    // Branded Animated Welcome Studio (sharp 90° VEXPL geometry + live 3D trio backdrop)
     if ui.show_onboarding {
         let has_tree = state.tree.is_some();
         // Keep 60fps animation alive while Welcome Studio is visible
@@ -147,7 +147,7 @@ pub(super) fn render_modals(
                 }
                 top.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |r| {
                     if has_tree {
-                        if r.button("✕").clicked() {
+                        if r.button("×").clicked() {
                             ui.show_onboarding = false;
                         }
                     }
@@ -514,42 +514,25 @@ pub(super) fn render_modals(
                 "Remember this folder as my default VEXPL root on startup",
             );
 
-            w.add_space(6.0);
-            // Sharp companion status strip (optional RustyFiles)
-            egui::Frame::NONE
-                .fill(c32(10, 16, 26, 225))
-                .stroke(egui::Stroke::new(
-                    1.0_f32,
-                    if ui.rustyfiles_exe.is_some() {
-                        c32(127, 227, 181, 110)
-                    } else {
-                        c32(125, 211, 252, 42)
-                    },
-                ))
-                .corner_radius(egui::CornerRadius::ZERO)
-                .inner_margin(egui::Margin::symmetric(10, 6))
-                .show(w, |st| {
-                    st.set_width(488.0);
-                    if ui.rustyfiles_exe.is_some() {
+            if ui.rustyfiles_exe.is_some() {
+                w.add_space(6.0);
+                egui::Frame::NONE
+                    .fill(c32(10, 16, 26, 225))
+                    .stroke(egui::Stroke::new(1.0_f32, c32(127, 227, 181, 110)))
+                    .corner_radius(egui::CornerRadius::ZERO)
+                    .inner_margin(egui::Margin::symmetric(10, 6))
+                    .show(w, |st| {
+                        st.set_width(488.0);
                         st.label(
                             egui::RichText::new(
-                                "⚡ RUSTYFILES DETECTED · Optional Two-Way Sync, DirectLook & tools ready",
+                                "RUSTYFILES DETECTED · Optional Two-Way Sync and tools available",
                             )
                             .monospace()
                             .size(10.0)
                             .color(mint),
                         );
-                    } else {
-                        st.label(
-                            egui::RichText::new(
-                                "STANDALONE MODE · Works independently (optional RustyFiles companion supported)",
-                            )
-                            .monospace()
-                            .size(10.0)
-                            .color(c32(148, 163, 184, 255)),
-                        );
-                    }
-                });
+                    });
+            }
 
             w.add_space(14.0);
 
@@ -825,7 +808,7 @@ pub(super) fn render_modals(
                                 r.add(
                                     egui::TextEdit::singleline(&mut ui.vfs_mcp_server_name)
                                         .desired_width(180.0)
-                                        .hint_text("e.g. eden"),
+                                        .hint_text("e.g. filesystem"),
                                 );
                             });
                             w.horizontal(|r| {
@@ -853,7 +836,7 @@ pub(super) fn render_modals(
                                     .size(10.0)
                                     .color(c32(148, 163, 184, 255)),
                             );
-                            if q.small_button("OpenAI Docs MCP").clicked() {
+                            if q.small_button("Example HTTP MCP").clicked() {
                                 ui.vfs_mcp_is_remote = true;
                                 ui.vfs_mcp_server_name = "openai-docs".to_string();
                                 ui.vfs_mcp_url_input =
@@ -902,7 +885,7 @@ pub(super) fn render_modals(
                                     .size(10.0)
                                     .color(c32(148, 163, 184, 255)),
                             );
-                            if q.small_button("OpenAI Docs MCP").clicked() {
+                            if q.small_button("Example HTTP MCP").clicked() {
                                 ui.vfs_mcp_url_input =
                                     "https://developers.openai.com/mcp".to_string();
                                 if ui.vfs_mount_input.trim().is_empty() {
@@ -1183,7 +1166,7 @@ pub(super) fn render_modals(
                             );
                         } else if let Some(t) = line.trim_start().strip_prefix("- [ ] ") {
                             p_ui.label(
-                                egui::RichText::new(format!("☐ {t}"))
+                                egui::RichText::new(format!("[ ] {t}"))
                                     .size(11.5)
                                     .color(c32(253, 230, 138, 255)),
                             );
@@ -1193,7 +1176,7 @@ pub(super) fn render_modals(
                             .or_else(|| line.trim_start().strip_prefix("- [X] "))
                         {
                             p_ui.label(
-                                egui::RichText::new(format!("☑ {t}"))
+                                egui::RichText::new(format!("[x] {t}"))
                                     .size(11.5)
                                     .color(c32(127, 227, 181, 255)),
                             );
@@ -1315,7 +1298,7 @@ pub(super) fn render_modals(
             .show(ctx, |w| {
                 // Top IDE Toolbar
                 w.horizontal_wrapped(|bar| {
-                    bar.checkbox(&mut ui.editor_follow_agent, "⚡ Follow Agent Edits")
+                    bar.checkbox(&mut ui.editor_follow_agent, "Follow Agent Edits")
                         .on_hover_text(
                             "Automatically switch to and live-reload files as AI agents edit/create/read them",
                         );
@@ -1341,7 +1324,7 @@ pub(super) fn render_modals(
                         ui.editor_view_mode = 1;
                     }
                     if bar
-                        .selectable_label(ui.editor_view_mode == 2, "⫼ Split")
+                        .selectable_label(ui.editor_view_mode == 2, "Split")
                         .on_hover_text("Side-by-side Before / After live diff")
                         .clicked()
                     {
@@ -1366,14 +1349,14 @@ pub(super) fn render_modals(
                         );
                     }
                     bar.with_layout(egui::Layout::right_to_left(egui::Align::Center), |r| {
-                        if r.small_button("⤡ Dock")
+                        if r.small_button("Dock")
                             .on_hover_text("Dock back into the Left Side Panel")
                             .clicked()
                         {
                             dock_back = true;
                         }
                         if let Some(ref ep) = ui.editing_file_path.clone() {
-                            if r.small_button("↗ External")
+                            if r.small_button("External")
                                 .on_hover_text("Open in external IDE / editor")
                                 .clicked()
                             {
@@ -1571,7 +1554,7 @@ pub(super) fn render_modals(
                             warn.horizontal(|h| {
                                 h.label(
                                     egui::RichText::new(format!(
-                                        "⚠ File updated on disk by {who} while you have unsaved edits."
+                                        "[!] File updated on disk by {who} while you have unsaved edits."
                                     ))
                                     .size(10.5)
                                     .color(c32(254, 243, 199, 255)),
@@ -1626,7 +1609,7 @@ pub(super) fn render_modals(
                             .show(sb, |sc| {
                                 sc.label(
                                     egui::RichText::new(format!(
-                                        "⚡ AGENT-TOUCHED ({})",
+                                        "AGENT-TOUCHED ({})",
                                         ui.agent_touched_files.len()
                                     ))
                                     .monospace()
@@ -1781,7 +1764,7 @@ pub(super) fn render_modals(
                             main.add_space(24.0);
                             main.label(
                                 egui::RichText::new(
-                                    "Pick a file from the sidebar, or wait for an AI agent to edit a file while ⚡ Follow Agent Edits is ON.",
+                                    "Pick a file from the sidebar, or wait for an AI agent to edit a file while Follow Agent Edits is ON.",
                                 )
                                 .size(11.5)
                                 .color(c32(148, 163, 184, 255)),
@@ -2111,7 +2094,7 @@ pub(super) fn render_modals(
                             }
                         }
                         if active_cache_dir.exists()
-                            && h.button("📂 Open Cache Folder").clicked()
+                            && h.button("Open Cache Folder").clicked()
                         {
                             platform.0.open_in_file_manager(&active_cache_dir);
                         }
@@ -2223,7 +2206,7 @@ pub(super) fn render_modals(
                                         }
                                     }
                                 }
-                            } else if r.small_button("✕ Clear All Cache").clicked() {
+                            } else if r.small_button("× Clear All Cache").clicked() {
                                 ui.cache_confirm_clear_all = true;
                             }
                         }
@@ -2279,7 +2262,7 @@ pub(super) fn render_modals(
                                             h.with_layout(
                                                 egui::Layout::right_to_left(egui::Align::Center),
                                                 |r| {
-                                                    if r.small_button("✕ Delete")
+                                                    if r.small_button("× Delete")
                                                         .on_hover_text("Delete this cached snapshot file")
                                                         .clicked()
                                                     {
@@ -2400,7 +2383,7 @@ pub(super) fn render_modals(
                     }
 
                     let clr_btn = egui::Button::new(
-                        egui::RichText::new("✕ Clear Cache & Exit")
+                        egui::RichText::new("× Clear Cache & Exit")
                             .strong()
                             .color(c32(254, 226, 226, 255)),
                     )
@@ -2643,7 +2626,7 @@ pub(super) fn render_modals(
                                             .size(10.0)
                                             .color(c32(254, 202, 202, 255)),
                                     );
-                                    if h.small_button("✕").clicked() {
+                                    if h.small_button("×").clicked() {
                                         rm_pf = Some(i);
                                     }
                                 });
@@ -2669,7 +2652,7 @@ pub(super) fn render_modals(
                             for (i, pat) in
                                 state.watchdog.config.sensitive_patterns.iter().enumerate()
                             {
-                                if h.small_button(format!("{pat}  ✕")).clicked() {
+                                if h.small_button(format!("{pat}  ×")).clicked() {
                                     rm_pat = Some(i);
                                 }
                             }
@@ -2705,7 +2688,7 @@ pub(super) fn render_modals(
                         let mut rm_mut = None;
                         sc.horizontal_wrapped(|h| {
                             for (i, mf) in state.watchdog.config.muted_folders.iter().enumerate() {
-                                if h.small_button(format!("{mf}  ✕")).clicked() {
+                                if h.small_button(format!("{mf}  ×")).clicked() {
                                     rm_mut = Some(i);
                                 }
                             }
@@ -3078,10 +3061,10 @@ pub(super) fn render_modals(
         }
     }
 
-    // ⌨ Hotkey Assigning Station Modal
+    // Hotkey Assigning Station Modal
     if ui.show_hotkey_station {
         let mut open = ui.show_hotkey_station;
-        egui::Window::new("⌨ Hotkey Assigning Station")
+        egui::Window::new("Hotkey Assigning Station")
             .open(&mut open)
             .collapsible(false)
             .resizable(true)
@@ -3205,7 +3188,7 @@ pub(super) fn render_modals(
                                                     .join(", ");
                                                 v.label(
                                                     egui::RichText::new(format!(
-                                                        "⚠ Duplicate binding with: {names}"
+                                                        "[!] Duplicate binding with: {names}"
                                                     ))
                                                     .size(10.0)
                                                     .color(c32(251, 191, 36, 255)),
@@ -3309,7 +3292,7 @@ pub(super) fn render_modals(
     // Warning confirmation before scanning a root drive (C:\, D:\, etc.)
     if let Some(warn_path) = ui.pending_warn_root.clone() {
         let mut keep_open = true;
-        egui::Window::new("⚠ Warning: Scanning a Root Drive")
+        egui::Window::new("[!] Warning: Scanning a Root Drive")
             .open(&mut keep_open)
             .collapsible(false)
             .resizable(false)
@@ -3360,7 +3343,7 @@ pub(super) fn render_modals(
                         }
                     }
 
-                    if btns.button("📂 Pick a Subfolder Instead…").clicked() {
+                    if btns.button("Pick a Subfolder Instead…").clicked() {
                         ui.pending_warn_root = None;
                         ui.browse_in_progress = true;
                         platform
@@ -3369,7 +3352,7 @@ pub(super) fn render_modals(
                     }
 
                     let proceed_btn = egui::Button::new(
-                        egui::RichText::new("⚠ Scan Drive Anyway")
+                        egui::RichText::new("[!] Scan Drive Anyway")
                             .color(c32(254, 226, 226, 255)),
                     )
                     .fill(c32(127, 29, 29, 175))
@@ -3428,7 +3411,7 @@ pub(super) fn render_modals(
                             ui.set_root_input = active.full_path.to_string_lossy().to_string();
                         }
                     }
-                    if q.small_button("📂 Browse…").clicked() {
+                    if q.small_button("Browse…").clicked() {
                         ui.browse_in_progress = true;
                         platform
                             .0
@@ -3497,14 +3480,16 @@ pub(super) fn render_modals(
                                 ],
                             ),
                             (
-                                "⚡ AI ACTIVITY, VOXEL FACES & WATCHDOG",
+                                "AI ACTIVITY, VOXEL FACES & WATCHDOG",
                                 [0x7f, 0xe3, 0xb5],
                                 &[
                                     ("Alt+F · Follow AI Camera", "Ride pipes hop-by-hop to live AI & OS file edits"),
+                                    ("Alt+S · Follow AI Searches", "Separate toggle (OFF by default) to track high-frequency AI searches"),
+                                    ("Ctrl+Shift+F / F3 / Shift+F3", "Open Search Panel (names, content, symbols, archives, duplicates) & step hits in 3D"),
                                     ("Alt+T · Auto-Turn Voxel Face", "Spin voxel to Right (Edit/Read), Left (Create), Back (Delete)"),
                                     ("Glowing Side Panels & File Row", "Active side panel lights up + exact touched file highlights on the 3D cube"),
                                     ("Alt+L · Live Telemetry Console", "Open/hide VEXPL-owned activity log, live counters & 1-click Edit → Live IDE"),
-                                    ("⤢ Live Agent IDE Window", "Syntax highlighting, multi-file tabs, auto-scroll to edited line, gutter diff markers & Split Diff"),
+                                    ("Live Agent IDE Window", "Syntax highlighting, multi-file tabs, auto-scroll to edited line, gutter diff markers & Split Diff"),
                                     ("Ctrl+Shift+W · Watchdog Manager", "Root-up rules: sensitive files, perms, collisions, hotspots & protected folders"),
                                     ("Out-of-Root AI Radar Pill", "1-click jump when a connected AI edits outside your open root"),
                                 ],
@@ -3515,10 +3500,10 @@ pub(super) fn render_modals(
                                 &[
                                     ("Ctrl+Shift+A · AI & MCP Hub", "Self-service Agent Bridge (127.0.0.1:47821) + IDE/harness launchers"),
                                     ("Ctrl+Shift+D · Markdown Studio", "AI Markdown scanner (AGENTS/CLAUDE/SKILL/docs) + Split Editor"),
-                                    ("Ctrl+Alt+V · Secrets Vault", "Encrypted Git/.env/AI vault (DPAPI / OpenSSL) + .gitignore leak guard"),
-                                    ("Ctrl+Shift+V · Virtual Folders", "Windows mcpmount+WinFsp / Linux mcpfs FUSE & virtio-fs mounts"),
+                                    ("Ctrl+Alt+V · Secrets Vault", if cfg!(windows) { "Encrypted Git/.env/AI vault (Windows DPAPI) + .gitignore leak guard" } else { "Encrypted Git/.env/AI vault (OpenSSL AES-256) + .gitignore leak guard" }),
+                                    ("Ctrl+Shift+V · MCP Mounts", if cfg!(windows) { "Mount MCP servers as Windows drives/folders (WinFsp + mcpmount)" } else { "Virtual folders & MCPFS mounts (FUSE / virtio-fs)" }),
                                     ("Ctrl+Alt+S · Cache Manager", "Opt-in snapshot cache (OFF by default) + Cache On Exit policy"),
-                                    ("✕ Stop on SCANNING…", "Immediately cancel any active folder scan (25k-folder safety cap)"),
+                                    ("× Stop on SCANNING…", "Immediately cancel any active folder scan (25k-folder safety cap)"),
                                     ("Ctrl+Alt+Shift+Z · Rollback", "Revert to Last Good Settings (single-slot vexpl.conf.prev backup)"),
                                     ("Ctrl+Alt+Shift+Bksp · Reset", "Factory Reset VEXPL (keeps Encrypted Secrets Vault safe by default; CLI: --safe-mode / --revert-settings / --factory-reset)"),
                                     ("Ctrl+F / I / F5", "Search files & folders · Toggle Ops Panel · Rescan disk"),
@@ -3561,7 +3546,7 @@ pub(super) fn render_modals(
                     });
                 w.separator();
                 w.horizontal(|h| {
-                    if h.button("⌨ Open Hotkey Station (Ctrl+K)").clicked() {
+                    if h.button("Open Hotkey Station (Ctrl+K)").clicked() {
                         ui.show_hotkey_station = true;
                         close_help = true;
                     }
@@ -3632,7 +3617,7 @@ pub(super) fn render_modals(
                 if let Some(ref rf) = ui.rustyfiles_exe {
                     w.label(
                         egui::RichText::new(format!(
-                            "⚡ RustyFiles Integration Active ({})",
+                            "RustyFiles Integration Active ({})",
                             rf.display()
                         ))
                         .monospace()
@@ -3665,12 +3650,12 @@ pub(super) fn render_modals(
         ui.show_about_modal = open;
     }
 
-    // ⚠ Factory Reset Confirmation Modal (Keeps Encrypted Secrets Vault SAFE by default!)
+    // [!] Factory Reset Confirmation Modal (Keeps Encrypted Secrets Vault SAFE by default!)
     if ui.show_factory_reset_modal {
         let mut open = true;
         let mut do_reset = false;
         let mut cancel_reset = false;
-        egui::Window::new("⚠ Factory Reset VEXPL")
+        egui::Window::new("[!] Factory Reset VEXPL")
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
@@ -3732,9 +3717,9 @@ pub(super) fn render_modals(
                 w.horizontal(|h| {
                     if h.button(
                         egui::RichText::new(if ui.factory_reset_wipe_vault {
-                            "⚠ Reset Everything (Including Vault)"
+                            "[!] Reset Everything (Including Vault)"
                         } else {
-                            "⚠ Factory Reset (Keep Secrets Vault)"
+                            "[!] Factory Reset (Keep Secrets Vault)"
                         })
                         .strong()
                         .color(c32(254, 202, 202, 255)),
@@ -3757,14 +3742,14 @@ pub(super) fn render_modals(
         }
     }
 
-    // ⚠ Emergency Startup Recovery Modal (Triggered automatically on prior startup crash/freeze or --safe-mode)
+    // [!] Emergency Startup Recovery Modal (Triggered automatically on prior startup crash/freeze or --safe-mode)
     if ui.show_startup_recovery_modal {
         let mut open = true;
         let has_prev = AppSettings::has_last_good_backup(&platform.0.config_dir());
         let mut action_revert = false;
         let mut action_factory = false;
         let mut action_continue = false;
-        egui::Window::new("⚠ VEXPL Emergency Startup Recovery")
+        egui::Window::new("[!] VEXPL Emergency Startup Recovery")
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
@@ -3799,7 +3784,7 @@ pub(super) fn render_modals(
                         action_revert = true;
                     }
                     if h.button(
-                        egui::RichText::new("⚠ Factory Reset (Keep Vault)")
+                        egui::RichText::new("[!] Factory Reset (Keep Vault)")
                             .strong()
                             .color(c32(251, 113, 133, 255)),
                     )
@@ -3977,10 +3962,10 @@ pub(super) fn render_modals(
                         egui::pos2(center.x + v[0] * s, center.y - v[1] * s)
                     };
 
-                    // Ground shadow plate on studio floor
-                    let shadow_y = center.y + half * 1.42;
-                    let shadow_w = half * 1.28;
-                    let shadow_h = half * 0.28;
+                    // Ground shadow plate on studio floor (cleanly beneath rotated corners)
+                    let shadow_y = center.y + half * 1.56;
+                    let shadow_w = half * 1.15;
+                    let shadow_h = half * 0.22;
                     p.rect_filled(
                         egui::Rect::from_center_size(
                             egui::pos2(center.x, shadow_y),
@@ -4352,7 +4337,7 @@ pub(super) fn render_modals(
                         .inner_margin(egui::Margin::symmetric(8, 5))
                         .show(w, |eb| {
                             eb.label(
-                                egui::RichText::new(format!("⚠ {err}"))
+                                egui::RichText::new(format!("[!] {err}"))
                                     .size(10.2)
                                     .color(c32(254, 202, 202, 255)),
                             );
@@ -4415,7 +4400,7 @@ pub(super) fn render_modals(
                                     nb.add(
                                         egui::Label::new(
                                             egui::RichText::new(format!(
-                                                "Release v{} is live, and the package for your OS is still uploading — click ↻ Check Now in a moment or open ↗ GitHub.",
+                                                "Release v{} is live, and the package for your OS is still uploading — click ↻ Check Now in a moment or open GitHub.",
                                                 info.version
                                             ))
                                             .size(10.2)
@@ -4556,10 +4541,14 @@ pub(super) fn render_modals(
                                     };
                                     for line in notes.lines().take(120) {
                                         let tr = line.trim();
-                                        if tr.is_empty() {
+                                        if tr.is_empty() || tr == "---" {
                                             sc.add_space(3.0);
-                                        } else if tr.starts_with("## ") || tr.starts_with("### ") {
-                                            let clean = tr.trim_start_matches('#').trim();
+                                        } else if tr.starts_with('#') {
+                                            let clean = tr
+                                                .trim_start_matches('#')
+                                                .trim()
+                                                .replace('`', "")
+                                                .replace("**", "");
                                             sc.add(
                                                 egui::Label::new(
                                                     egui::RichText::new(clean)
@@ -4573,18 +4562,20 @@ pub(super) fn render_modals(
                                         } else if let Some(b) =
                                             tr.strip_prefix("- ").or_else(|| tr.strip_prefix("* "))
                                         {
+                                            let clean_b = b.replace("**", "").replace('`', "");
                                             sc.add(
                                                 egui::Label::new(
-                                                    egui::RichText::new(format!("▪ {b}"))
+                                                    egui::RichText::new(format!("• {clean_b}"))
                                                         .size(10.3)
                                                         .color(c32(226, 232, 240, 255)),
                                                 )
                                                 .wrap(),
                                             );
                                         } else {
+                                            let clean_t = tr.replace("**", "").replace('`', "");
                                             sc.add(
                                                 egui::Label::new(
-                                                    egui::RichText::new(tr)
+                                                    egui::RichText::new(clean_t)
                                                         .size(10.2)
                                                         .color(c32(148, 163, 184, 245)),
                                                 )
@@ -4617,7 +4608,7 @@ pub(super) fn render_modals(
                             .as_ref()
                             .map(|i| i.html_url.clone())
                             .unwrap_or_else(|| crate::updater::RELEASES_WEB_URL.to_string());
-                        if r.button("↗ GitHub").clicked() {
+                        if r.button("GitHub").clicked() {
                             ctx.open_url(egui::OpenUrl::new_tab(web_url));
                         }
                         if r.add_enabled(!ui.update_checking, egui::Button::new("↻ Check Now"))

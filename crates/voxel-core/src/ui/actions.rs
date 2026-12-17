@@ -135,7 +135,7 @@ pub(super) fn execute_action(
                     ui.pending_vexpl_push = None;
                 }
                 let msg = if next {
-                    "⚡ Two-Way Sync enabled (VEXPL ↔ RustyFiles)"
+                    "Two-Way Sync enabled (VEXPL ↔ RustyFiles)"
                 } else {
                     "Two-Way RustyFiles sync paused"
                 };
@@ -218,6 +218,17 @@ pub(super) fn execute_action(
         Action::FocusSearch => {
             ui.request_focus_search = true;
         }
+        Action::OpenSearchPanel => {
+            ui.drawer_open = true;
+            ui.drawer_tab = DrawerTab::Search;
+            ui.request_focus_search_panel = true;
+        }
+        Action::NextSearchHit => {
+            super::search_panel::step_search_hit(state, ui, true, now);
+        }
+        Action::PrevSearchHit => {
+            super::search_panel::step_search_hit(state, ui, false, now);
+        }
         Action::CopyFolderPath => {
             if let Some((_, node, _, _)) = active_info {
                 let p = node.full_path.to_string_lossy().to_string();
@@ -250,6 +261,9 @@ pub(super) fn execute_action(
         }
         Action::ClearFilters => {
             ui.search_query.clear();
+            ui.search_results = crate::search::SearchResults::default();
+            ui.search_last_executed_key.clear();
+            state.clear_search_highlights();
             ui.file_filter.clear();
             ui.selected_category = None;
             ui.highlight_file = None;
@@ -379,6 +393,7 @@ pub(super) fn execute_action(
             ui.persist_live_toggles(
                 &platform.0.config_dir(),
                 state.follow_ai_camera,
+                state.follow_ai_searches,
                 state.auto_turn_face,
             );
             state.status_toast = Some((
@@ -391,11 +406,30 @@ pub(super) fn execute_action(
                 false,
             ));
         }
+        Action::ToggleFollowAiSearches => {
+            state.follow_ai_searches = !state.follow_ai_searches;
+            ui.persist_live_toggles(
+                &platform.0.config_dir(),
+                state.follow_ai_camera,
+                state.follow_ai_searches,
+                state.auto_turn_face,
+            );
+            state.status_toast = Some((
+                if state.follow_ai_searches {
+                    "Follow AI Searches: ON (camera tracks agent searches)".into()
+                } else {
+                    "Follow AI Searches: OFF (highlights only, camera steady)".into()
+                },
+                now,
+                false,
+            ));
+        }
         Action::ToggleAutoTurnFace => {
             state.auto_turn_face = !state.auto_turn_face;
             ui.persist_live_toggles(
                 &platform.0.config_dir(),
                 state.follow_ai_camera,
+                state.follow_ai_searches,
                 state.auto_turn_face,
             );
             state.status_toast = Some((
@@ -475,6 +509,7 @@ pub(super) fn revert_settings_live(
             let scan_changed = state.include_system != restored.layout.include_system
                 || state.include_symlinks != restored.layout.include_symlinks;
             state.follow_ai_camera = restored.follow_ai_camera;
+            state.follow_ai_searches = restored.follow_ai_searches;
             state.auto_turn_face = restored.auto_turn_face;
             state.include_system = restored.layout.include_system;
             state.include_symlinks = restored.layout.include_symlinks;
@@ -536,6 +571,7 @@ pub(super) fn perform_factory_reset_live(
         Ok(msg) => {
             let def = AppSettings::default();
             state.follow_ai_camera = def.follow_ai_camera;
+            state.follow_ai_searches = def.follow_ai_searches;
             state.auto_turn_face = def.auto_turn_face;
             state.include_system = def.layout.include_system;
             state.include_symlinks = def.layout.include_symlinks;
@@ -621,7 +657,7 @@ pub(super) fn render_toasts_and_notices(
                         box_ui.set_max_width(600.0);
                         box_ui.horizontal(|h| {
                             h.label(
-                                egui::RichText::new(if is_err { "⚠" } else { "✅" })
+                                egui::RichText::new(if is_err { "[!]" } else { "OK" })
                                     .size(14.0),
                             );
                             h.add(
@@ -634,7 +670,7 @@ pub(super) fn render_toasts_and_notices(
                             );
                             h.add_space(10.0);
                             let dismiss_btn = egui::Button::new(
-                                egui::RichText::new("✕ Dismiss")
+                                egui::RichText::new("× Dismiss")
                                     .strong()
                                     .size(11.0)
                                     .color(c32(248, 250, 252, 255)),
@@ -743,6 +779,7 @@ pub(super) fn apply_new_root(
             cache_exit_policy: ui.cache_exit_policy,
             right_widget_order: ui.right_widget_order.clone(),
             follow_ai_camera: state.follow_ai_camera,
+            follow_ai_searches: state.follow_ai_searches,
             auto_turn_face: state.auto_turn_face,
             layout: ui.current_layout_settings(),
         };

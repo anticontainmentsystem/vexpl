@@ -51,7 +51,7 @@ pub(super) fn render_right_widgets_panel(
                         );
                     });
                     h.with_layout(egui::Layout::right_to_left(egui::Align::Center), |r| {
-                        if r.button("✕")
+                        if r.button("×")
                             .on_hover_text("Collapse Right Widgets Panel")
                             .clicked()
                         {
@@ -250,6 +250,7 @@ pub(super) fn render_right_widgets_panel(
                                                     (ActivityKind::Created.rgb(), "Create"),
                                                     (ActivityKind::Modified.rgb(), "Write"),
                                                     (ActivityKind::Read.rgb(), "Read"),
+                                                    (ActivityKind::Search.rgb(), "Search"),
                                                     (ActivityKind::Removed.rgb(), "Delete"),
                                                     (ActivityKind::Permission.rgb(), "Perm"),
                                                     ([0xef, 0x44, 0x44], "Alert"),
@@ -331,11 +332,28 @@ pub(super) fn render_right_widgets_panel(
                                             card.add_space(4.0);
                                             if card
                                                 .checkbox(&mut state.follow_ai_camera, "⌖ Follow AI Camera")
+                                                .on_hover_text("Follow AI file edits, creates, deletes, and reads across folders")
                                                 .changed()
                                             {
                                                 ui.persist_live_toggles(
                                                     &platform.0.config_dir(),
                                                     state.follow_ai_camera,
+                                                    state.follow_ai_searches,
+                                                    state.auto_turn_face,
+                                                );
+                                            }
+                                            if card
+                                                .checkbox(
+                                                    &mut state.follow_ai_searches,
+                                                    "Follow AI Searches",
+                                                )
+                                                .on_hover_text("Off by default — agent searches happen frequently. When off, searches still highlight voxels & pipes without moving the camera.")
+                                                .changed()
+                                            {
+                                                ui.persist_live_toggles(
+                                                    &platform.0.config_dir(),
+                                                    state.follow_ai_camera,
+                                                    state.follow_ai_searches,
                                                     state.auto_turn_face,
                                                 );
                                             }
@@ -349,6 +367,7 @@ pub(super) fn render_right_widgets_panel(
                                                 ui.persist_live_toggles(
                                                     &platform.0.config_dir(),
                                                     state.follow_ai_camera,
+                                                    state.follow_ai_searches,
                                                     state.auto_turn_face,
                                                 );
                                             }
@@ -405,7 +424,7 @@ pub(super) fn render_right_widgets_panel(
                                             card.horizontal_wrapped(|h| {
                                                 let unack = state.watchdog.unacknowledged_count();
                                                 let wd_lbl = if unack > 0 {
-                                                    format!("⚠ Watchdog ({unack})")
+                                                    format!("[!] Watchdog ({unack})")
                                                 } else {
                                                     "⚙ Watchdog".to_string()
                                                 };
@@ -567,7 +586,7 @@ pub(super) fn render_right_widgets_panel(
                                                         {
                                                             ui.minimap_pinned = false;
                                                         }
-                                                        if r.small_button("⬈")
+                                                        if r.small_button("Float")
                                                             .on_hover_text("Float / undock Pan Minimap")
                                                             .clicked()
                                                         {
@@ -693,7 +712,7 @@ pub(super) fn render_right_widgets_panel(
             .show(ctx, |area| {
                 if area
                     .add(
-                        egui::Button::new("◨ Widgets")
+                        egui::Button::new("Widgets")
                             .fill(c32(9, 14, 24, 228))
                             .stroke(egui::Stroke::new(1.0_f32, c32(56, 189, 248, 140))),
                     )

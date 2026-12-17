@@ -63,6 +63,7 @@ pub enum Action {
 
     // AI, Watchdog & Tools
     ToggleFollowAiCamera,
+    ToggleFollowAiSearches,
     ToggleAutoTurnFace,
     ToggleTelemetryConsole,
     OpenWatchdogManager,
@@ -90,6 +91,9 @@ pub enum Action {
 
     // Edit
     FocusSearch,
+    OpenSearchPanel,
+    NextSearchHit,
+    PrevSearchHit,
     CopyFolderPath,
     CopyFolderName,
     CopyFolderSummary,
@@ -124,7 +128,7 @@ pub enum Action {
     OpenHelpControls,
 }
 
-pub const ALL_ACTIONS: [Action; 64] = [
+pub const ALL_ACTIONS: [Action; 68] = [
     Action::GoRoot,
     Action::GoParent,
     Action::GoFirstChild,
@@ -140,6 +144,7 @@ pub const ALL_ACTIONS: [Action; 64] = [
     Action::SnapFaceLeft,
     Action::SnapFaceRight,
     Action::ToggleFollowAiCamera,
+    Action::ToggleFollowAiSearches,
     Action::ToggleAutoTurnFace,
     Action::ToggleTelemetryConsole,
     Action::OpenWatchdogManager,
@@ -163,6 +168,9 @@ pub const ALL_ACTIONS: [Action; 64] = [
     Action::RescanDisk,
     Action::OpenVirtualFolders,
     Action::FocusSearch,
+    Action::OpenSearchPanel,
+    Action::NextSearchHit,
+    Action::PrevSearchHit,
     Action::CopyFolderPath,
     Action::CopyFolderName,
     Action::CopyFolderSummary,
@@ -209,6 +217,7 @@ impl Action {
             Action::SnapFaceLeft => "snap_face_left",
             Action::SnapFaceRight => "snap_face_right",
             Action::ToggleFollowAiCamera => "toggle_follow_ai_camera",
+            Action::ToggleFollowAiSearches => "toggle_follow_ai_searches",
             Action::ToggleAutoTurnFace => "toggle_auto_turn_face",
             Action::ToggleTelemetryConsole => "toggle_telemetry_console",
             Action::OpenWatchdogManager => "open_watchdog_manager",
@@ -232,6 +241,9 @@ impl Action {
             Action::RescanDisk => "rescan_disk",
             Action::OpenVirtualFolders => "open_virtual_folders",
             Action::FocusSearch => "focus_search",
+            Action::OpenSearchPanel => "open_search_panel",
+            Action::NextSearchHit => "next_search_hit",
+            Action::PrevSearchHit => "prev_search_hit",
             Action::CopyFolderPath => "copy_folder_path",
             Action::CopyFolderName => "copy_folder_name",
             Action::CopyFolderSummary => "copy_folder_summary",
@@ -282,6 +294,7 @@ impl Action {
             Action::SnapFaceLeft => "Turn Voxel → Left (Create)",
             Action::SnapFaceRight => "Turn Voxel → Right (Open & Edit)",
             Action::ToggleFollowAiCamera => "Toggle Follow AI / Live Activity Camera",
+            Action::ToggleFollowAiSearches => "Toggle Follow AI Searches (Off by Default)",
             Action::ToggleAutoTurnFace => "Toggle Auto-Turn Voxel Face on Activity",
             Action::ToggleTelemetryConsole => "Toggle Live Telemetry Console",
             Action::OpenWatchdogManager => "Open Root-Up Watchdog Manager",
@@ -303,8 +316,17 @@ impl Action {
             Action::OpenInExplorer => "Open Folder in RustyFiles / Default Manager",
             Action::OpenInSystemManager => "Open Folder in System Explorer / File Manager",
             Action::RescanDisk => "Rescan Root Folder from Disk",
-            Action::OpenVirtualFolders => "Virtual Folders Manager (FUSE / virtio-fs)",
+            Action::OpenVirtualFolders => {
+                if cfg!(windows) {
+                    "MCP Mounts Manager (WinFsp / mcpmount)"
+                } else {
+                    "Virtual Folders & MCPFS Manager (FUSE / virtio-fs)"
+                }
+            }
             Action::FocusSearch => "Search Folders & Files",
+            Action::OpenSearchPanel => "Open Persistent Search Panel",
+            Action::NextSearchHit => "Next Search Hit in 3D",
+            Action::PrevSearchHit => "Previous Search Hit in 3D",
             Action::CopyFolderPath => "Copy Current Folder Path",
             Action::CopyFolderName => "Copy Current Folder Name",
             Action::CopyFolderSummary => "Copy Folder Specs Summary",
@@ -353,6 +375,7 @@ impl Action {
             | Action::SnapFaceRight => HotkeyCategory::VoxelFaces,
 
             Action::ToggleFollowAiCamera
+            | Action::ToggleFollowAiSearches
             | Action::ToggleAutoTurnFace
             | Action::ToggleTelemetryConsole
             | Action::OpenWatchdogManager
@@ -377,6 +400,9 @@ impl Action {
             | Action::OpenVirtualFolders => HotkeyCategory::File,
 
             Action::FocusSearch
+            | Action::OpenSearchPanel
+            | Action::NextSearchHit
+            | Action::PrevSearchHit
             | Action::CopyFolderPath
             | Action::CopyFolderName
             | Action::CopyFolderSummary
@@ -434,6 +460,7 @@ impl Action {
             Action::SnapFaceRight => k(KeyCode::Digit6),
 
             Action::ToggleFollowAiCamera => a(KeyCode::KeyF),
+            Action::ToggleFollowAiSearches => a(KeyCode::KeyS),
             Action::ToggleAutoTurnFace => a(KeyCode::KeyT),
             Action::ToggleTelemetryConsole => a(KeyCode::KeyL),
             Action::OpenWatchdogManager => cs(KeyCode::KeyW),
@@ -469,6 +496,14 @@ impl Action {
             Action::OpenVirtualFolders => cs(KeyCode::KeyV),
 
             Action::FocusSearch => c(KeyCode::KeyF),
+            Action::OpenSearchPanel => cs(KeyCode::KeyF),
+            Action::NextSearchHit => k(KeyCode::F3),
+            Action::PrevSearchHit => Some(HotkeyBinding {
+                key: KeyCode::F3,
+                ctrl: false,
+                alt: false,
+                shift: true,
+            }),
             Action::CopyFolderPath => cs(KeyCode::KeyC),
             Action::CopyFolderName => ca(KeyCode::KeyN),
             Action::CopyFolderSummary => ca(KeyCode::KeyC),

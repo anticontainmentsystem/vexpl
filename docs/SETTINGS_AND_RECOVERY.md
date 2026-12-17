@@ -15,16 +15,17 @@ Saved on change (debounced) and on clean exit:
 - Left Operations Panel and Right Widgets Panel open states and widths
 - Right Panel widget visibility (`Guide`, `Live Controls`, `Alerts`, `Pan Minimap`) and order
 - Telemetry Console visibility
-- `Follow AI Camera`, `Auto-Turn Voxel Face`, `Follow Agent Edits`
+- `Follow AI Camera`, `Follow AI Searches` (off by default), `Auto-Turn Voxel Face`, `Follow Agent Edits`
 - `System Folders`, `Symlinks & Links`, `Direct` vs `Subtree` front-face mode, RustyFiles accent matching
 - `auto_check_updates` — background GitHub Releases check on startup (`true` by default)
 - Tree Snapshot Cache settings (`cache_enabled`, `cache_dir`, `cache_exit_policy`)
 
 Other files in the same config directory:
-- `hotkeys.conf` — 64 customizable shortcuts
+- `hotkeys.conf` — 68 customizable shortcuts
 - `watchdog.conf` — Watchdog rules, sensitive patterns, protected folders, and muted folders
 - `custom_rules.conf` — Custom file-extension classification rules
 - `registered-agents.tsv` — Registered AI agents
+- `saved-searches.tsv` — Pinned / saved search queries
 - `.vexpl_software_gpu` — Created on Linux if a hardware OpenGL driver crashes during startup (cleared by `--hardware-gpu` or Factory Reset)
 - `crash.log` — Panic log written if VEXPL crashes
 - `vault/secrets.vexplvault` — Encrypted Secrets Vault (Windows DPAPI / Linux OpenSSL AES-256)
@@ -49,7 +50,7 @@ Whenever a changed setting is written to `vexpl.conf`, the previous `vexpl.conf`
 To reset VEXPL configuration to defaults:
 - Menu: `File → Factory Reset VEXPL…` or `Help → Factory Reset VEXPL…`
 - Hotkey: `Ctrl+Alt+Shift+Backspace` (rebindable in `Ctrl+K`)
-- Removes `vexpl.conf`, `vexpl.conf.prev`, `.vexpl_software_gpu`, `hotkeys.conf`, `custom_rules.conf`, `watchdog.conf`, `registered-agents.tsv`, `agent-events.jsonl`, and default cache snapshots, then returns to the workspace initializer.
+- Removes `vexpl.conf`, `vexpl.conf.prev`, `.vexpl_software_gpu`, `hotkeys.conf`, `custom_rules.conf`, `watchdog.conf`, `registered-agents.tsv`, `saved-searches.tsv`, `agent-events.jsonl`, and default cache snapshots, then returns to the workspace initializer.
 - The `vault/` folder (Encrypted Secrets Vault) is kept intact by default unless you check *"Also permanently wipe Encrypted Secrets Vault (irreversible)"* in the confirmation dialog.
 
 ---
