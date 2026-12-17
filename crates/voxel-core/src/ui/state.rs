@@ -4,13 +4,13 @@ use crate::classifier::load_custom_rules;
 use crate::hotkeys::HotkeyCategory;
 use crate::integrations::{
     pick_free_windows_drive_letter, scan_ai_ecosystem_blocking, AiEcosystemSnapshot,
-    AiModelHeaderInfo, GitRepoInfo, MarkdownDocSummary, WorkspaceBlueprint,
+    AiModelHeaderInfo, GitCommitSummary, GitRepoInfo, MarkdownDocSummary, WorkspaceBlueprint,
 };
 use crate::platform::{
     FerryPeer, FolderProperties, PlatformAdapter, RustyFilesLiveState, RustyFilesRecentFolder,
     VirtualMountEntry,
 };
-use crate::scanner::{Category, DirectFileEntry, WatcherCommand};
+use crate::scanner::{Category, DirectFileEntry, NodeId, ScannedTree, WatcherCommand};
 use crate::search::{
     load_saved_searches, SavedSearch, SearchGroup, SearchMode, SearchResults, SearchSort,
 };
@@ -31,12 +31,40 @@ use std::sync::{Arc, Mutex};
 pub enum DrawerTab {
     Files,
     Search,
+    Git,
     Create,
     Specs,
     AiHub,
     Markdown,
     Vault,
     RustyFiles,
+}
+
+#[derive(Debug, Clone)]
+pub struct WorkspaceTab {
+    pub root_path: PathBuf,
+    pub label: String,
+    pub tree: Option<Arc<ScannedTree>>,
+    pub active_id: NodeId,
+    pub active_rel_path: String,
+}
+
+impl WorkspaceTab {
+    pub fn from_root(root_path: PathBuf) -> Self {
+        let label = root_path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| root_path.to_string_lossy().to_string());
+        Self {
+            root_path,
+            label,
+            tree: None,
+            active_id: 0,
+            active_rel_path: String::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -223,6 +251,7 @@ pub struct UiState {
     pub onboarding_remember_root: bool,
     pub browse_for_onboarding: bool,
     pub browse_for_cache_dir: bool,
+    pub browse_for_new_tab: bool,
     pub persistent_notice: Option<(String, bool)>,
     // Opt-in Tree Snapshot Cache Manager (OFF by default)
     pub cache_enabled: bool,
@@ -242,6 +271,8 @@ pub struct UiState {
     pub pending_warn_root: Option<PathBuf>,
     pub recent_roots: Vec<PathBuf>,
     pub pinned_folders: Vec<PathBuf>,
+    pub workspace_tabs: Vec<WorkspaceTab>,
+    pub active_workspace_tab: usize,
     pub lan_bridge_enabled: bool,
     pub lan_bridge_token: String,
     pub show_lan_token_plain: bool,
@@ -302,6 +333,10 @@ pub struct UiState {
     pub hook_opts: HookOptions,
     pub git_cache_folder: PathBuf,
     pub git_info: Option<GitRepoInfo>,
+    pub git_commit_msg: String,
+    pub git_new_branch_input: String,
+    pub git_scope_focused: bool,
+    pub git_folder_commits_cache: (PathBuf, Vec<GitCommitSummary>),
     pub git_scan_tx: Sender<(PathBuf, Option<GitRepoInfo>)>,
     pub git_scan_rx: Mutex<Receiver<(PathBuf, Option<GitRepoInfo>)>>,
     // Dedicated AI Markdown Scanner & Built-In Editor/Preview state
@@ -319,8 +354,10 @@ pub struct UiState {
     pub telemetry_filter: u8, // 0=All, 1=Agents, 2=Disk, 3=Writes, 4=Deletes, 5=Perms, 6=Alerts
     pub show_watchdog_manager: bool,
     pub watchdog_tab: u8, // 0 = Machine Watchdogs (Live), 1 = Workspace Rules & Alerts
-    pub watchdog_cat_filter: u8, // 0=All, 1=VEXPL, 2=Hooks, 3=Watchers/Mounts, 4=AI Agents, 5=System
+    pub watchdog_cat_filter: u8, // 0=All, 1=VEXPL, 2=Hooks, 3=Watchers/Mounts, 4=AI Agents, 5=Ports, 6=System
     pub watchdog_expanded_idx: Option<usize>,
+    pub watchdog_auto_refresh: bool,
+    pub watchdog_last_auto_scan: f64,
     pub machine_watchdogs: Option<MachineWatchdogSnapshot>,
     pub watchdog_scan_in_progress: bool,
     pub watchdog_scan_tx: Sender<MachineWatchdogSnapshot>,
@@ -385,6 +422,7 @@ impl UiState {
         show_onboarding: bool,
         saved_recent_roots: Vec<PathBuf>,
         saved_pinned_folders: Vec<PathBuf>,
+        saved_workspace_tabs: Vec<PathBuf>,
         lan_bridge_enabled: bool,
         lan_bridge_token: String,
         cache_enabled: bool,
@@ -543,6 +581,7 @@ impl UiState {
             onboarding_remember_root: true,
             browse_for_onboarding: false,
             browse_for_cache_dir: false,
+            browse_for_new_tab: false,
             persistent_notice: None,
             cache_enabled,
             cache_dir_input: cache_dir
@@ -565,6 +604,12 @@ impl UiState {
             pending_warn_root: None,
             recent_roots,
             pinned_folders: saved_pinned_folders,
+            workspace_tabs: saved_workspace_tabs
+                .into_iter()
+                .take(8)
+                .map(WorkspaceTab::from_root)
+                .collect(),
+            active_workspace_tab: 0,
             lan_bridge_enabled,
             lan_bridge_token,
             show_lan_token_plain: false,
@@ -628,6 +673,10 @@ impl UiState {
             hook_opts: HookOptions::default(),
             git_cache_folder: PathBuf::new(),
             git_info: None,
+            git_commit_msg: String::new(),
+            git_new_branch_input: String::new(),
+            git_scope_focused: false,
+            git_folder_commits_cache: (PathBuf::new(), Vec::new()),
             git_scan_tx,
             git_scan_rx: Mutex::new(git_scan_rx),
             md_cache_folder: PathBuf::new(),
@@ -645,6 +694,8 @@ impl UiState {
             watchdog_tab: 0,
             watchdog_cat_filter: 0,
             watchdog_expanded_idx: None,
+            watchdog_auto_refresh: false,
+            watchdog_last_auto_scan: 0.0,
             machine_watchdogs: None,
             watchdog_scan_in_progress: false,
             watchdog_scan_tx,
@@ -802,6 +853,12 @@ impl UiState {
         }
         cfg.recent_roots = self.recent_roots.clone();
         cfg.pinned_folders = self.pinned_folders.clone();
+        cfg.workspace_tabs = self
+            .workspace_tabs
+            .iter()
+            .take(8)
+            .map(|t| t.root_path.clone())
+            .collect();
         cfg.lan_bridge_enabled = self.lan_bridge_enabled;
         cfg.lan_bridge_token = self.lan_bridge_token.clone();
         cfg.cache_enabled = self.cache_enabled;
@@ -824,6 +881,12 @@ impl UiState {
         }
         cfg.recent_roots = self.recent_roots.clone();
         cfg.pinned_folders = self.pinned_folders.clone();
+        cfg.workspace_tabs = self
+            .workspace_tabs
+            .iter()
+            .take(8)
+            .map(|t| t.root_path.clone())
+            .collect();
         cfg.lan_bridge_enabled = self.lan_bridge_enabled;
         cfg.lan_bridge_token = self.lan_bridge_token.clone();
         cfg.cache_enabled = self.cache_enabled;
@@ -852,6 +915,46 @@ impl UiState {
             self.pinned_folders.insert(0, path.to_path_buf());
             self.pinned_folders.truncate(16);
             true
+        }
+    }
+
+    pub fn ensure_workspace_tab_for_root(&mut self, root_path: &Path) {
+        if let Some(idx) = self
+            .workspace_tabs
+            .iter()
+            .position(|t| t.root_path.as_os_str().eq_ignore_ascii_case(root_path.as_os_str()))
+        {
+            self.active_workspace_tab = idx;
+            return;
+        }
+        if self.workspace_tabs.is_empty() {
+            self.workspace_tabs
+                .push(WorkspaceTab::from_root(root_path.to_path_buf()));
+            self.active_workspace_tab = 0;
+        } else if self.active_workspace_tab < self.workspace_tabs.len() {
+            let tab = WorkspaceTab::from_root(root_path.to_path_buf());
+            self.workspace_tabs[self.active_workspace_tab] = tab;
+        } else {
+            self.workspace_tabs
+                .push(WorkspaceTab::from_root(root_path.to_path_buf()));
+            self.active_workspace_tab = self.workspace_tabs.len() - 1;
+        }
+    }
+
+    pub fn snapshot_active_workspace_tab(&mut self, state: &crate::scene::VoxelWorldState) {
+        let Some(ref tree) = state.tree else {
+            return;
+        };
+        if let Some(idx) = self.workspace_tabs.iter().position(|t| {
+            t.root_path
+                .as_os_str()
+                .eq_ignore_ascii_case(tree.root_path.as_os_str())
+        }) {
+            self.active_workspace_tab = idx;
+            let tab = &mut self.workspace_tabs[idx];
+            tab.tree = Some(Arc::new(tree.clone()));
+            tab.active_id = state.active_id;
+            tab.active_rel_path = state.active_rel_path.clone();
         }
     }
 

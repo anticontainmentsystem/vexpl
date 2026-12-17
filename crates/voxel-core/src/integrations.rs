@@ -14,16 +14,153 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /* ---------------- 1. Git Repo Telemetry ---------------- */
 
+#[derive(Debug, Clone)]
+pub struct GitStatusEntry {
+    pub code: String,
+    pub staged: bool,
+    pub unstaged: bool,
+    pub untracked: bool,
+    pub rel_path: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct GitCommitSummary {
+    pub short_hash: String,
+    pub relative_time: String,
+    pub author: String,
+    pub subject: String,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct GitRepoInfo {
     pub repo_root: PathBuf,
     pub branch: String,
+    pub staged_count: usize,
     pub modified_count: usize,
     pub untracked_count: usize,
     pub changed_files: Vec<String>,
+    pub status_entries: Vec<GitStatusEntry>,
+    pub local_branches: Vec<String>,
+    pub recent_commits: Vec<GitCommitSummary>,
 }
 
-/// Fast git repository inspector (walks up for `.git`, reads HEAD, and queries `git status --porcelain`).
+fn run_git_capture(repo_root: &Path, args: &[&str]) -> Result<String, String> {
+    let mut cmd = Command::new("git");
+    cmd.args(args)
+        .current_dir(repo_root)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    let out = cmd
+        .output()
+        .map_err(|e| format!("Failed running git: {e}"))?;
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).to_string())
+    } else {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        let out_s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        Err(if !err.is_empty() {
+            err
+        } else if !out_s.is_empty() {
+            out_s
+        } else {
+            format!("git {:?} exited with {}", args, out.status)
+        })
+    }
+}
+
+pub fn git_folder_commits(
+    repo_root: &Path,
+    folder_rel: Option<&str>,
+    limit: usize,
+) -> Vec<GitCommitSummary> {
+    let lim = format!("-n{}", limit.clamp(1, 50));
+    let mut args = vec!["log", &lim, "--format=%h%x09%cr%x09%an%x09%s"];
+    if let Some(rel) = folder_rel {
+        let trimmed = rel.trim().trim_matches('/');
+        if !trimmed.is_empty() {
+            args.push("--");
+            args.push(trimmed);
+        }
+    }
+    let Ok(out) = run_git_capture(repo_root, &args) else {
+        return Vec::new();
+    };
+    let mut commits = Vec::new();
+    for line in out.lines() {
+        let parts: Vec<&str> = line.splitn(4, '\t').collect();
+        if parts.len() == 4 {
+            commits.push(GitCommitSummary {
+                short_hash: parts[0].to_string(),
+                relative_time: parts[1].to_string(),
+                author: parts[2].to_string(),
+                subject: parts[3].to_string(),
+            });
+        }
+    }
+    commits
+}
+
+pub fn git_stage_file(repo_root: &Path, rel_path: &str) -> Result<String, String> {
+    run_git_capture(repo_root, &["add", "--", rel_path])?;
+    Ok(format!("Staged {rel_path}"))
+}
+
+pub fn git_unstage_file(repo_root: &Path, rel_path: &str) -> Result<String, String> {
+    if run_git_capture(repo_root, &["restore", "--staged", "--", rel_path]).is_err() {
+        run_git_capture(repo_root, &["reset", "HEAD", "--", rel_path])?;
+    }
+    Ok(format!("Unstaged {rel_path}"))
+}
+
+pub fn git_stage_all(repo_root: &Path) -> Result<String, String> {
+    run_git_capture(repo_root, &["add", "-A"])?;
+    Ok("Staged all changes".to_string())
+}
+
+pub fn git_unstage_all(repo_root: &Path) -> Result<String, String> {
+    if run_git_capture(repo_root, &["restore", "--staged", "."]).is_err() {
+        run_git_capture(repo_root, &["reset", "HEAD"])?;
+    }
+    Ok("Unstaged all changes".to_string())
+}
+
+pub fn git_checkout_branch(repo_root: &Path, branch: &str) -> Result<String, String> {
+    let b = branch.trim();
+    if b.is_empty() {
+        return Err("Branch name is empty".to_string());
+    }
+    run_git_capture(repo_root, &["checkout", b])?;
+    Ok(format!("Switched to branch '{b}'"))
+}
+
+pub fn git_create_branch(repo_root: &Path, branch: &str) -> Result<String, String> {
+    let b = branch.trim();
+    if b.is_empty() {
+        return Err("Enter a branch name".to_string());
+    }
+    run_git_capture(repo_root, &["checkout", "-b", b])?;
+    Ok(format!("Created & switched to branch '{b}'"))
+}
+
+pub fn git_commit_staged(repo_root: &Path, message: &str) -> Result<String, String> {
+    let m = message.trim();
+    if m.is_empty() {
+        return Err("Enter a commit message".to_string());
+    }
+    run_git_capture(repo_root, &["commit", "-m", m])?;
+    Ok(format!("Committed: {}", m.lines().next().unwrap_or(m)))
+}
+
+/// Returns the `HEAD` contents of `rel_path` (normalized with `/`), or empty string for new/untracked files.
+pub fn git_file_head_content(repo_root: &Path, rel_path: &str) -> String {
+    let norm = rel_path.replace('\\', "/");
+    let spec = format!("HEAD:{norm}");
+    run_git_capture(repo_root, &["show", &spec]).unwrap_or_default()
+}
+
+/// Fast git repository inspector (walks up for `.git`, reads HEAD, status, local branches & recent commits).
 pub fn inspect_git_repo(dir: &Path) -> Option<GitRepoInfo> {
     let mut cur = dir.to_path_buf();
     let repo_root = loop {
@@ -63,43 +200,70 @@ pub fn inspect_git_repo(dir: &Path) -> Option<GitRepoInfo> {
         }
     }
 
+    let mut staged_count = 0usize;
     let mut modified_count = 0usize;
     let mut untracked_count = 0usize;
     let mut changed_files = Vec::new();
-    let mut cmd = Command::new("git");
-    cmd.args(["status", "--porcelain"])
-        .current_dir(&repo_root)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    #[cfg(windows)]
-    cmd.creation_flags(CREATE_NO_WINDOW);
-
-    if let Ok(out) = cmd.output() {
-        if out.status.success() {
-            let text = String::from_utf8_lossy(&out.stdout);
-            for line in text.lines() {
-                if line.starts_with("??") {
-                    untracked_count += 1;
-                } else if !line.trim().is_empty() {
+    let mut status_entries = Vec::new();
+    if let Ok(text) = run_git_capture(&repo_root, &["status", "--porcelain=v1", "-uall"]) {
+        for line in text.lines() {
+            if line.len() < 4 {
+                continue;
+            }
+            let bytes = line.as_bytes();
+            let x = bytes[0] as char;
+            let y = bytes[1] as char;
+            let untracked = x == '?' && y == '?';
+            let staged = !untracked && x != ' ';
+            let unstaged = !untracked && y != ' ';
+            if untracked {
+                untracked_count += 1;
+            } else {
+                if staged {
+                    staged_count += 1;
+                }
+                if unstaged {
+                    modified_count += 1;
+                } else if staged {
                     modified_count += 1;
                 }
-                if line.len() > 3 {
-                    let rel = line[3..].trim().trim_matches('"');
-                    let rel = rel.rsplit(" -> ").next().unwrap_or(rel);
-                    if !rel.is_empty() {
-                        changed_files.push(rel.to_string());
-                    }
-                }
+            }
+            let rel = line[3..].trim().trim_matches('"');
+            let rel = rel.rsplit(" -> ").next().unwrap_or(rel);
+            if !rel.is_empty() {
+                changed_files.push(rel.to_string());
+                status_entries.push(GitStatusEntry {
+                    code: format!("{x}{y}"),
+                    staged,
+                    unstaged,
+                    untracked,
+                    rel_path: rel.to_string(),
+                });
             }
         }
     }
 
+    let local_branches = run_git_capture(&repo_root, &["branch", "--format=%(refname:short)"])
+        .map(|s| {
+            s.lines()
+                .map(|l| l.trim().to_string())
+                .filter(|l| !l.is_empty())
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+
+    let recent_commits = git_folder_commits(&repo_root, None, 15);
+
     Some(GitRepoInfo {
         repo_root,
         branch,
+        staged_count,
         modified_count,
         untracked_count,
         changed_files,
+        status_entries,
+        local_branches,
+        recent_commits,
     })
 }
 

@@ -2,6 +2,14 @@
 
 All notable changes to VEXPL are documented here.
 
+## `v0.6.0-beta` — Multi-Workspace Tabs, Git & Branch Panel & Actionable Machine Watchdogs v2
+
+- **Multi-Workspace Tabs (`WORKSPACES` bar)**: Added a persistent workspace tab strip at the top of the HUD (`+ Tab` from OS folder picker, Pinned Folders, or Recent Workspaces; `×` to close; up to 8 saved as `workspace_tab` in `vexpl.conf`). Switching tabs caches and restores each tab's scanned 3D tree and focused folder in memory without rescanning from disk while retargeting the OS filesystem watcher.
+- **Git & Branch Panel (`Git` tab & top `git:<branch>` pill)**: Added a dedicated `Git` tab in the Left Operations Panel and an always-fresh `git:<branch> (N)` shortcut pill in the workspace bar. Supports whole-repo or focused-folder status filtering, staging/unstaging individual files or all, switching or creating local branches, committing staged changes, browsing recent commit history (with `Copy Hash`), jumping to a file's folder in 3D (`Go`), editing files (`Edit`), and 1-click `Diff` opening `HEAD` vs working tree directly in VEXPL's side-by-side Split Diff editor.
+- **Actionable Machine Watchdogs v2 (`Ctrl+Shift+W`)**: Added direct `Edit Config` buttons on detected hook/config cards (`~/.codex/hooks.json`, `.claude/settings.json`, `.agents/hooks.json`, `vexpl-notify.ps1`/`.sh`, `bridge.json`) to open them directly in VEXPL's Code Editor, added a `Ports` category probing active local AI/MCP/dev listeners (`47835`, `47836`, `11434`, `1234`, `3000`, `5173`, `8000`, `8080`, `8787`), added an `Auto (5s)` live auto-refresh toggle, and parallelized port and process scans for sub-second refresh.
+
+---
+
 ## `v0.5.5-beta` — Linux `.deb` Auto-Relaunch Updater Fix
 
 - **Linux `.deb` Updater Terminal & Auto-Relaunch Fix**: Preferred native terminals (`gnome-terminal --`, `konsole -e`, `xfce4-terminal -x`, `mate-terminal --`, `kitty`, `alacritty -e`, `tilix -e`) ahead of `x-terminal-emulator -e`, closed the old VEXPL window cleanly before upgrading, and automatically relaunched `/usr/bin/vexpl` once `sudo apt install` completes (pausing with the error output if `apt` fails).

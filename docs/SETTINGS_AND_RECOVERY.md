@@ -11,7 +11,7 @@ Config directory:
 - **Linux**: `~/.config/voxel-explorer/vexpl.conf`
 
 Saved on change (debounced) and on clean exit:
-- Workspace root, recent roots (up to 10), and pinned favorite folders (`pinned_folder`, up to 16)
+- Workspace root, open workspace tabs (`workspace_tab`, up to 8), recent roots (up to 10), and pinned favorite folders (`pinned_folder`, up to 16)
 - Opt-in LAN Bridge toggle (`lan_bridge_enabled`, off by default) and Bearer token (`lan_bridge_token`)
 - Left Operations Panel and Right Widgets Panel open states and widths
 - Right Panel widget visibility (`Guide`, `Live Controls`, `Alerts`, `Pan Minimap`) and order

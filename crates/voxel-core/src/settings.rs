@@ -153,6 +153,8 @@ pub struct AppSettings {
     pub recent_roots: Vec<PathBuf>,
     /// User-pinned favorite folders (workspace roots or subfolders inside any workspace).
     pub pinned_folders: Vec<PathBuf>,
+    /// Open workspace tab roots persisted across restarts (up to 8).
+    pub workspace_tabs: Vec<PathBuf>,
     /// Tree snapshot cache is OFF by default — user explicitly opts in and confirms location.
     pub cache_enabled: bool,
     /// Optional custom cache directory; when None, uses `<config_dir>/cache`.
@@ -181,6 +183,7 @@ impl Default for AppSettings {
             saved_root: None,
             recent_roots: Vec::new(),
             pinned_folders: Vec::new(),
+            workspace_tabs: Vec::new(),
             cache_enabled: false,
             cache_dir: None,
             cache_exit_policy: CacheExitPolicy::Ask,
@@ -341,6 +344,17 @@ impl AppSettings {
                         settings.pinned_folders.push(pb);
                     }
                 }
+                "workspace_tab" => {
+                    if pb.exists()
+                        && pb.is_dir()
+                        && !settings
+                            .workspace_tabs
+                            .iter()
+                            .any(|r| r.as_os_str().eq_ignore_ascii_case(pb.as_os_str()))
+                    {
+                        settings.workspace_tabs.push(pb);
+                    }
+                }
                 "lan_bridge_enabled" => {
                     let lower = val.to_ascii_lowercase();
                     settings.lan_bridge_enabled = matches!(lower.as_str(), "1" | "true" | "yes" | "on");
@@ -463,6 +477,9 @@ impl AppSettings {
         }
         for p in self.pinned_folders.iter().take(16) {
             out.push_str(&format!("pinned_folder = {}\n", p.display()));
+        }
+        for wt in self.workspace_tabs.iter().take(8) {
+            out.push_str(&format!("workspace_tab = {}\n", wt.display()));
         }
         out.push_str(&format!(
             "lan_bridge_enabled = {}\n",
@@ -620,6 +637,27 @@ mod tests {
 
         AppSettings::factory_reset(&dir, true).expect("factory reset wipe vault");
         assert!(!vault_file.exists(), "Secrets Vault should be wiped when explicitly requested");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn workspace_tabs_persistence_roundtrip() {
+        let dir = std::env::temp_dir().join(format!("vexpl_tabs_test_{}", std::process::id()));
+        let ws_a = dir.join("ws_alpha");
+        let ws_b = dir.join("ws_beta");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&ws_a).expect("create ws_a");
+        fs::create_dir_all(&ws_b).expect("create ws_b");
+
+        let mut cfg = AppSettings::default();
+        cfg.workspace_tabs = vec![ws_a.clone(), ws_b.clone(), ws_a.clone()];
+        cfg.save(&dir).expect("save workspace tabs");
+
+        let loaded = AppSettings::load(&dir);
+        assert_eq!(loaded.workspace_tabs.len(), 2);
+        assert_eq!(loaded.workspace_tabs[0], ws_a);
+        assert_eq!(loaded.workspace_tabs[1], ws_b);
 
         let _ = fs::remove_dir_all(&dir);
     }

@@ -12,7 +12,7 @@
 
 # VEXPL
 
-> **Status: Beta (`v0.5.5-beta`)**
+> **Status: Beta (`v0.6.0-beta`)**
 > Desktop builds are available for Windows (`x86_64`) and Linux (`x86_64`, built on Ubuntu 20.04 / glibc 2.31).
 
 **VEXPL** is a native Rust 3D file explorer and AI/agent workspace viewer built with Bevy and egui for **Windows** and **Linux**. Folders and compressed archives are displayed as 6-sided cubes connected by 90° pipes. Changes on disk and events from connected AI agents animate through the pipes and highlight the affected folder face and file.
@@ -51,19 +51,20 @@
 ## Features
 
 ### Filesystem & 3D Navigation
+- **Multi-Workspace Tabs**: Keep multiple workspace roots open in the top `WORKSPACES` tab bar (`+ Tab` via OS browse, Pinned Folders, or Recent Workspaces). Switching between tabs restores the cached 3D tree and focused folder in memory without rescanning from disk, and open tabs persist in `vexpl.conf`.
 - **6-Sided Folders, 90° Pipes & Places**: Click any pipe or neighboring folder to move along the path, hold middle-mouse to pan with the Pan Minimap, use the breadcrumb `Pin` / `Places` menu to jump between pinned favorite folders and recent workspaces, or use keyboard navigation (`←` / `→` / `↑` / `↓`, `1`–`6`, `F`, `Home`, `Ctrl+F`).
 - **Unified 3D Search (`Ctrl+F` / `Ctrl+Shift+F`)**: Persistent Search Panel supporting names, parallel full-text content search, `@symbol` / `#heading` lookup, `.zip` archive filenames, exact duplicate finder, inline query operators (`ext:`, `type:`, `size:>`, `modified:`, `git:dirty`, `agent:`, `secret:`, `-exclude`), regex, fuzzy matching, history, and saved searches. Matching voxels and ancestor paths light up in 3D and on the Pan Minimap, with `F3` / `Shift+F3` hit stepping.
 - **Real-Time Disk Watching**: Uses `ReadDirectoryChangesW` on Windows and `inotify` on Linux to update the tree and highlight changed files as they happen. Active scans can be cancelled via `✕ Stop` and are capped at 25,000 folders for safety.
 - **Compressed Archives**: `.zip`, `.7z`, `.rar`, `.tar`, `.tgz`, and `.iso` files appear alongside folders; `.zip` contents can be inspected, extracted, and created in pure Rust.
 - **File Classification & Model Headers**: 5-tier classifier (custom rules, extension/filename table, MIME lookup, OS lookup, magic-byte sniffing) plus header inspection for `.gguf`, `.safetensors`, `.onnx`, and `.pt` files.
-- **Git Status & IDE Launchers**: Displays Git branch and dirty counts per folder and launches installed editors (`Cursor`, `VS Code`, `Antigravity IDE`, `Windsurf`, `Zed`, `RustRover`, `IntelliJ`, `PyCharm`, `Neovim`).
+- **Git & Branch Panel (`Git` tab / `git:<branch>` pill)**: View staged, modified, and untracked files across the whole repository or focused folder; stage/unstage individual files or all; switch or create local branches; commit staged changes; browse recent commits (`Copy Hash`); jump to a changed file's folder in 3D (`Go`); or open `HEAD` vs working tree directly in the side-by-side Split Diff editor (`Diff`). Launches installed IDEs (`Cursor`, `VS Code`, `Antigravity IDE`, `Windsurf`, `Zed`, `RustRover`, `IntelliJ`, `PyCharm`, `Neovim`).
 
 ### AI Agent Activity, Live Editor & Watchdog
 - **Local & Opt-In LAN Agent Bridge (`127.0.0.1:47821`, `Ctrl+Shift+A`)**: Loopback-only HTTP/JSON server by default with live `GET /onboarding` gate, `bridge.json` dynamic port discovery, auto-registration on first event/search, self-onboarding (`AGENTS.md`, `VEXPL_CONNECT.md`, machine-detected copyable prompt), deterministic hook scripts (`vexpl-notify.ps1` / `vexpl-notify.sh` with native `apply_patch` and shell command parsing), fast local search endpoints (`GET /map`, `GET|POST /search`, `POST /search/symbols`), and an opt-in Bearer-authenticated LAN listener (`0.0.0.0:47835..47845`, off by default) for multi-machine setups.
 - **Multi-Agent Identification**: Assigns 3-letter callsigns and colors to common IDEs, CLI harnesses, frameworks, and local runtimes (`AGY`, `CLD`, `CDX`, `GPT`, `GEM`, `CSR`, `WND`, `OPC`, `GSE`, `OCW`, `AID`, `CLN`, `ROO`, `COP`, `ZED`, `OLM`, `LMS`, `LCH`, `CRW`, `AGN`, `N8N`), with deterministic fallback callsigns for any other agent name.
 - **Telemetry Console (`Alt+L`) & Camera Follow (`Alt+F` / `Alt+S` / `Alt+T`)**: Logs OS disk events and agent bridge events (including searches) with filters, jump links (`Go`), and direct editor links (`Edit`). Separate `Follow AI Camera` (`Alt+F`, on by default), `Follow AI Searches` (`Alt+S`, off by default), and `Auto-Turn Face` (`Alt+T`) controls.
 - **Inline & Expandable Code Editor (`IDE`)**: Tracks agent-touched files, reloads disk changes without overwriting unsaved manual edits, scrolls to the first changed line (`↓ L{line}`), highlights active search terms, and includes syntax highlighting (Rust, Python, JS/TS, JSON, TOML/YAML/CONF/`.env`, Markdown, Shell/PowerShell), multi-file tabs, gutter `+`/`~` diff markers, unified diff, and side-by-side split diff.
-- **Watchdog Manager & Live Machine Monitors (`Ctrl+Shift+W`)**: Two-tab monitor combining a live `Machine Watchdogs` view (OS Kernel Watcher, Workspace Security Watchdog with live inspected event counts & write hotspots, AI Agent Bridge/LAN status, plus read-only machine detection of VEXPL bridges, installed hooks, virtual/MCP mount daemons, dev file watchers, AI harnesses, and OS monitors with expandable details) and `Workspace Rules & Alerts` (stored in `watchdog.conf` for sensitive files, permissions, multi-agent collisions, write hotspots, protected folders, and muted folders).
+- **Watchdog Manager & Live Machine Monitors (`Ctrl+Shift+W`)**: Two-tab monitor combining a live `Machine Watchdogs` view (OS Kernel Watcher, Workspace Security Watchdog with live inspected event counts & write hotspots, AI Agent Bridge/LAN status, plus parallelized read-only detection of VEXPL bridges, installed hooks with direct `Edit Config` in VEXPL's editor, virtual/MCP mount daemons, dev file watchers, AI harnesses, active local service/MCP/dev `Ports`, and OS monitors with `Auto (5s)` live refresh) and `Workspace Rules & Alerts` (stored in `watchdog.conf` for sensitive files, permissions, multi-agent collisions, write hotspots, protected folders, and muted folders).
 
 ### MCP Mounts, Markdown Studio & Secrets Vault
 - **MCP Filesystem Mounts (`Ctrl+Shift+V`)**:

@@ -606,13 +606,14 @@ mod tests {
 
 #[derive(Debug, Clone)]
 pub struct MachineWatchdogEntry {
-    pub category: &'static str, // "VEXPL" | "HOOK" | "MOUNT" | "WATCHER" | "AI AGENT" | "SYSTEM"
+    pub category: &'static str, // "VEXPL" | "HOOK" | "MOUNT" | "WATCHER" | "AI AGENT" | "PORT" | "SYSTEM"
     pub rgb: [u8; 3],
     pub name: String,
     pub pid: Option<u32>,
     pub status: String,
     pub summary: String,
     pub details: String,
+    pub config_path: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -806,45 +807,50 @@ fn extract_json_str(json: &str, key: &str) -> Option<String> {
     None
 }
 
-fn probe_vexpl_bridges() -> Vec<MachineWatchdogEntry> {
-    let mut out = Vec::new();
-    for port in 47821u16..=47831u16 {
-        let addr = SocketAddr::from(([127, 0, 0, 1], port));
-        let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(90)) else {
-            continue;
-        };
-        let _ = stream.set_read_timeout(Some(Duration::from_millis(160)));
-        let _ = stream.set_write_timeout(Some(Duration::from_millis(120)));
-        let req = format!(
-            "GET /status HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
-        );
-        if stream.write_all(req.as_bytes()).is_err() {
-            continue;
-        }
-        let mut resp = String::new();
-        let _ = stream.read_to_string(&mut resp);
-        if let Some(idx) = resp.find("\r\n\r\n") {
-            let body = &resp[idx + 4..];
-            if body.contains("\"root_path\"") {
-                let root = extract_json_str(body, "root_path").unwrap_or_else(|| "unknown".into());
-                let active = extract_json_str(body, "active_folder").unwrap_or_else(|| root.clone());
-                let ver = extract_json_str(body, "version").unwrap_or_else(|| "beta".into());
-                let mach = extract_json_str(body, "machine").unwrap_or_else(|| "local".into());
-                out.push(MachineWatchdogEntry {
-                    category: "VEXPL",
-                    rgb: [127, 227, 181],
-                    name: format!("VEXPL Bridge 127.0.0.1:{port}"),
-                    pid: None,
-                    status: "LISTENING".to_string(),
-                    summary: format!("Watching workspace `{root}` on {mach} (v{ver})"),
-                    details: format!(
-                        "Endpoint: http://127.0.0.1:{port}\nOnboarding Gate: http://127.0.0.1:{port}/onboarding\nWorkspace Root: {root}\nFocused Folder: {active}"
-                    ),
-                });
-            }
-        }
+fn probe_single_vexpl_bridge(port: u16) -> Option<MachineWatchdogEntry> {
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(85)).ok()?;
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(160)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(120)));
+    let req = format!(
+        "GET /status HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+    );
+    stream.write_all(req.as_bytes()).ok()?;
+    let mut resp = String::new();
+    let _ = stream.read_to_string(&mut resp);
+    let idx = resp.find("\r\n\r\n")?;
+    let body = &resp[idx + 4..];
+    if !body.contains("\"root_path\"") {
+        return None;
     }
-    out
+    let root = extract_json_str(body, "root_path").unwrap_or_else(|| "unknown".into());
+    let active = extract_json_str(body, "active_folder").unwrap_or_else(|| root.clone());
+    let ver = extract_json_str(body, "version").unwrap_or_else(|| "beta".into());
+    let mach = extract_json_str(body, "machine").unwrap_or_else(|| "local".into());
+    Some(MachineWatchdogEntry {
+        category: "VEXPL",
+        rgb: [127, 227, 181],
+        name: format!("VEXPL Bridge 127.0.0.1:{port}"),
+        pid: None,
+        status: "LISTENING".to_string(),
+        summary: format!("Watching workspace `{root}` on {mach} (v{ver})"),
+        details: format!(
+            "Endpoint: http://127.0.0.1:{port}\nOnboarding Gate: http://127.0.0.1:{port}/onboarding\nWorkspace Root: {root}\nFocused Folder: {active}"
+        ),
+        config_path: extract_json_str(body, "bridge_file").map(PathBuf::from),
+    })
+}
+
+fn probe_vexpl_bridges() -> Vec<MachineWatchdogEntry> {
+    std::thread::scope(|s| {
+        let handles: Vec<_> = (47821u16..=47831u16)
+            .map(|port| s.spawn(move || probe_single_vexpl_bridge(port)))
+            .collect();
+        handles
+            .into_iter()
+            .filter_map(|h| h.join().ok().flatten())
+            .collect()
+    })
 }
 
 fn scan_installed_hook_watchdogs(
@@ -878,6 +884,7 @@ fn scan_installed_hook_watchdogs(
                 hook_script.display(),
                 config_dir.join("bridge.json").display()
             ),
+            config_path: Some(hook_script.clone()),
         });
     }
 
@@ -926,6 +933,7 @@ fn scan_installed_hook_watchdogs(
                 "Hook configuration file present (not wired to VEXPL)".to_string()
             },
             details: format!("Config path: {}", path.display()),
+            config_path: Some(path),
         });
     }
     out
@@ -974,6 +982,7 @@ fn scan_os_watcher_processes() -> (String, Vec<MachineWatchdogEntry>) {
                     } else {
                         format!("PID: {}\nCommand: {cmd}", pid.unwrap_or(0))
                     },
+                    config_path: None,
                 });
             }
         }
@@ -1036,6 +1045,7 @@ fn scan_os_watcher_processes() -> (String, Vec<MachineWatchdogEntry>) {
                     } else {
                         format!("PID: {pid}\nCommand: {cmd}")
                     },
+                    config_path: None,
                 });
             }
         }
@@ -1046,14 +1056,70 @@ fn scan_os_watcher_processes() -> (String, Vec<MachineWatchdogEntry>) {
     )
 }
 
+fn probe_local_service_ports() -> Vec<MachineWatchdogEntry> {
+    let known: &[(u16, &str, &str)] = &[
+        (47835, "VEXPL LAN Bridge (47835)", "Opt-in Bearer-authenticated multi-machine VEXPL bridge"),
+        (47836, "VEXPL LAN Bridge (47836)", "Opt-in Bearer-authenticated multi-machine VEXPL bridge"),
+        (11434, "Ollama API (127.0.0.1:11434)", "Local Ollama LLM inference server listening"),
+        (1234, "LM Studio API (127.0.0.1:1234)", "Local LM Studio OpenAI-compatible server listening"),
+        (3000, "Local Dev Server (:3000)", "HTTP development server (Next.js / Node / MCP) listening"),
+        (5173, "Vite Dev Server (:5173)", "Vite HMR file-watching dev server listening"),
+        (8000, "Local HTTP / MCP (:8000)", "Python / FastAPI / local MCP server listening"),
+        (8080, "Local HTTP / Proxy (:8080)", "Local web / API / MCP server listening"),
+        (8787, "Wrangler / Worker (:8787)", "Local Cloudflare Worker dev server listening"),
+    ];
+    std::thread::scope(|s| {
+        let handles: Vec<_> = known
+            .iter()
+            .map(|&(port, label, desc)| {
+                s.spawn(move || {
+                    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+                    if TcpStream::connect_timeout(&addr, Duration::from_millis(45)).is_ok() {
+                        Some(MachineWatchdogEntry {
+                            category: "PORT",
+                            rgb: [56, 189, 248],
+                            name: label.to_string(),
+                            pid: None,
+                            status: format!(":{port} OPEN"),
+                            summary: desc.to_string(),
+                            details: format!("Local TCP listener detected on 127.0.0.1:{port}"),
+                            config_path: None,
+                        })
+                    } else {
+                        None
+                    }
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .filter_map(|h| h.join().ok().flatten())
+            .collect()
+    })
+}
+
 pub fn scan_machine_watchdogs_blocking(
     config_dir: &Path,
     workspace_root: &Path,
 ) -> MachineWatchdogSnapshot {
+    let (bridges, hooks, ports, (os_note, procs)) = std::thread::scope(|s| {
+        let h_bridges = s.spawn(probe_vexpl_bridges);
+        let h_hooks = s.spawn(move || scan_installed_hook_watchdogs(config_dir, workspace_root));
+        let h_ports = s.spawn(probe_local_service_ports);
+        let h_procs = s.spawn(scan_os_watcher_processes);
+        (
+            h_bridges.join().unwrap_or_default(),
+            h_hooks.join().unwrap_or_default(),
+            h_ports.join().unwrap_or_default(),
+            h_procs
+                .join()
+                .unwrap_or_else(|_| ("OS watcher scan unavailable".to_string(), Vec::new())),
+        )
+    });
     let mut entries = Vec::new();
-    entries.extend(probe_vexpl_bridges());
-    entries.extend(scan_installed_hook_watchdogs(config_dir, workspace_root));
-    let (os_note, procs) = scan_os_watcher_processes();
+    entries.extend(bridges);
+    entries.extend(hooks);
+    entries.extend(ports);
     entries.extend(procs);
     MachineWatchdogSnapshot {
         scanned_at: Local::now().format("%H:%M:%S").to_string(),

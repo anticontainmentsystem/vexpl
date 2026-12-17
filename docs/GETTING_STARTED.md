@@ -55,6 +55,8 @@ On first run, VEXPL opens the workspace initializer:
 | Pan and open Pan Minimap | Hold Middle Mouse and drag (`0` resets pan and zoom) |
 | Zoom in / out | Mouse Wheel |
 | Quick search / Persistent Search Panel | `Ctrl+F` (quick bar, `Enter` for full panel) · `Ctrl+Shift+F` (Search Panel) · `F3` / `Shift+F3` (step hits in 3D) |
+| Multi-Workspace Tabs | `WORKSPACES` bar at the top (`+ Tab` to open another workspace; click any tab for cached switching; `×` to close) |
+| Git & Branch Panel | Click `git:<branch> (N)` in the top bar or the `Git` tab in the Left Panel to stage, diff, switch/create branches, and commit |
 | Pin favorite folders & switch recent roots | `Pin` / `Places` buttons in the top breadcrumb bar, or `Go → Pinned Folders` / `File → Recent Workspaces` |
 | Toggle Left Operations / Right Widgets panels | `I` (Left Panel) · `Ctrl+Shift+B` (Right Panel) |
 | Reorder Right Panel widgets | Drag `⋮⋮` vertically or use `↑`/`↓` arrows on each card (`Guide` is top by default) |

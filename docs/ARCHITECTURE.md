@@ -35,6 +35,7 @@ voxel-explorer-rs/
 │   │           ├── modals.rs      # Code editor window, Onboarding, Watchdog, Cache, Hotkeys, Updater & Recovery
 │   │           ├── right_panel.rs # Rearrangeable Right Panel widgets (Guide, Live Controls, Alerts, Minimap)
 │   │           ├── search_panel.rs# Persistent Search Panel tab, filters, history, saved searches & agent search replay
+│   │           ├── git_panel.rs   # Git & Branch Panel tab (stage/unstage, branch switch/create, commit, log & Split Diff)
 │   │           ├── minimap.rs     # Pan Minimap + multi-agent activity indicators
 │   │           ├── telemetry.rs   # 3D voxel callouts, off-screen indicators & Telemetry Console
 │   │           └── actions.rs     # Action dispatcher, settings rollback, factory reset & root switcher

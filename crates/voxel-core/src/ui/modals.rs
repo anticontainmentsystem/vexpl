@@ -2426,7 +2426,11 @@ pub(super) fn render_modals(
 
     // Workspace Watchdog Manager & Live Machine Monitors Modal
     if ui.show_watchdog_manager {
-        if ui.machine_watchdogs.is_none() && !ui.watchdog_scan_in_progress {
+        if (ui.machine_watchdogs.is_none()
+            || (ui.watchdog_auto_refresh && (now - ui.watchdog_last_auto_scan) >= 5.0))
+            && !ui.watchdog_scan_in_progress
+        {
+            ui.watchdog_last_auto_scan = now;
             ui.trigger_watchdog_scan(cfg_dir.clone(), current_root_path.to_path_buf());
         }
         let mut open = ui.show_watchdog_manager;
@@ -2544,15 +2548,24 @@ pub(super) fn render_modals(
                             egui::Button::new(egui::RichText::new(scan_lbl).size(10.0)),
                         )
                         .on_hover_text(
-                            "Scan this machine for running file watchers, VEXPL bridges, installed hooks, mounts, and background monitors",
+                            "Scan this machine for running file watchers, VEXPL bridges, installed hooks, mounts, ports, and background monitors",
                         )
                         .clicked()
                         {
+                            ui.watchdog_last_auto_scan = now;
                             ui.trigger_watchdog_scan(
                                 cfg_dir.clone(),
                                 current_root_path.to_path_buf(),
                             );
                         }
+                        r.checkbox(
+                            &mut ui.watchdog_auto_refresh,
+                            egui::RichText::new("Auto (5s)")
+                                .monospace()
+                                .size(9.4)
+                                .color(c32(148, 163, 184, 255)),
+                        )
+                        .on_hover_text("Automatically refresh the Machine Watchdogs list every 5 seconds while open");
                     });
                 });
                 w.separator();
@@ -2833,7 +2846,8 @@ pub(super) fn render_modals(
                                     (2, "Hooks"),
                                     (3, "Watchers & Mounts"),
                                     (4, "AI Agents"),
-                                    (5, "System"),
+                                    (5, "Ports"),
+                                    (6, "System"),
                                 ] {
                                     if f.selectable_label(ui.watchdog_cat_filter == idx, lbl).clicked() {
                                         ui.watchdog_cat_filter = idx;
@@ -2845,19 +2859,21 @@ pub(super) fn render_modals(
 
                             if ui.watchdog_scan_in_progress && ui.machine_watchdogs.is_none() {
                                 sc.label(
-                                    egui::RichText::new("Scanning machine for active watchdogs, bridges, hooks, mounts, and file monitors…")
+                                    egui::RichText::new("Scanning machine for active watchdogs, bridges, hooks, mounts, ports, and file monitors…")
                                         .size(10.2)
                                         .color(c32(125, 211, 252, 255)),
                                 );
                             } else if let Some(snap) = ui.machine_watchdogs.clone() {
                                 let mut shown = 0usize;
+                                let mut open_edit_cfg: Option<PathBuf> = None;
                                 for (idx, item) in snap.entries.iter().enumerate() {
                                     let matches_cat = match ui.watchdog_cat_filter {
                                         1 => item.category == "VEXPL",
                                         2 => item.category == "HOOK",
                                         3 => item.category == "WATCHER" || item.category == "MOUNT",
                                         4 => item.category == "AI AGENT",
-                                        5 => item.category == "SYSTEM",
+                                        5 => item.category == "PORT",
+                                        6 => item.category == "SYSTEM",
                                         _ => true,
                                     };
                                     if !matches_cat {
@@ -2907,6 +2923,17 @@ pub(super) fn render_modals(
                                                                 Some(idx)
                                                             };
                                                         }
+                                                        if let Some(ref cfgp) = item.config_path {
+                                                            if r.small_button("Edit Config")
+                                                                .on_hover_text(format!(
+                                                                    "Open {} in VEXPL Code Editor",
+                                                                    cfgp.display()
+                                                                ))
+                                                                .clicked()
+                                                            {
+                                                                open_edit_cfg = Some(cfgp.clone());
+                                                            }
+                                                        }
                                                         r.label(
                                                             egui::RichText::new(&item.status)
                                                                 .monospace()
@@ -2933,27 +2960,55 @@ pub(super) fn render_modals(
                                                                 .size(9.0)
                                                                 .color(c32(203, 213, 225, 255)),
                                                         );
-                                                        if det.small_button("Copy Details").clicked() {
-                                                            ctx.copy_text(format!(
-                                                                "[{}] {}\n{}\n{}",
-                                                                item.category,
-                                                                item.name,
-                                                                item.summary,
-                                                                item.details
-                                                            ));
-                                                            state.status_toast = Some((
-                                                                format!(
-                                                                    "Copied details for {} to clipboard",
-                                                                    item.name
-                                                                ),
-                                                                now,
-                                                                false,
-                                                            ));
-                                                        }
+                                                        det.horizontal(|dh| {
+                                                            if dh.small_button("Copy Details").clicked() {
+                                                                ctx.copy_text(format!(
+                                                                    "[{}] {}\n{}\n{}",
+                                                                    item.category,
+                                                                    item.name,
+                                                                    item.summary,
+                                                                    item.details
+                                                                ));
+                                                                state.status_toast = Some((
+                                                                    format!(
+                                                                        "Copied details for {} to clipboard",
+                                                                        item.name
+                                                                    ),
+                                                                    now,
+                                                                    false,
+                                                                ));
+                                                            }
+                                                            if let Some(ref cfgp) = item.config_path {
+                                                                if dh.small_button("Open in Editor").clicked() {
+                                                                    open_edit_cfg = Some(cfgp.clone());
+                                                                }
+                                                            }
+                                                        });
                                                     });
                                             }
                                         });
                                     sc.add_space(3.0);
+                                }
+                                if let Some(cfgp) = open_edit_cfg {
+                                    match fs::read_to_string(&cfgp) {
+                                        Ok(content) => {
+                                            ui.open_or_switch_ide_file(
+                                                cfgp.clone(),
+                                                content,
+                                                None,
+                                            );
+                                            ui.editor_view_mode = 0;
+                                            ui.show_ide_editor = true;
+                                            ui.show_watchdog_manager = false;
+                                        }
+                                        Err(e) => {
+                                            state.status_toast = Some((
+                                                format!("Could not read {}: {e}", cfgp.display()),
+                                                now,
+                                                true,
+                                            ));
+                                        }
+                                    }
                                 }
                                 if shown == 0 {
                                     sc.label(
@@ -3962,6 +4017,7 @@ pub(super) fn render_modals(
                                     ("Mouse Wheel / 0", "Zoom straight in/out · Reset pan & zoom"),
                                     ("← / → / ↑ / ↓ / Home", "Siblings (A–Z) · Child ↑ · Parent ↓ · Root"),
                                     ("Alt+← / Alt+→", "Navigate back / forward in folder history"),
+                                    ("WORKSPACES Bar (+ Tab)", "Keep multiple workspaces open with cached tab switching (saved in vexpl.conf)"),
                                     ("Pin / Places (Top Bar)", "Pin favorite folders and switch recent workspaces in 1 click"),
                                     ("Drag ⋮⋮ or ↑ / ↓ on Right Cards", "Rearrange Right Panel widgets (Guide default top)"),
                                     ("Ctrl+Shift+B / M / L", "Toggle Right Panel · Pin Minimap · Toggle Guide"),
@@ -3978,7 +4034,7 @@ pub(super) fn render_modals(
                                     ("Glowing Side Panels & File Row", "Active side panel lights up + exact touched file highlights on the 3D cube"),
                                     ("Alt+L · Live Telemetry Console", "Open/hide VEXPL-owned activity log, live counters & 1-click Edit → Live IDE"),
                                     ("Live Agent IDE Window", "Syntax highlighting, multi-file tabs, auto-scroll to edited line, gutter diff markers & Split Diff"),
-                                    ("Ctrl+Shift+W · Watchdog Manager", "Live machine watchdogs & monitors + workspace rules (sensitive files, perms, collisions, hotspots, protected folders)"),
+                                    ("Ctrl+Shift+W · Watchdog Manager", "Live machine watchdogs, ports & hook Edit Config (Auto 5s) + workspace rules & alerts"),
                                     ("Out-of-Root AI Radar Pill", "1-click jump when a connected AI edits outside your open root"),
                                 ],
                             ),
@@ -3986,6 +4042,7 @@ pub(super) fn render_modals(
                                 "WORKSPACE TOOLS, MCP, VAULT & HOTKEYS",
                                 [0xfb, 0xbf, 0x24],
                                 &[
+                                    ("Git Tab / git:<branch> Pill", "Stage/unstage files, switch/create branches, commit, view log & open HEAD Split Diff"),
                                     ("Ctrl+Shift+A · AI & MCP Hub", "Agent Bridge (127.0.0.1:47821, GET /onboarding, bridge.json, opt-in Bearer LAN Bridge) + IDE launchers"),
                                     ("Ctrl+Shift+D · Markdown Studio", "AI Markdown scanner (AGENTS/CLAUDE/SKILL/docs) + Split Editor"),
                                     ("Ctrl+Alt+V · Secrets Vault", if cfg!(windows) { "Encrypted Git/.env/AI vault (Windows DPAPI) + .gitignore leak guard" } else { "Encrypted Git/.env/AI vault (OpenSSL AES-256) + .gitignore leak guard" }),

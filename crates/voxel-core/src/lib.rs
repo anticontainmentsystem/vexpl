@@ -151,6 +151,7 @@ pub fn run_app(platform: Arc<dyn PlatformAdapter>) {
         needs_onboarding,
         app_settings.recent_roots.clone(),
         app_settings.pinned_folders.clone(),
+        app_settings.workspace_tabs.clone(),
         app_settings.lan_bridge_enabled,
         app_settings.lan_bridge_token.clone(),
         app_settings.cache_enabled,

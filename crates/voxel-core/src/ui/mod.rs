@@ -1,4 +1,5 @@
 mod actions;
+mod git_panel;
 mod live_diff;
 mod minimap;
 mod modals;
@@ -10,6 +11,7 @@ mod telemetry;
 
 pub use state::*;
 use actions::{apply_new_root, execute_action, render_toasts_and_notices, request_set_root};
+use git_panel::render_git_drawer_tab;
 use live_diff::{
     changed_line_markers, compute_live_diff, render_live_diff_lines, render_side_by_side_diff,
 };
@@ -202,6 +204,29 @@ pub fn render_hud_system(
     if let Some((folder, info)) = fresh_git {
         if folder == ui.git_cache_folder {
             ui.git_info = info;
+        }
+    }
+    // Always keep Git repo status fresh for the active folder (powers top git:<branch> pill,
+    // Left Operations Git tab, and Agent Bridge dirty-file metadata without needing drawer open)
+    if let Some(ref t) = state.tree {
+        if let Some(active_node) = t.nodes.get(state.active_id.min(t.nodes.len().saturating_sub(1))) {
+            if ui.git_cache_folder != active_node.full_path {
+                let same_repo = ui
+                    .git_info
+                    .as_ref()
+                    .map(|g| active_node.full_path.starts_with(&g.repo_root))
+                    .unwrap_or(false);
+                ui.git_cache_folder = active_node.full_path.clone();
+                if !same_repo {
+                    ui.git_info = None;
+                }
+                let target_p = active_node.full_path.clone();
+                let tx = ui.git_scan_tx.clone();
+                std::thread::spawn(move || {
+                    let info = inspect_git_repo(&target_p);
+                    let _ = tx.send((target_p, info));
+                });
+            }
         }
     }
 
@@ -595,9 +620,27 @@ pub fn render_hud_system(
         } else if ui.browse_for_onboarding && ui.show_onboarding {
             ui.browse_for_onboarding = false;
             ui.onboarding_path_input = new_root.to_string_lossy().to_string();
+        } else if ui.browse_for_new_tab {
+            ui.browse_for_new_tab = false;
+            ui.snapshot_active_workspace_tab(&state);
+            if let Some(idx) = ui
+                .workspace_tabs
+                .iter()
+                .position(|t| t.root_path.as_os_str().eq_ignore_ascii_case(new_root.as_os_str()))
+            {
+                ui.active_workspace_tab = idx;
+            } else {
+                if ui.workspace_tabs.len() >= 8 {
+                    ui.workspace_tabs.remove(0);
+                }
+                ui.workspace_tabs.push(WorkspaceTab::from_root(new_root.clone()));
+                ui.active_workspace_tab = ui.workspace_tabs.len() - 1;
+            }
+            request_set_root(new_root, &platform, &mut ui, &mut state, &fs_cmd, now);
         } else {
             ui.browse_for_onboarding = false;
             ui.browse_for_cache_dir = false;
+            ui.browse_for_new_tab = false;
             request_set_root(new_root, &platform, &mut ui, &mut state, &fs_cmd, now);
         }
     }
@@ -2101,6 +2144,207 @@ pub fn render_hud_system(
         ui.cached_files_gen = tree.generation;
     }
 
+    ui.ensure_workspace_tab_for_root(&tree.root_path);
+
+    /* ---------------- 0.5 MULTI-WORKSPACE TAB BAR (Instant Cached Workspace Switching) ---------------- */
+    let mut tab_switch_idx: Option<usize> = None;
+    let mut tab_close_idx: Option<usize> = None;
+    let mut open_in_new_tab_path: Option<PathBuf> = None;
+    egui::TopBottomPanel::top("workspace_tabs_bar")
+        .frame(
+            egui::Frame::NONE
+                .fill(c32(7, 11, 20, 238))
+                .stroke(egui::Stroke::new(1.0_f32, c32(148, 163, 184, 34)))
+                .inner_margin(egui::Margin::symmetric(10, 3)),
+        )
+        .show(ctx, |tb| {
+            tb.horizontal(|row| {
+                row.spacing_mut().item_spacing = egui::vec2(4.0, 2.0);
+                row.label(
+                    egui::RichText::new("WORKSPACES")
+                        .monospace()
+                        .size(8.8)
+                        .color(c32(100, 116, 139, 220)),
+                );
+                let tab_count = ui.workspace_tabs.len();
+                let tabs_snap: Vec<(String, PathBuf, bool)> = ui
+                    .workspace_tabs
+                    .iter()
+                    .map(|t| (t.label.clone(), t.root_path.clone(), t.tree.is_some()))
+                    .collect();
+                for (i, (lbl, root_p, has_cache)) in tabs_snap.iter().enumerate() {
+                    let is_active = i == ui.active_workspace_tab;
+                    egui::Frame::NONE
+                        .fill(if is_active {
+                            c32(56, 189, 248, 42)
+                        } else {
+                            c32(15, 23, 42, 165)
+                        })
+                        .stroke(egui::Stroke::new(
+                            1.0_f32,
+                            if is_active {
+                                c32(56, 189, 248, 155)
+                            } else {
+                                c32(51, 65, 85, 110)
+                            },
+                        ))
+                        .inner_margin(egui::Margin::symmetric(6, 2))
+                        .show(row, |chip| {
+                            chip.horizontal(|ch| {
+                                ch.spacing_mut().item_spacing = egui::vec2(4.0, 0.0);
+                                let tip = if *has_cache && !is_active {
+                                    format!("{} (cached in RAM — instant switch)", root_p.display())
+                                } else {
+                                    root_p.to_string_lossy().to_string()
+                                };
+                                if ch
+                                    .add(
+                                        egui::Button::new(
+                                            egui::RichText::new(truncate_str(lbl, 22))
+                                                .monospace()
+                                                .size(9.8)
+                                                .color(if is_active {
+                                                    c32(248, 250, 252, 255)
+                                                } else {
+                                                    c32(148, 163, 184, 255)
+                                                }),
+                                        )
+                                        .frame(false),
+                                    )
+                                    .on_hover_text(tip)
+                                    .clicked()
+                                    && !is_active
+                                {
+                                    tab_switch_idx = Some(i);
+                                }
+                                if tab_count > 1
+                                    && ch
+                                        .add(
+                                            egui::Button::new(
+                                                egui::RichText::new("×")
+                                                    .size(9.5)
+                                                    .color(c32(148, 163, 184, 210)),
+                                            )
+                                            .frame(false),
+                                        )
+                                        .on_hover_text("Close workspace tab")
+                                        .clicked()
+                                {
+                                    tab_close_idx = Some(i);
+                                }
+                            });
+                        });
+                }
+
+                // `+` New Workspace Tab menu
+                row.menu_button(
+                    egui::RichText::new("+ Tab")
+                        .monospace()
+                        .size(9.5)
+                        .color(c32(127, 227, 181, 255)),
+                    |nm| {
+                        nm.set_min_width(240.0);
+                        if nm.button("Browse Folder in New Tab…").clicked() {
+                            if !ui.browse_in_progress {
+                                ui.browse_in_progress = true;
+                                ui.browse_for_new_tab = true;
+                                ui.browse_for_onboarding = false;
+                                ui.browse_for_cache_dir = false;
+                                platform
+                                    .0
+                                    .spawn_folder_picker(tree.root_path.clone(), ui.browse_tx.clone());
+                            }
+                            nm.close_menu();
+                        }
+                        let pinned = ui.pinned_folders.clone();
+                        if !pinned.is_empty() {
+                            nm.separator();
+                            nm.label(
+                                egui::RichText::new("PINNED FOLDERS")
+                                    .monospace()
+                                    .size(8.8)
+                                    .color(c32(251, 191, 36, 255)),
+                            );
+                            for p in pinned.iter().take(6) {
+                                let name = p
+                                    .file_name()
+                                    .and_then(|s| s.to_str())
+                                    .filter(|s| !s.is_empty())
+                                    .map(|s| s.to_string())
+                                    .unwrap_or_else(|| p.to_string_lossy().to_string());
+                                if nm
+                                    .button(truncate_str(&name, 30))
+                                    .on_hover_text(p.to_string_lossy())
+                                    .clicked()
+                                {
+                                    open_in_new_tab_path = Some(p.clone());
+                                    nm.close_menu();
+                                }
+                            }
+                        }
+                        let recents = ui.recent_roots.clone();
+                        if !recents.is_empty() {
+                            nm.separator();
+                            nm.label(
+                                egui::RichText::new("RECENT WORKSPACES")
+                                    .monospace()
+                                    .size(8.8)
+                                    .color(c32(56, 189, 248, 255)),
+                            );
+                            for r in recents.iter().take(6) {
+                                let name = r
+                                    .file_name()
+                                    .and_then(|s| s.to_str())
+                                    .filter(|s| !s.is_empty())
+                                    .map(|s| s.to_string())
+                                    .unwrap_or_else(|| r.to_string_lossy().to_string());
+                                if nm
+                                    .button(truncate_str(&name, 30))
+                                    .on_hover_text(r.to_string_lossy())
+                                    .clicked()
+                                {
+                                    open_in_new_tab_path = Some(r.clone());
+                                    nm.close_menu();
+                                }
+                            }
+                        }
+                    },
+                );
+
+                // Quick Git branch pill on right side of workspace strip
+                if let Some(ref g) = ui.git_info {
+                    let dirty = g.status_entries.len();
+                    let git_lbl = if dirty > 0 {
+                        format!("git:{} ({dirty})", truncate_str(&g.branch, 18))
+                    } else {
+                        format!("git:{}", truncate_str(&g.branch, 18))
+                    };
+                    row.with_layout(egui::Layout::right_to_left(egui::Align::Center), |rr| {
+                        if rr
+                            .add(
+                                egui::Button::new(
+                                    egui::RichText::new(git_lbl)
+                                        .monospace()
+                                        .size(9.4)
+                                        .color(if dirty > 0 {
+                                            c32(251, 191, 36, 255)
+                                        } else {
+                                            c32(127, 227, 181, 255)
+                                        }),
+                                )
+                                .fill(c32(15, 23, 42, 180)),
+                            )
+                            .on_hover_text("Open Git & Branches panel (stage, diff vs HEAD, switch branch, commit)")
+                            .clicked()
+                        {
+                            ui.drawer_open = true;
+                            ui.drawer_tab = DrawerTab::Git;
+                        }
+                    });
+                }
+            });
+        });
+
     /* ---------------- 1. TOP TOOLBAR (Breadcrumbs, Live Badge, Search, Quick Actions) ---------------- */
     egui::TopBottomPanel::top("top_hud_bar")
         .frame(
@@ -2891,6 +3135,19 @@ pub fn render_hud_system(
                     {
                         ui.drawer_tab = DrawerTab::Search;
                     }
+                    let git_tab_lbl = match ui.git_info.as_ref() {
+                        Some(g) if !g.status_entries.is_empty() => {
+                            format!("Git ({})", g.status_entries.len())
+                        }
+                        _ => "Git".to_string(),
+                    };
+                    if tabs
+                        .selectable_label(ui.drawer_tab == DrawerTab::Git, git_tab_lbl)
+                        .on_hover_text("Git & Branches: stage/unstage files, Split Diff vs HEAD, switch/create branches, commit & recent log")
+                        .clicked()
+                    {
+                        ui.drawer_tab = DrawerTab::Git;
+                    }
                     if tabs
                         .selectable_label(ui.drawer_tab == DrawerTab::Create, "+ Create")
                         .on_hover_text("Left Face: Create Folders/Files & Workspace/Vault/Env Scaffolder")
@@ -2945,6 +3202,19 @@ pub fn render_hud_system(
                 panel.separator();
 
                 match ui.drawer_tab {
+                    DrawerTab::Git => {
+                        render_git_drawer_tab(
+                            panel,
+                            ctx,
+                            &mut state,
+                            &mut ui,
+                            &tree,
+                            &active_node.full_path,
+                            now,
+                            &mut pending_nav,
+                            &mut trigger_rescan,
+                        );
+                    }
                     DrawerTab::Search => {
                         let cfg_dir = platform.0.config_dir();
                         render_search_drawer_tab(
@@ -4663,16 +4933,6 @@ pub fn render_hud_system(
                         if ui.folder_props_cache_path != active_node.full_path {
                             ui.folder_props_cache_path = active_node.full_path.clone();
                             ui.folder_props = platform.0.get_folder_properties(&active_node.full_path);
-                        }
-                        if ui.git_cache_folder != active_node.full_path {
-                            ui.git_cache_folder = active_node.full_path.clone();
-                            ui.git_info = None;
-                            let target_p = active_node.full_path.clone();
-                            let tx = ui.git_scan_tx.clone();
-                            std::thread::spawn(move || {
-                                let info = inspect_git_repo(&target_p);
-                                let _ = tx.send((target_p, info));
-                            });
                         }
 
                         egui::ScrollArea::vertical()
@@ -8433,6 +8693,81 @@ pub fn render_hud_system(
     }
     if let Some(id) = pending_jump_instant {
         state.set_active_immediate(id);
+    }
+
+    // Apply Multi-Workspace Tab actions (instant cached switching, opening new tabs, closing tabs)
+    if let Some(new_tab_root) = open_in_new_tab_path {
+        ui.snapshot_active_workspace_tab(&state);
+        if let Some(existing_idx) = ui.workspace_tabs.iter().position(|t| {
+            t.root_path
+                .as_os_str()
+                .eq_ignore_ascii_case(new_tab_root.as_os_str())
+        }) {
+            tab_switch_idx = Some(existing_idx);
+        } else {
+            if ui.workspace_tabs.len() >= 8 {
+                ui.workspace_tabs.remove(0);
+            }
+            ui.workspace_tabs
+                .push(WorkspaceTab::from_root(new_tab_root.clone()));
+            ui.active_workspace_tab = ui.workspace_tabs.len() - 1;
+            request_set_root(new_tab_root, &platform, &mut ui, &mut state, &fs_cmd, now);
+        }
+    }
+    if let Some(close_idx) = tab_close_idx {
+        if close_idx < ui.workspace_tabs.len() && ui.workspace_tabs.len() > 1 {
+            let closing_active = close_idx == ui.active_workspace_tab;
+            ui.workspace_tabs.remove(close_idx);
+            if closing_active {
+                let next_idx = close_idx.min(ui.workspace_tabs.len() - 1);
+                tab_switch_idx = Some(next_idx);
+            } else if close_idx < ui.active_workspace_tab {
+                ui.active_workspace_tab -= 1;
+            }
+            let cdir = platform.0.config_dir();
+            ui.persist_full_state(&cdir, &state);
+        }
+    }
+    if let Some(switch_idx) = tab_switch_idx {
+        if switch_idx < ui.workspace_tabs.len() {
+            ui.snapshot_active_workspace_tab(&state);
+            ui.active_workspace_tab = switch_idx;
+            let (target_root, cached_tree, saved_id, saved_rel) = {
+                let t = &ui.workspace_tabs[switch_idx];
+                (
+                    t.root_path.clone(),
+                    t.tree.clone(),
+                    t.active_id,
+                    t.active_rel_path.clone(),
+                )
+            };
+            if let Some(arc_tree) = cached_tree {
+                let cloned = (*arc_tree).clone();
+                let clamped_id = saved_id.min(cloned.nodes.len().saturating_sub(1));
+                state.tree = Some(cloned);
+                state.active_id = clamped_id;
+                state.active_rel_path = saved_rel;
+                state.needs_rebuild = true;
+                state.clear_search_highlights();
+                ui.git_cache_folder.clear();
+                ui.git_folder_commits_cache.0.clear();
+                ui.cached_files_folder.clear();
+                let _ = fs_cmd.0.send(WatcherCommand::SetRoot {
+                    root_path: target_root.clone(),
+                    include_system: state.include_system,
+                    include_symlinks: state.include_symlinks,
+                });
+                let cdir = platform.0.config_dir();
+                ui.persist_full_state(&cdir, &state);
+                state.status_toast = Some((
+                    format!("Switched workspace tab: {}", target_root.display()),
+                    now,
+                    false,
+                ));
+            } else {
+                request_set_root(target_root, &platform, &mut ui, &mut state, &fs_cmd, now);
+            }
+        }
     }
 
     // Re-sample pointer ownership AFTER all panels, side drawers, widgets, and modals have laid out

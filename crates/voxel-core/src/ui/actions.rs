@@ -536,6 +536,13 @@ pub(super) fn revert_settings_live(
             ui.right_widget_order = restored.right_widget_order;
             ui.recent_roots = restored.recent_roots;
             ui.pinned_folders = restored.pinned_folders;
+            ui.workspace_tabs = restored
+                .workspace_tabs
+                .into_iter()
+                .take(8)
+                .map(WorkspaceTab::from_root)
+                .collect();
+            ui.active_workspace_tab = 0;
             ui.lan_bridge_enabled = restored.lan_bridge_enabled;
             ui.lan_bridge_token = restored.lan_bridge_token;
             ui.cache_enabled = restored.cache_enabled;
@@ -606,6 +613,8 @@ pub(super) fn perform_factory_reset_live(
             ui.cache_exit_policy = CacheExitPolicy::Ask;
             ui.recent_roots.clear();
             ui.pinned_folders.clear();
+            ui.workspace_tabs.clear();
+            ui.active_workspace_tab = 0;
             ui.lan_bridge_enabled = false;
             ui.lan_bridge_token.clear();
             ui.registered_agents.clear();
@@ -775,6 +784,7 @@ pub(super) fn apply_new_root(
     persist_as_default: bool,
 ) {
     ui.record_recent_root(&new_root);
+    ui.ensure_workspace_tab_for_root(&new_root);
     ui.show_onboarding = false;
     let cfg_dir = platform.0.config_dir();
     if persist_as_default && ui.onboarding_remember_root {
@@ -782,6 +792,12 @@ pub(super) fn apply_new_root(
             saved_root: Some(new_root.clone()),
             recent_roots: ui.recent_roots.clone(),
             pinned_folders: ui.pinned_folders.clone(),
+            workspace_tabs: ui
+                .workspace_tabs
+                .iter()
+                .take(8)
+                .map(|t| t.root_path.clone())
+                .collect(),
             cache_enabled: ui.cache_enabled,
             cache_dir: ui.cache_dir.clone(),
             cache_exit_policy: ui.cache_exit_policy,

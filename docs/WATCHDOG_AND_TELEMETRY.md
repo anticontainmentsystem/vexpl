@@ -37,14 +37,15 @@ Shows every active watchdog and background monitor running on your machine and w
   - **OS Kernel File Watcher** (`ReadDirectoryChangesW` on Windows / `inotify` on Linux) — live active/paused state, watched root path, folder/file count, scan speed, and disk sync counter.
   - **Workspace Security Watchdog** — live `events_inspected` counter, last checked event, active write-hotspot folders, and alert count.
   - **AI Agent Bridge & LAN Monitor** — loopback port, machine name, connected agent count, `/onboarding` URL, and opt-in LAN Bridge status.
-- **Detected Machine Watchdogs & Monitors** (non-blocking background scan, filterable by `All` / `VEXPL` / `Hooks` / `Watchers & Mounts` / `AI Agents` / `System`):
+- **Detected Machine Watchdogs & Monitors** (parallelized non-blocking background scan with `Auto (5s)` live refresh toggle, filterable by `All` / `VEXPL` / `Hooks` / `Watchers & Mounts` / `AI Agents` / `Ports` / `System`):
   - Active VEXPL bridge instances across ports `47821..47831`
   - Installed hook watchdogs on disk (`vexpl-notify.ps1`/`.sh`, workspace and user `.agents/hooks.json`, `.claude/settings.json`, `.cursor/hooks.json`, `~/.codex/hooks.json`)
   - Running virtual/MCP mount daemons (`mcpmount`, `mcpfs`, `fuse-overlayfs`, `bindfs`, `winfsp`)
   - Running dev/sync file watchers (`git-fsmonitor`, `watchman`, `watchexec`, `cargo-watch`, `nodemon`, `chokidar`, `vite`, `webpack`, `syncthing`, `rclone`)
   - Running AI harnesses/runtimes (`codex`, `claude`, `antigravity`, `cursor`, `windsurf`, `opencode`, `goose`, `ollama`, `lmstudio`)
+  - Active local TCP listeners (`Ports`: VEXPL LAN bridge `47835`/`47836`, Ollama `11434`, LM Studio `1234`, local dev/MCP servers `3000`/`5173`/`8000`/`8080`/`8787`)
   - OS file indexers, real-time scanners, and cloud sync watchers (`SearchIndexer`, `MsMpEng`, `auditd`, `tracker-miner`, `baloo_file`, cloud sync clients), plus Linux `inotify` `max_user_watches` limit.
-  - Click `Details` on any entry to inspect its command line, config path, or watched folder and `Copy Details` to clipboard.
+  - Click `Edit Config` on detected hook/bridge cards to open the config file directly in VEXPL's Code Editor, or `Details` to inspect its command line, config path, or watched folder and `Copy Details` to clipboard.
 
 ### Workspace Rules & Alerts
 Stored in `<config_dir>/watchdog.conf` and applied across your entire workspace from the open root folder through every subfolder:

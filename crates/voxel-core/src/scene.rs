@@ -1064,7 +1064,7 @@ impl VoxelWorldState {
     }
 
     /// Records a real-time disk or AI-agent activity event:
-    /// - Evaluates Root-Up Watchdog rules (sensitive files, permissions, multi-agent collisions, hotspots, protected folders)
+    /// - Evaluates Workspace Watchdog rules (sensitive files, permissions, multi-agent collisions, hotspots, protected folders)
     /// - Queues 3-orb glowing comet-tail packet trains along every visible 90° pipe segment to the target
     /// - Posts floating 3D voxel callouts, updates Pan Minimap multi-agent radar, and logs structured telemetry
     /// - Optionally glides camera (`follow_ai_camera`) and turns the voxel to the matching functional face (`auto_turn_face`)
@@ -1148,7 +1148,7 @@ impl VoxelWorldState {
             }
         }
 
-        // Evaluate Root-Up Watchdog rules (sensitive files, permissions, collisions, hotspots, protected folders)
+        // Evaluate Workspace Watchdog rules (sensitive files, permissions, collisions, hotspots, protected folders)
         let watchdog_alerts = self.watchdog.evaluate_event(
             path,
             &target_folder_path,
