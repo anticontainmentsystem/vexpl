@@ -24,6 +24,9 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: "release-win"
+          cache-on-failure: true
       - name: Determine version
         id: ver
         shell: pwsh
@@ -34,7 +37,7 @@ jobs:
           "version=$v" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
       - name: Test & build Windows release
         run: |
-          cargo test -p voxel-core
+          cargo test --release -p voxel-core
           cargo build --release -p voxel-windows
       - name: Build NSIS Setup installer & Portable zip
         shell: pwsh
@@ -78,6 +81,9 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: "release-linux"
+          cache-on-failure: true
       - name: Determine version
         id: ver
         run: |
@@ -86,7 +92,7 @@ jobs:
           echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
       - name: Test & build Linux release
         run: |
-          cargo test -p voxel-core
+          cargo test --release -p voxel-core
           cargo build --release -p voxel-linux
       - name: Build .deb and .AppImage packages
         run: |
@@ -119,10 +125,16 @@ jobs:
           if [[ "$TAG" == *alpha* || "$TAG" == *beta* || "$TAG" == *rc* ]]; then
             PRE_FLAG="--prerelease"
           fi
+          awk '
+            /^## / { if (seen) exit; seen = 1 }
+            /^---$/ { if (seen) exit }
+            seen { print }
+          ' CHANGELOG.md > release-notes.md
+          if [ ! -s release-notes.md ]; then cp CHANGELOG.md release-notes.md; fi
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" release-files/* --clobber
           else
             gh release create "$TAG" release-files/* \
               --title "VEXPL $TAG" \
-              --notes-file CHANGELOG.md $PRE_FLAG
+              --notes-file release-notes.md $PRE_FLAG
           fi
