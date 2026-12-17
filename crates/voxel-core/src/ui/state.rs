@@ -15,6 +15,7 @@ use crate::search::{
     load_saved_searches, SavedSearch, SearchGroup, SearchMode, SearchResults, SearchSort,
 };
 use crate::settings::{AppSettings, CacheExitPolicy, RightWidgetKind, WorkspaceLayoutSettings};
+use crate::terminal_runner::EmbeddedTerminalState;
 use crate::vault::{FolderSecretAudit, SecretEntry, SecretGroup};
 use crate::watchdog::{scan_machine_watchdogs_blocking, MachineWatchdogSnapshot};
 use bevy::prelude::*;
@@ -32,6 +33,7 @@ pub enum DrawerTab {
     Files,
     Search,
     Git,
+    Terminal,
     Create,
     Specs,
     AiHub,
@@ -252,6 +254,7 @@ pub struct UiState {
     pub browse_for_onboarding: bool,
     pub browse_for_cache_dir: bool,
     pub browse_for_new_tab: bool,
+    pub browse_for_tab_idx: Option<usize>,
     pub persistent_notice: Option<(String, bool)>,
     // Opt-in Tree Snapshot Cache Manager (OFF by default)
     pub cache_enabled: bool,
@@ -414,6 +417,23 @@ pub struct UiState {
     pub browse_tx: Sender<PathBuf>,
     pub browse_rx: Mutex<Receiver<PathBuf>>,
     pub browse_in_progress: bool,
+    // Git Remote (Fetch/Pull/Push) & Stash UI state
+    pub git_remote_busy: Option<String>,
+    pub git_remote_tx: Sender<(String, Result<String, String>)>,
+    pub git_remote_rx: Mutex<Receiver<(String, Result<String, String>)>>,
+    pub git_stash_msg: String,
+    // Built-In Terminal & Project Command Runner state
+    pub terminal: EmbeddedTerminalState,
+    pub request_focus_terminal: bool,
+    // Multi-Select Bulk File Operations state (Files tab)
+    pub bulk_file_clipboard: Vec<PathBuf>,
+    pub bulk_clipboard_is_move: bool,
+    pub confirm_bulk_delete: bool,
+    // Rich Inline Previewer state (Image / CSV Table / JSON Tree)
+    pub image_preview_cache: Option<super::previews::CachedImagePreview>,
+    pub image_preview_error: Option<String>,
+    pub image_preview_zoom: f32,
+    pub preview_filter: String,
 }
 
 impl UiState {
@@ -438,6 +458,7 @@ impl UiState {
         let (update_check_tx, update_check_rx) = mpsc::channel();
         let (update_dl_tx, update_dl_rx) = mpsc::channel();
         let (watchdog_scan_tx, watchdog_scan_rx) = mpsc::channel();
+        let (git_remote_tx, git_remote_rx) = mpsc::channel();
         let def_root = platform.default_root();
         let cfg_dir = platform.config_dir();
         // Kick off a non-blocking background check of WinFsp/mcpmount/MCPFS/IDEs/MCP configs
@@ -582,6 +603,7 @@ impl UiState {
             browse_for_onboarding: false,
             browse_for_cache_dir: false,
             browse_for_new_tab: false,
+            browse_for_tab_idx: None,
             persistent_notice: None,
             cache_enabled,
             cache_dir_input: cache_dir
@@ -749,6 +771,19 @@ impl UiState {
             browse_tx,
             browse_rx: Mutex::new(browse_rx),
             browse_in_progress: false,
+            git_remote_busy: None,
+            git_remote_tx,
+            git_remote_rx: Mutex::new(git_remote_rx),
+            git_stash_msg: String::new(),
+            terminal: EmbeddedTerminalState::default(),
+            request_focus_terminal: false,
+            bulk_file_clipboard: Vec::new(),
+            bulk_clipboard_is_move: false,
+            confirm_bulk_delete: false,
+            image_preview_cache: None,
+            image_preview_error: None,
+            image_preview_zoom: 0.0,
+            preview_filter: String::new(),
         }
     }
 

@@ -55,8 +55,11 @@ On first run, VEXPL opens the workspace initializer:
 | Pan and open Pan Minimap | Hold Middle Mouse and drag (`0` resets pan and zoom) |
 | Zoom in / out | Mouse Wheel |
 | Quick search / Persistent Search Panel | `Ctrl+F` (quick bar, `Enter` for full panel) · `Ctrl+Shift+F` (Search Panel) · `F3` / `Shift+F3` (step hits in 3D) |
-| Multi-Workspace Tabs | `WORKSPACES` bar at the top (`+ Tab` to open another workspace; click any tab for cached switching; `×` to close) |
-| Git & Branch Panel | Click `git:<branch> (N)` in the top bar or the `Git` tab in the Left Panel to stage, diff, switch/create branches, and commit |
+| Multi-Workspace Tabs | Top menu bar (`+` to open another workspace; click for cached switching; right-click to change folder or close; middle-click to close) |
+| 3D Visual Views | `3D VIEW` in the top bar: `Std` (categories), `Git` (dirty/staged change circuits), `Size` (aqua liquid volume tanks + glass pipes), `Heat` (FLIR thermal recency & live activity) |
+| Built-In Terminal & Command Runner | `Ctrl+\`` or the `Term` tab in the Left Panel (streaming shell synced to the focused 3D voxel + auto-detected quick-run chips) |
+| Rich File Previews & Bulk File Ops | `Img` / `Tbl` / `Tree` preview buttons on images, CSV/TSV, and JSON in `Files`, plus multi-select `Copy`, `Cut`, `Paste Here`, `Zip`, and `Delete` |
+| Git & Branch Panel | Click `git:<branch> (N)` in the top bar or the `Git` tab to stage, diff, switch/create branches, `Fetch`/`Pull`/`Push`, manage `Stashes`, and commit |
 | Pin favorite folders & switch recent roots | `Pin` / `Places` buttons in the top breadcrumb bar, or `Go → Pinned Folders` / `File → Recent Workspaces` |
 | Toggle Left Operations / Right Widgets panels | `I` (Left Panel) · `Ctrl+Shift+B` (Right Panel) |
 | Reorder Right Panel widgets | Drag `⋮⋮` vertically or use `↑`/`↓` arrows on each card (`Guide` is top by default) |

@@ -12,12 +12,13 @@ voxel-explorer-rs/
 │   ├── voxel-core/        # Shared 3D Bevy engine, scanner, watcher, AI bridge, Watchdog, Vault & UI
 │   │   └── src/
 │   │       ├── lib.rs             # App bootstrap, CLI recovery flags, Bevy plugin wiring, exit handler
-│   │       ├── scene.rs           # 3D voxel & 90° pipe scene graph, pipe pulses, callouts, multi-hop Follow AI
-│   │       ├── textures.rs        # tiny-skia + fontdue 6-sided voxel face & active-file highlight renderer
+│   │       ├── scene.rs           # 3D voxel & 90° pipe scene graph, 3D overlay pipe/meniscus views, pulses, callouts, Follow AI
+│   │       ├── textures.rs        # tiny-skia + fontdue 6-sided face, dark-grid core & Std/Git/Size/Heat overlay renderer
 │   │       ├── scanner.rs         # Recursive tree scanner (AtomicBool cancel + 25k-folder cap) & OS watcher
 │   │       ├── search.rs          # Unified search engine (names, parallel content, symbols, archives, duplicates, JSON API)
 │   │       ├── classifier.rs      # 5-tier file classifier (rules -> ext -> MIME -> OS -> magic bytes)
-│   │       ├── archives.rs        # Pure-Rust .zip central-directory reader & archive operations
+│   │       ├── archives.rs        # Pure-Rust .zip reader, extractor & PKZIP creator
+│   │       ├── terminal_runner.rs # Streaming background shell runner (PowerShell / /bin/sh), ANSI stripper & script detector
 │   │       ├── agent_bridge.rs    # Loopback HTTP/JSON bridge (127.0.0.1:47821), /onboarding gate, bridge.json, opt-in Bearer LAN bridge & hooks
 │   │       ├── watchdog.rs        # Workspace Watchdog engine + read-only Machine Watchdogs & Monitors scanner
 │   │       ├── vault.rs           # Encrypted Secrets Vault (Windows DPAPI / Linux OpenSSL AES-256) & .env audit
@@ -35,7 +36,9 @@ voxel-explorer-rs/
 │   │           ├── modals.rs      # Code editor window, Onboarding, Watchdog, Cache, Hotkeys, Updater & Recovery
 │   │           ├── right_panel.rs # Rearrangeable Right Panel widgets (Guide, Live Controls, Alerts, Minimap)
 │   │           ├── search_panel.rs# Persistent Search Panel tab, filters, history, saved searches & agent search replay
-│   │           ├── git_panel.rs   # Git & Branch Panel tab (stage/unstage, branch switch/create, commit, log & Split Diff)
+│   │           ├── git_panel.rs   # Git & Branch Panel tab (stage/unstage, branches, Fetch/Pull/Push, Stashes, commit, Split Diff)
+│   │           ├── terminal_panel.rs # Built-in terminal drawer tab (Ctrl+`), output viewport & quick-run project chips
+│   │           ├── previews.rs    # Interactive Image, RFC-4180 CSV/TSV Table & collapsible JSON Tree previewers
 │   │           ├── minimap.rs     # Pan Minimap + multi-agent activity indicators
 │   │           ├── telemetry.rs   # 3D voxel callouts, off-screen indicators & Telemetry Console
 │   │           └── actions.rs     # Action dispatcher, settings rollback, factory reset & root switcher
@@ -56,4 +59,4 @@ voxel-explorer-rs/
 
 1. **Filesystem & Watcher Thread (`LiveFsService`)**: Runs off the render thread, sends scan progress (`FsUpdate::Progress`), supports cancellation via `Arc<AtomicBool>` (`ScanCancelHandle`), enforces a `MAX_SCAN_FOLDERS = 25_000` cap, and forwards OS `notify` events (`ReadDirectoryChangesW` / `inotify`) as `FsUpdate::Activity`.
 2. **AI Agent Bridge (`127.0.0.1:47821..47831` + opt-in LAN `0.0.0.0:47835..47845`)**: Standard-library TCP HTTP server exposing `/onboarding`, `/onboarding.json`, `/health`, `/status`, `/map`, `/search`, `/search/symbols`, `/register`, `/unregister`, `/event`, and `/focus`, plus `<config_dir>/bridge.json` live port discovery and automatic agent registration on first event/search. Events enter the same pipe animation, Watchdog, Telemetry Console, and editor update path as OS disk events.
-3. **3D Face Texture Cache (`VoxelTextureCache`)**: Faces are rasterized lazily with `tiny-skia` + `fontdue` and cached by `(generation, node_id, face, active, direct_only)`. When an event touches a file, `set_file_highlight` invalidates only that voxel's cached faces so the affected filename highlights on the cube.
+3. **3D Face Texture Cache (`VoxelTextureCache`)**: Faces are rasterized lazily with `tiny-skia` + `fontdue` and cached by `(generation, node_id, face, active, direct_only, overlay_tag)`, relying on Bevy strong `Handle<Image>` refcounting alongside a permanent pre-warmed unlit dark-grid core material so focus switches never flash blank grey. When an event touches a file, `set_file_highlight` invalidates only that voxel's cached faces so the affected filename highlights on the cube.

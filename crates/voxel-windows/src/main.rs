@@ -1206,9 +1206,9 @@ impl PlatformAdapter for WindowsPlatform {
 
             if let Ok(out) = output {
                 let chosen = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                if !chosen.is_empty() {
-                    let _ = tx.send(PathBuf::from(chosen));
-                }
+                let _ = tx.send(PathBuf::from(chosen));
+            } else {
+                let _ = tx.send(PathBuf::new());
             }
         });
     }

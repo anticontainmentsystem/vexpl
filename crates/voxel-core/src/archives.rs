@@ -168,3 +168,119 @@ pub fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<u64, String> {
     }
     Ok(copied_files)
 }
+
+fn crc32_ieee(data: &[u8]) -> u32 {
+    let mut crc = 0xFFFF_FFFFu32;
+    for &b in data {
+        crc ^= b as u32;
+        for _ in 0..8 {
+            let mask = (crc & 1).wrapping_neg();
+            crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+        }
+    }
+    !crc
+}
+
+/// Pure-Rust zero-dependency ZIP creator (STORE method, valid PKZIP + CRC-32).
+pub fn create_zip_from_files(dest_zip: &Path, files: &[std::path::PathBuf]) -> Result<usize, String> {
+    use std::io::Write;
+    let mut out = File::create(dest_zip).map_err(|e| format!("Could not create zip: {e}"))?;
+    let mut central_dir: Vec<u8> = Vec::new();
+    let mut offset: u32 = 0;
+    let mut count: u16 = 0;
+
+    for fp in files {
+        if !fp.is_file() {
+            continue;
+        }
+        let data = fs::read(fp).map_err(|e| format!("Read {} failed: {e}", fp.display()))?;
+        let name = fp
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("file")
+            .as_bytes();
+        let crc = crc32_ieee(&data);
+        let size = data.len() as u32;
+        let nlen = name.len() as u16;
+
+        // Local File Header (30 bytes + name)
+        out.write_all(&0x0403_4B50u32.to_le_bytes()).map_err(|e| e.to_string())?;
+        out.write_all(&20u16.to_le_bytes()).map_err(|e| e.to_string())?; // version needed
+        out.write_all(&0u16.to_le_bytes()).map_err(|e| e.to_string())?;  // flags
+        out.write_all(&0u16.to_le_bytes()).map_err(|e| e.to_string())?;  // compression: STORE
+        out.write_all(&0u16.to_le_bytes()).map_err(|e| e.to_string())?;  // mod time
+        out.write_all(&0u16.to_le_bytes()).map_err(|e| e.to_string())?;  // mod date
+        out.write_all(&crc.to_le_bytes()).map_err(|e| e.to_string())?;
+        out.write_all(&size.to_le_bytes()).map_err(|e| e.to_string())?;
+        out.write_all(&size.to_le_bytes()).map_err(|e| e.to_string())?;
+        out.write_all(&nlen.to_le_bytes()).map_err(|e| e.to_string())?;
+        out.write_all(&0u16.to_le_bytes()).map_err(|e| e.to_string())?;  // extra len
+        out.write_all(name).map_err(|e| e.to_string())?;
+        out.write_all(&data).map_err(|e| e.to_string())?;
+
+        // Central Directory Entry (46 bytes + name)
+        central_dir.extend_from_slice(&0x0201_4B50u32.to_le_bytes());
+        central_dir.extend_from_slice(&20u16.to_le_bytes()); // version made by
+        central_dir.extend_from_slice(&20u16.to_le_bytes()); // version needed
+        central_dir.extend_from_slice(&0u16.to_le_bytes());  // flags
+        central_dir.extend_from_slice(&0u16.to_le_bytes());  // compression: STORE
+        central_dir.extend_from_slice(&0u16.to_le_bytes());  // mod time
+        central_dir.extend_from_slice(&0u16.to_le_bytes());  // mod date
+        central_dir.extend_from_slice(&crc.to_le_bytes());
+        central_dir.extend_from_slice(&size.to_le_bytes());
+        central_dir.extend_from_slice(&size.to_le_bytes());
+        central_dir.extend_from_slice(&nlen.to_le_bytes());
+        central_dir.extend_from_slice(&0u16.to_le_bytes());  // extra len
+        central_dir.extend_from_slice(&0u16.to_le_bytes());  // comment len
+        central_dir.extend_from_slice(&0u16.to_le_bytes());  // disk start
+        central_dir.extend_from_slice(&0u16.to_le_bytes());  // internal attrs
+        central_dir.extend_from_slice(&0u32.to_le_bytes());  // external attrs
+        central_dir.extend_from_slice(&offset.to_le_bytes());
+        central_dir.extend_from_slice(name);
+
+        offset = offset.saturating_add(30 + nlen as u32 + size);
+        count = count.saturating_add(1);
+    }
+
+    let cd_size = central_dir.len() as u32;
+    out.write_all(&central_dir).map_err(|e| e.to_string())?;
+
+    // End of Central Directory (22 bytes)
+    out.write_all(&0x0605_4B50u32.to_le_bytes()).map_err(|e| e.to_string())?;
+    out.write_all(&0u16.to_le_bytes()).map_err(|e| e.to_string())?;
+    out.write_all(&0u16.to_le_bytes()).map_err(|e| e.to_string())?;
+    out.write_all(&count.to_le_bytes()).map_err(|e| e.to_string())?;
+    out.write_all(&count.to_le_bytes()).map_err(|e| e.to_string())?;
+    out.write_all(&cd_size.to_le_bytes()).map_err(|e| e.to_string())?;
+    out.write_all(&offset.to_le_bytes()).map_err(|e| e.to_string())?;
+    out.write_all(&0u16.to_le_bytes()).map_err(|e| e.to_string())?;
+
+    Ok(count as usize)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn create_and_read_zip_roundtrip() {
+        let dir = std::env::temp_dir().join(format!("vexpl_zip_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let f1 = dir.join("hello.txt");
+        let f2 = dir.join("data.csv");
+        fs::write(&f1, "hello voxel").unwrap();
+        fs::write(&f2, "a,b\n1,2\n").unwrap();
+        let zip_p = dir.join("bundle.zip");
+
+        let n = create_zip_from_files(&zip_p, &[f1, f2]).expect("create zip");
+        assert_eq!(n, 2);
+        let entries = read_zip_entries(&zip_p).expect("read zip entries");
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].path, "hello.txt");
+        assert_eq!(entries[0].uncompressed_size, 11);
+        assert_eq!(entries[1].path, "data.csv");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

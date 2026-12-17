@@ -2,6 +2,23 @@
 
 All notable changes to VEXPL are documented here.
 
+## `v0.7.0-beta` — 3D Visual Views, Built-In Terminal, Rich Previews, Bulk Ops & Git Remotes/Stashes
+
+- **Straight-On 3D Visual Views (`3D VIEW: Std / Git / Size / Heat`)**: Added four live 3D visual modes in the top menu bar (and synchronized Pan Minimap overlays), keeping a fixed straight-on view and fixed outer pipe diameter while rendering inside clear glass tubes and 90° elbows:
+  - **`Size`**: Aqua glass liquid tanks inside every voxel filled to each folder's storage share with a live undulating 3D liquid meniscus wave, plus proportional internal liquid columns and tributary flow droplets inside clear glass pipes.
+  - **`Heat`**: Multi-band FLIR thermal regions (`White-Yellow → Orange → Magenta → Purple → Deep Indigo`) blending workspace-relative recency with live disk and AI activity, paired with thermal pipe illumination.
+  - **`Git`**: Dims clean folders and highlights modified (amber) and staged (emerald) folders with changed filenames right on the cube face and matching internal pipe circuits.
+- **Built-In Terminal & Project Command Runner (`Term` tab / `Ctrl+\``)**: Added an embedded streaming shell panel (PowerShell on Windows, `/bin/sh` on Linux) with ANSI stripping, `× Stop` process-tree termination, `Copy`, `Clear`, `↑`/`↓` history, `Follow Focused 3D Voxel` CWD syncing, and auto-detected quick-run chips (`cargo`, `npm`, `pytest`, `go`, `git`).
+- **Rich File Previews & Bulk File Operations**: Added interactive Image Preview (`.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`, `.bmp`, `.ico` with alpha checkerboard and `Fit`/`50%`/`100%`/`200%` zoom), RFC-4180 CSV/TSV Table Preview with filtering, and collapsible JSON Tree Inspector inside VEXPL's editor window (`Img`/`Tbl`/`Tree`), plus multi-select bulk `Copy`, `Cut`, `Paste Here` / `Move Here`, pure-Rust `Zip` creation, and confirmed `Delete`.
+- **Git Remote & Stash Controls**: Extended the `Git` panel with `↑ahead ↓behind` tracking, background `Fetch` / `Pull` / `Push`, `3D Git` view toggle, and `Stashes` (`+ Stash`, `Pop`, `Drop`).
+- **Compact Menu-Bar Workspace Tabs & Tab Controls**: Folded Workspace Tabs, `3D VIEW`, and `git:<branch>` cleanly into the existing top menu bar (removing the extra 3rd top bar), fixed active-tab close overwrite and cancelled folder-picker lock bugs, and added right-click (`Change Tab Folder (Browse)…`, `Change Tab Folder by Path…`, `Close Tab`, `Close Other Tabs`) and middle-click close on tabs.
+- **Rendering, Navigation & UI Polish**:
+  - Added a pre-warmed unlit dark architectural grid core material for bare voxels and removed manual `images.remove` calls in `VoxelTextureCache` (relying on Bevy strong `Handle<Image>` refcounting) to eliminate solid-grey voxel blinks on focus switches.
+  - Switched background Git inspection to read-only `GIT_OPTIONAL_LOCKS=0` / `--no-optional-locks`, skipped redundant Git rescans on same-repo clicks, and filtered `.git/`/lock noise + added a manual navigation grace window in `Follow AI` so clicking voxels never bounces back to `.git`.
+  - Fixed floating 3D callout clipping and off-screen edge radar pill wrapping (`TextWrapMode::Extend`), replaced hardcoded left-drawer widths with live `left_panel_width`, separated Telemetry `Pause`/`Resume` from `Clear`, and added Freehand (`[FRH]`) harness recognition.
+
+---
+
 ## `v0.6.0-beta` — Multi-Workspace Tabs, Git & Branch Panel & Actionable Machine Watchdogs v2
 
 - **Multi-Workspace Tabs (`WORKSPACES` bar)**: Added a persistent workspace tab strip at the top of the HUD (`+ Tab` from OS folder picker, Pinned Folders, or Recent Workspaces; `×` to close; up to 8 saved as `workspace_tab` in `vexpl.conf`). Switching tabs caches and restores each tab's scanned 3D tree and focused folder in memory without rescanning from disk while retargeting the OS filesystem watcher.

@@ -8,7 +8,7 @@ members = [
 default-members = ["crates/voxel-windows"]
 
 [workspace.package]
-version = "0.6.0-beta"
+version = "0.7.0-beta"
 edition = "2021"
 
 [workspace.dependencies]
@@ -39,6 +39,7 @@ mime_guess = "2.0.5"
 infer = "0.22.0"
 winreg = "0.56.0"
 winit = "0.30.13"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico"] }
 
 [profile.dev]
 opt-level = 1

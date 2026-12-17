@@ -31,10 +31,19 @@ pub struct GitCommitSummary {
     pub subject: String,
 }
 
+#[derive(Debug, Clone)]
+pub struct GitStashEntry {
+    pub ref_name: String,
+    pub summary: String,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct GitRepoInfo {
     pub repo_root: PathBuf,
     pub branch: String,
+    pub ahead: usize,
+    pub behind: usize,
+    pub has_upstream: bool,
     pub staged_count: usize,
     pub modified_count: usize,
     pub untracked_count: usize,
@@ -42,6 +51,34 @@ pub struct GitRepoInfo {
     pub status_entries: Vec<GitStatusEntry>,
     pub local_branches: Vec<String>,
     pub recent_commits: Vec<GitCommitSummary>,
+    pub stashes: Vec<GitStashEntry>,
+}
+
+fn run_git_readonly(repo_root: &Path, args: &[&str]) -> Result<String, String> {
+    let mut cmd = Command::new("git");
+    cmd.env("GIT_OPTIONAL_LOCKS", "0")
+        .args(args)
+        .current_dir(repo_root)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    let out = cmd
+        .output()
+        .map_err(|e| format!("Failed running git: {e}"))?;
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).to_string())
+    } else {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        let out_s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        Err(if !err.is_empty() {
+            err
+        } else if !out_s.is_empty() {
+            out_s
+        } else {
+            format!("git {:?} exited with {}", args, out.status)
+        })
+    }
 }
 
 fn run_git_capture(repo_root: &Path, args: &[&str]) -> Result<String, String> {
@@ -84,7 +121,7 @@ pub fn git_folder_commits(
             args.push(trimmed);
         }
     }
-    let Ok(out) = run_git_capture(repo_root, &args) else {
+    let Ok(out) = run_git_readonly(repo_root, &args) else {
         return Vec::new();
     };
     let mut commits = Vec::new();
@@ -157,7 +194,58 @@ pub fn git_commit_staged(repo_root: &Path, message: &str) -> Result<String, Stri
 pub fn git_file_head_content(repo_root: &Path, rel_path: &str) -> String {
     let norm = rel_path.replace('\\', "/");
     let spec = format!("HEAD:{norm}");
-    run_git_capture(repo_root, &["show", &spec]).unwrap_or_default()
+    run_git_readonly(repo_root, &["show", &spec]).unwrap_or_default()
+}
+
+pub fn git_fetch(repo_root: &Path) -> Result<String, String> {
+    let out = run_git_capture(repo_root, &["fetch", "--all", "--prune"])?;
+    let trimmed = out.trim();
+    Ok(if trimmed.is_empty() {
+        "Fetched remotes (up to date)".to_string()
+    } else {
+        format!("Fetched: {}", trimmed.lines().next().unwrap_or(trimmed))
+    })
+}
+
+pub fn git_pull(repo_root: &Path) -> Result<String, String> {
+    let out = run_git_capture(repo_root, &["pull", "--ff-only"])?;
+    let line = out.trim().lines().last().unwrap_or("Pull complete");
+    Ok(format!("Pull: {line}"))
+}
+
+pub fn git_push(repo_root: &Path) -> Result<String, String> {
+    let out = run_git_capture(repo_root, &["push"])?;
+    let line = out.trim().lines().last().unwrap_or("Push complete");
+    Ok(if line.is_empty() {
+        "Pushed to remote".to_string()
+    } else {
+        format!("Push: {line}")
+    })
+}
+
+pub fn git_stash_push(repo_root: &Path, message: &str) -> Result<String, String> {
+    let m = message.trim();
+    let out = if m.is_empty() {
+        run_git_capture(repo_root, &["stash", "push", "-u"])?
+    } else {
+        run_git_capture(repo_root, &["stash", "push", "-u", "-m", m])?
+    };
+    let line = out.trim().lines().next().unwrap_or("Saved stash");
+    Ok(line.to_string())
+}
+
+pub fn git_stash_pop(repo_root: &Path, ref_name: Option<&str>) -> Result<String, String> {
+    let out = match ref_name {
+        Some(r) if !r.trim().is_empty() => run_git_capture(repo_root, &["stash", "pop", r.trim()])?,
+        _ => run_git_capture(repo_root, &["stash", "pop"])?,
+    };
+    let line = out.trim().lines().last().unwrap_or("Popped stash");
+    Ok(format!("Stash pop: {line}"))
+}
+
+pub fn git_stash_drop(repo_root: &Path, ref_name: &str) -> Result<String, String> {
+    run_git_capture(repo_root, &["stash", "drop", ref_name.trim()])?;
+    Ok(format!("Dropped {ref_name}"))
 }
 
 /// Fast git repository inspector (walks up for `.git`, reads HEAD, status, local branches & recent commits).
@@ -205,7 +293,7 @@ pub fn inspect_git_repo(dir: &Path) -> Option<GitRepoInfo> {
     let mut untracked_count = 0usize;
     let mut changed_files = Vec::new();
     let mut status_entries = Vec::new();
-    if let Ok(text) = run_git_capture(&repo_root, &["status", "--porcelain=v1", "-uall"]) {
+    if let Ok(text) = run_git_readonly(&repo_root, &["--no-optional-locks", "status", "--porcelain=v1", "-uall"]) {
         for line in text.lines() {
             if line.len() < 4 {
                 continue;
@@ -243,11 +331,37 @@ pub fn inspect_git_repo(dir: &Path) -> Option<GitRepoInfo> {
         }
     }
 
-    let local_branches = run_git_capture(&repo_root, &["branch", "--format=%(refname:short)"])
+    let local_branches = run_git_readonly(&repo_root, &["branch", "--format=%(refname:short)"])
         .map(|s| {
             s.lines()
                 .map(|l| l.trim().to_string())
                 .filter(|l| !l.is_empty())
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+
+    let (has_upstream, ahead, behind) =
+        match run_git_readonly(&repo_root, &["rev-list", "--left-right", "--count", "HEAD...@{u}"]) {
+            Ok(s) => {
+                let mut parts = s.split_whitespace();
+                let a = parts.next().and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
+                let b = parts.next().and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
+                (true, a, b)
+            }
+            Err(_) => (false, 0, 0),
+        };
+
+    let stashes = run_git_readonly(&repo_root, &["stash", "list", "--format=%gd%x09%gs"])
+        .map(|s| {
+            s.lines()
+                .take(12)
+                .filter_map(|line| {
+                    let (r, msg) = line.split_once('\t')?;
+                    Some(GitStashEntry {
+                        ref_name: r.trim().to_string(),
+                        summary: msg.trim().to_string(),
+                    })
+                })
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
@@ -257,6 +371,9 @@ pub fn inspect_git_repo(dir: &Path) -> Option<GitRepoInfo> {
     Some(GitRepoInfo {
         repo_root,
         branch,
+        ahead,
+        behind,
+        has_upstream,
         staged_count,
         modified_count,
         untracked_count,
@@ -264,6 +381,7 @@ pub fn inspect_git_repo(dir: &Path) -> Option<GitRepoInfo> {
         status_entries,
         local_branches,
         recent_commits,
+        stashes,
     })
 }
 

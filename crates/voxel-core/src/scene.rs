@@ -69,11 +69,37 @@ pub struct PipeVisual {
     pub core_material: Handle<StandardMaterial>,
 }
 
+/// Inner fluid column inside a fixed-diameter 90° optical glass pipe.
+/// Outer glass tube diameter NEVER changes — only this internal fluid column fills/ripples/glows!
+#[derive(Component)]
+pub struct PipeCoreVisual {
+    pub route_targets: Vec<NodeId>,
+    pub phase: f32,
+    pub is_joint: bool,
+}
+
+/// Live animated liquid surface meniscus ribbon inside each voxel cube (visible in Size view).
+#[derive(Component)]
+pub struct VoxelLiquidMeniscus {
+    pub node_id: NodeId,
+    pub cube_size: f32,
+    pub phase: f32,
+    pub material: Handle<StandardMaterial>,
+}
+
 #[derive(Component)]
 pub struct VoxelEdgeVisual {
     pub node_id: NodeId,
     pub base_color: Color,
     pub material: Handle<StandardMaterial>,
+}
+
+#[derive(Component)]
+pub struct VoxelCubeBody {
+    pub node_id: NodeId,
+    pub base_pos: Vec3,
+    pub base_size: f32,
+    pub is_active: bool,
 }
 
 #[derive(Component)]
@@ -535,6 +561,111 @@ fn next_face_for_swipe(current: FaceKind, dir: CardinalDir) -> FaceKind {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum VoxelOverlayMode {
+    #[default]
+    Standard,
+    Git,
+    Size,
+    Heat,
+}
+
+impl VoxelOverlayMode {
+    pub fn short_label(self) -> &'static str {
+        match self {
+            VoxelOverlayMode::Standard => "Std",
+            VoxelOverlayMode::Git => "Git",
+            VoxelOverlayMode::Size => "Size",
+            VoxelOverlayMode::Heat => "Heat",
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            VoxelOverlayMode::Standard => "Standard View — File Categories",
+            VoxelOverlayMode::Git => "Git Change Circuit — Highlighted Dirty Folders & Lit Pipes",
+            VoxelOverlayMode::Size => "Storage Volume — Liquid Tanks & Internal Pipe Fill",
+            VoxelOverlayMode::Heat => "FLIR Thermal Map — File Recency & Live Activity Hotspots",
+        }
+    }
+
+    pub fn accent_rgb(self) -> [u8; 3] {
+        match self {
+            VoxelOverlayMode::Standard => [125, 211, 252],
+            VoxelOverlayMode::Git => [251, 191, 36],
+            VoxelOverlayMode::Size => [56, 189, 248],
+            VoxelOverlayMode::Heat => [249, 115, 22],
+        }
+    }
+}
+
+/// Clean aqua-cyan liquid color intensity for storage volume (NO thermal red/orange — size is volume!).
+pub fn size_volume_rgb(fill_frac: f32) -> [u8; 3] {
+    let f = fill_frac.clamp(0.0, 1.0);
+    [
+        (30.0 + f * 95.0).round() as u8,
+        (115.0 + f * 112.0).round() as u8,
+        (185.0 + f * 67.0).round() as u8,
+    ]
+}
+
+/// True FLIR infrared thermal color ramp:
+/// 0.0 (Frozen) = Deep Indigo -> 0.30 Royal Purple -> 0.55 Hot Magenta-Red -> 0.80 Blazing Orange -> 1.0 White-Hot Yellow
+pub fn thermal_flir_rgb(t: f32) -> [u8; 3] {
+    let t = t.clamp(0.0, 1.0);
+    let stops: &[(f32, [f32; 3])] = &[
+        (0.00, [29.0, 78.0, 216.0]),   // Deep Infrared Indigo-Blue (Cold / Old)
+        (0.28, [126.0, 34.0, 206.0]),  // Royal Purple (Cool / Weeks)
+        (0.54, [225.0, 29.0, 72.0]),   // Hot Magenta-Crimson (Warm / Days)
+        (0.80, [249.0, 115.0, 22.0]),  // Blazing Thermal Orange (Hot / Hours-Mins)
+        (1.00, [254.0, 240.0, 138.0]), // Incandescent Yellow-White (White-Hot / Live)
+    ];
+    for w in stops.windows(2) {
+        let (t0, c0) = w[0];
+        let (t1, c1) = w[1];
+        if t <= t1 {
+            let f = ((t - t0) / (t1 - t0).max(0.0001)).clamp(0.0, 1.0);
+            return [
+                (c0[0] + (c1[0] - c0[0]) * f).round() as u8,
+                (c0[1] + (c1[1] - c0[1]) * f).round() as u8,
+                (c0[2] + (c1[2] - c0[2]) * f).round() as u8,
+            ];
+        }
+    }
+    [254, 240, 138]
+}
+
+/// Computes folder thermal score (0.0..=1.0) & human age label from real `latest_mtime_ms` + live ops/heat.
+pub fn compute_folder_thermal(latest_mtime_ms: i64, live_ops: u32, live_heat: f32) -> (f32, String) {
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    let age_secs = ((now_ms - latest_mtime_ms).max(0) / 1000) as u64;
+    let (base_temp, age_lbl) = if latest_mtime_ms <= 0 {
+        (0.05_f32, "unknown".to_string())
+    } else if age_secs < 120 {
+        (0.92, "just now".to_string())
+    } else if age_secs < 3600 {
+        let m = (age_secs / 60).max(1);
+        (0.82 - (m as f32 / 60.0) * 0.14, format!("{m}m ago"))
+    } else if age_secs < 86_400 {
+        let h = (age_secs / 3600).max(1);
+        (0.66 - (h as f32 / 24.0) * 0.16, format!("{h}h ago"))
+    } else if age_secs < 86_400 * 7 {
+        let d = (age_secs / 86_400).max(1);
+        (0.48 - (d as f32 / 7.0) * 0.18, format!("{d}d ago"))
+    } else if age_secs < 86_400 * 30 {
+        let d = age_secs / 86_400;
+        (0.28 - ((d as f32 - 7.0) / 23.0).clamp(0.0, 1.0) * 0.14, format!("{d}d ago"))
+    } else {
+        let mo = (age_secs / (86_400 * 30)).max(1);
+        (0.08, format!("{mo}mo ago"))
+    };
+    let live_boost = (live_ops as f32 * 0.12).min(0.45).max(live_heat * 0.50);
+    ((base_temp + live_boost).clamp(0.0, 1.0), age_lbl)
+}
+
 #[derive(Debug, Clone)]
 pub struct MinimapNode {
     pub node_id: NodeId,
@@ -574,6 +705,9 @@ pub struct VoxelWorldState {
     pub target_camera_z: f32,
     pub camera_pan: Vec2,
     pub target_camera_pan: Vec2,
+    pub view_pitch: f32,
+    pub view_yaw: f32,
+    pub view_dist_mult: f32,
     pub is_panning: bool,
     pub last_pan_cursor: Option<Vec2>,
     pub viewport_aspect: f32,
@@ -627,6 +761,9 @@ pub struct VoxelWorldState {
     pub pending_arrival_pulse: Option<(NodeId, [u8; 3], bool)>,
     pub last_auto_follow_secs: f64,
     pub last_search_follow_secs: f64,
+    /// Timestamp of the user's most recent manual voxel/pipe click so background OS disk noise
+    /// never bounces the camera back right after a manual selection!
+    pub last_manual_nav_secs: f64,
     /// Active 3D spatial search highlight map: node_id -> match count in that folder
     pub search_highlighted_nodes: HashMap<NodeId, usize>,
     /// Ancestor nodes along pipes connecting root to search matches
@@ -635,6 +772,21 @@ pub struct VoxelWorldState {
     pub search_highlights_dirty: bool,
     /// Projected on-screen 3D search hit badges: (node_id, hit_count, screen_pos, rgb)
     pub projected_search_badges: Vec<(NodeId, usize, Vec2, [u8; 3])>,
+    /// Active 3D visual overlay mode (Standard / Git Dirty / Disk Size Heatmap / Live Activity Heatmap)
+    pub overlay_mode: VoxelOverlayMode,
+    pub overlay_dirty: bool,
+    /// Per-folder aggregated Git status: node_id -> (staged_files, total_dirty_files)
+    pub git_node_status: HashMap<NodeId, (usize, usize)>,
+    /// Per-folder sample changed filenames for Git view cube faces
+    pub git_node_files: HashMap<NodeId, Vec<String>>,
+    /// Per-folder liquid fill level (0.0..=1.0, fraction of parent or root bytes) for Size volume view
+    pub node_size_norm: HashMap<NodeId, f32>,
+    /// Per-folder FLIR thermal temperature (0.0..=1.0) computed from latest_mtime_ms + live activity
+    pub node_thermal_temp: HashMap<NodeId, f32>,
+    /// Cumulative per-folder activity operations count for Thermal view
+    pub node_activity_ops: HashMap<NodeId, u32>,
+    /// Timer accumulator for gentle ambient pipe flow droplets in Size / Heat / Git views
+    pub ambient_flow_timer: f32,
     /// Recent searches performed by AI agents (HTTP /search, /search/symbols, or search hooks)
     pub recent_agent_searches: VecDeque<crate::search::AgentSearchRecord>,
     /// Clicked Above-Root Parent stub below the root voxel -> ui.rs invokes request_set_root (with drive-root safety check!)
@@ -662,6 +814,9 @@ impl Default for VoxelWorldState {
             target_camera_z: DEFAULT_CAMERA_Z,
             camera_pan: Vec2::ZERO,
             target_camera_pan: Vec2::ZERO,
+            view_pitch: 0.0,
+            view_yaw: 0.0,
+            view_dist_mult: 1.0,
             is_panning: false,
             last_pan_cursor: None,
             viewport_aspect: 16.0 / 9.0,
@@ -708,11 +863,20 @@ impl Default for VoxelWorldState {
             pending_arrival_pulse: None,
             last_auto_follow_secs: 0.0,
             last_search_follow_secs: 0.0,
+            last_manual_nav_secs: 0.0,
             search_highlighted_nodes: HashMap::new(),
             search_ancestor_nodes: std::collections::HashSet::new(),
             search_highlight_rgb: [34, 211, 238],
             search_highlights_dirty: false,
             projected_search_badges: Vec::new(),
+            overlay_mode: VoxelOverlayMode::Standard,
+            overlay_dirty: false,
+            git_node_status: HashMap::new(),
+            git_node_files: HashMap::new(),
+            node_size_norm: HashMap::new(),
+            node_thermal_temp: HashMap::new(),
+            node_activity_ops: HashMap::new(),
+            ambient_flow_timer: 0.0,
             recent_agent_searches: VecDeque::new(),
             pending_above_root_jump: None,
             watchdog: crate::watchdog::WatchdogEngine::default(),
@@ -742,7 +906,137 @@ impl VoxelWorldState {
             self.search_highlighted_nodes.clear();
             self.search_ancestor_nodes.clear();
             self.search_highlights_dirty = true;
+            self.overlay_dirty = true;
         }
+    }
+
+    pub fn set_overlay_mode(&mut self, mode: VoxelOverlayMode) {
+        if self.overlay_mode != mode {
+            self.overlay_mode = mode;
+            self.overlay_dirty = true;
+            if matches!(mode, VoxelOverlayMode::Size | VoxelOverlayMode::Heat) {
+                self.recompute_size_heatmap();
+            }
+        }
+    }
+
+    pub fn recompute_size_heatmap(&mut self) {
+        self.node_size_norm.clear();
+        self.node_thermal_temp.clear();
+        let Some(ref tree) = self.tree else {
+            return;
+        };
+        let root_bytes = tree.nodes.first().map(|n| n.total_bytes).unwrap_or(1).max(1) as f64;
+        // Find min/max mtime across workspace so Heat view ALWAYS shows rich Cold -> Warm -> Hot contrast!
+        let mut min_mt = i64::MAX;
+        let mut max_mt = i64::MIN;
+        for n in &tree.nodes {
+            if n.latest_mtime_ms > 0 {
+                min_mt = min_mt.min(n.latest_mtime_ms);
+                max_mt = max_mt.max(n.latest_mtime_ms);
+            }
+        }
+        let mt_span = (max_mt - min_mt).max(1) as f64;
+
+        for n in &tree.nodes {
+            // Liquid fill fraction: share of parent folder's bytes (or 0.86 for root tank)
+            let fill = if n.id == 0 {
+                0.86_f32
+            } else if n.total_bytes == 0 {
+                0.05_f32
+            } else {
+                let parent_bytes = n
+                    .parent
+                    .map(|pid| tree.node(pid).total_bytes)
+                    .unwrap_or(root_bytes as u64)
+                    .max(1) as f64;
+                let linear = (n.total_bytes as f64 / parent_bytes).clamp(0.0, 1.0) as f32;
+                (0.06 + linear.sqrt() * 0.88).clamp(0.05, 0.94)
+            };
+            self.node_size_norm.insert(n.id, fill);
+
+            let ops = self.node_activity_ops.get(&n.id).copied().unwrap_or(0);
+            let live_h = self.node_heat.get(&n.id).map(|&(h, _)| h).unwrap_or(0.0);
+            let (abs_temp, _) = compute_folder_thermal(n.latest_mtime_ms, ops, live_h);
+            // Relative recency across this workspace (0.08 = oldest folder, 0.92 = newest folder)
+            let rel_temp = if n.latest_mtime_ms > 0 && max_mt > min_mt {
+                (0.08 + ((n.latest_mtime_ms - min_mt) as f64 / mt_span) as f32 * 0.84).clamp(0.08, 0.94)
+            } else {
+                abs_temp
+            };
+            // Blend 65% workspace-relative + 35% absolute + live activity boost so Hot/Warm/Cold regions pop unmistakably
+            let live_boost = (ops as f32 * 0.16).min(0.45).max(live_h * 0.50);
+            let final_temp = (rel_temp * 0.65 + abs_temp * 0.35 + live_boost).clamp(0.05, 1.0);
+            self.node_thermal_temp.insert(n.id, final_temp);
+        }
+        self.overlay_dirty = true;
+    }
+
+    pub fn sync_git_overlay(&mut self, git: Option<&crate::integrations::GitRepoInfo>) {
+        self.git_node_status.clear();
+        self.git_node_files.clear();
+        let (Some(git), Some(ref tree)) = (git, &self.tree) else {
+            self.overlay_dirty = true;
+            return;
+        };
+        if git.status_entries.is_empty() {
+            self.overlay_dirty = true;
+            return;
+        }
+        let mut norm_to_id: Vec<(String, NodeId)> = tree
+            .nodes
+            .iter()
+            .map(|n| {
+                (
+                    n.full_path
+                        .to_string_lossy()
+                        .replace('\\', "/")
+                        .trim_end_matches('/')
+                        .to_ascii_lowercase(),
+                    n.id,
+                )
+            })
+            .collect();
+        norm_to_id.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
+
+        for entry in &git.status_entries {
+            let full = git.repo_root.join(&entry.rel_path);
+            let fnorm = full
+                .to_string_lossy()
+                .replace('\\', "/")
+                .trim_end_matches('/')
+                .to_ascii_lowercase();
+            let short_name = Path::new(&entry.rel_path)
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or(&entry.rel_path)
+                .to_string();
+            let mut matched: Option<NodeId> = None;
+            for (npath, nid) in &norm_to_id {
+                if fnorm == *npath || fnorm.starts_with(&format!("{npath}/")) {
+                    matched = Some(*nid);
+                    break;
+                }
+            }
+            if let Some(mut cur) = matched {
+                loop {
+                    let slot = self.git_node_status.entry(cur).or_insert((0, 0));
+                    if entry.staged && !entry.unstaged && !entry.untracked {
+                        slot.0 += 1;
+                    }
+                    slot.1 += 1;
+                    let flist = self.git_node_files.entry(cur).or_default();
+                    if flist.len() < 6 && !flist.contains(&short_name) {
+                        flist.push(short_name.clone());
+                    }
+                    match tree.node(cur).parent {
+                        Some(p) => cur = p,
+                        None => break,
+                    }
+                }
+            }
+        }
+        self.overlay_dirty = true;
     }
 
     pub fn record_agent_search(
@@ -926,6 +1220,10 @@ impl VoxelWorldState {
     }
 
     pub fn navigate_to(&mut self, target_id: NodeId) {
+        self.last_manual_nav_secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs_f64())
+            .unwrap_or(0.0);
         self.follow_path_queue.clear();
         self.pending_arrival_face = None;
         if self.active_id == target_id && self.pipe_travel.is_none() {
@@ -1123,6 +1421,11 @@ impl VoxelWorldState {
                 target_folder_path = tnode.full_path.clone();
                 target_node_name = tnode.name.clone();
                 self.node_heat.insert(tid, (1.0, pulse_rgb));
+                *self.node_activity_ops.entry(tid).or_insert(0) += 1;
+                if let Some(pid) = tnode.parent {
+                    *self.node_activity_ops.entry(pid).or_insert(0) += 1;
+                }
+                self.overlay_dirty = true;
 
                 // Collect multi-hop visible pipe segments along the ancestor chain
                 let mut cur = Some(tid);
@@ -1274,9 +1577,22 @@ impl VoxelWorldState {
                 .to_ascii_lowercase();
             let path_norm_exact = path.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
             let is_exact_folder = parent_norm == tfolder_norm || path_norm_exact == tfolder_norm;
+            // Never let internal VCS metadata (.git/index.lock, .git/objects, etc.), lock files,
+            // or background OS noise yank the camera away from what the user is exploring!
+            let is_vcs_or_lock_noise = path_norm_exact.contains("/.git/")
+                || path_norm_exact.ends_with("/.git")
+                || path_norm_exact.contains("/.hg/")
+                || path_norm_exact.contains("/.svn/")
+                || path_norm_exact.ends_with(".lock")
+                || path_norm_exact.ends_with(".tmp")
+                || path_norm_exact.ends_with("desktop.ini")
+                || path_norm_exact.ends_with("thumbs.db");
+            let user_just_navigated = (now_secs - self.last_manual_nav_secs) < 4.0;
 
             let fs_follow_ready = !is_agent
                 && is_exact_folder
+                && !is_vcs_or_lock_noise
+                && !user_just_navigated
                 && matches!(
                     kind,
                     ActivityKind::Created
@@ -1459,6 +1775,15 @@ pub fn rebuild_voxel_scene_system(
         return;
     };
     state.needs_rebuild = false;
+    let wanted_overlay_tag = match state.overlay_mode {
+        VoxelOverlayMode::Standard => 0u8,
+        VoxelOverlayMode::Git => 1u8,
+        VoxelOverlayMode::Size => 2u8,
+        VoxelOverlayMode::Heat => 3u8,
+    };
+    if tex_cache.current_overlay_tag() != wanted_overlay_tag {
+        state.overlay_dirty = true;
+    }
     state.hit_targets.clear();
     state.route_map.clear();
     state.minimap_nodes.clear();
@@ -2317,6 +2642,12 @@ fn spawn_voxel(
     commands
         .spawn((
             SceneRootEntity,
+            VoxelCubeBody {
+                node_id,
+                base_pos: position,
+                base_size: size,
+                is_active,
+            },
             Transform::from_translation(position),
             Visibility::default(),
         ))
@@ -2330,12 +2661,9 @@ fn spawn_voxel(
             }
 
             spinner.with_children(|body| {
-                // Dark opaque inner core so no seams ever appear during 180° spin
-                let core_mat = materials.add(StandardMaterial {
-                    base_color: Color::srgb(0.03, 0.05, 0.10),
-                    perceptual_roughness: 0.8,
-                    ..default()
-                });
+                // In-theme unlit dark architectural grid inner core (pre-baked & never evicted!)
+                // Guarantees zero solid grey blinks during focus switches or 180° flips.
+                let core_mat = tex_cache.get_dark_grid_material(images, materials);
                 body.spawn((
                     Mesh3d(meshes.add(Cuboid::new(size * 0.992, size * 0.992, size * 0.992))),
                     MeshMaterial3d(core_mat),
@@ -2368,6 +2696,27 @@ fn spawn_voxel(
                         },
                     ));
                 }
+
+                // Live 3D liquid meniscus wave ribbon on front face (clearly visible & gently undulating in Size view!)
+                let meniscus_mat = materials.add(StandardMaterial {
+                    base_color: Color::srgba(0.82, 0.98, 1.0, 0.92),
+                    emissive: LinearRgba::rgb(0.65, 1.95, 2.60),
+                    alpha_mode: AlphaMode::Blend,
+                    perceptual_roughness: 0.1,
+                    ..default()
+                });
+                body.spawn((
+                    Mesh3d(meshes.add(Cuboid::new(size * 0.92, size * 0.034, 0.014))),
+                    MeshMaterial3d(meniscus_mat.clone()),
+                    Transform::from_xyz(0.0, 0.0, half + 0.010),
+                    Visibility::Hidden,
+                    VoxelLiquidMeniscus {
+                        node_id,
+                        cube_size: size,
+                        phase: (node_id as f32) * 1.17,
+                        material: meniscus_mat,
+                    },
+                ));
 
                 // 12 architectural edge beams
                 let signs = [-1.0f32, 1.0];
@@ -2482,13 +2831,19 @@ fn spawn_pipe_segment(
     let glass_mat = make_glass_pipe_material(color, materials);
     let core_mat = make_inner_core_material(color, materials);
 
-    // 1. Slender luminous inner conduit filament (clearly refracted inside the hollow glass tube!)
+    // 1. Inner fluid column inside the fixed-diameter hollow glass pipe (outer pipe NEVER resizes!)
     let inner_mesh = meshes.add(Cylinder::new(inner_r, len).mesh().resolution(16));
+    let phase = (mid.x * 0.7 + mid.y * 1.1).abs();
     commands.spawn((
         SceneRootEntity,
         Mesh3d(inner_mesh),
         MeshMaterial3d(core_mat.clone()),
         Transform::from_translation(mid).with_rotation(rot),
+        PipeCoreVisual {
+            route_targets: route_targets.clone(),
+            phase,
+            is_joint: false,
+        },
     ));
 
     // 2. Smooth translucent optical glass outer pipe shell (physical refraction + clearcoat gleam)
@@ -2567,12 +2922,18 @@ fn spawn_pipe_joint(
     let glass_mat = make_glass_pipe_material(color, materials);
     let core_mat = make_inner_core_material(color, materials);
 
-    // Inner luminous corner node
+    // Inner luminous corner node (scales in sync with straight pipe liquid column!)
+    let phase = (pos.x * 0.7 + pos.y * 1.1).abs();
     commands.spawn((
         SceneRootEntity,
         Mesh3d(meshes.add(Sphere::new(inner_r).mesh().uv(16, 12))),
         MeshMaterial3d(core_mat.clone()),
         Transform::from_translation(pos),
+        PipeCoreVisual {
+            route_targets: route_targets.clone(),
+            phase,
+            is_joint: true,
+        },
     ));
 
     // Outer optical glass 90° elbow bulb
@@ -2678,8 +3039,8 @@ pub fn pointer_pick_and_click_system(
     // Handle active voxel click-hold directional snap (no free tumble — crisp 90° snap!)
     if let Some(mut drag) = state.voxel_drag.clone() {
         state.hover = None;
-        update_pipe_highlights(&pipes, &mut materials, None);
-        update_edge_highlights(&edges, &mut materials, state.active_id, None);
+        update_pipe_highlights(&pipes, &mut materials, None, state.overlay_mode);
+        update_edge_highlights(&edges, &mut materials, state.active_id, None, state.overlay_mode);
 
         if mouse_buttons.pressed(MouseButton::Left) && state.pipe_travel.is_none() {
             if !drag.snapped {
@@ -2717,15 +3078,15 @@ pub fn pointer_pick_and_click_system(
 
     if state.ui_wants_pointer || state.pipe_travel.is_some() || state.is_panning {
         state.hover = None;
-        update_pipe_highlights(&pipes, &mut materials, None);
-        update_edge_highlights(&edges, &mut materials, state.active_id, None);
+        update_pipe_highlights(&pipes, &mut materials, None, state.overlay_mode);
+        update_edge_highlights(&edges, &mut materials, state.active_id, None, state.overlay_mode);
         return;
     }
 
     let Some(cursor_pos) = window.cursor_position() else {
         state.hover = None;
-        update_pipe_highlights(&pipes, &mut materials, None);
-        update_edge_highlights(&edges, &mut materials, state.active_id, None);
+        update_pipe_highlights(&pipes, &mut materials, None, state.overlay_mode);
+        update_edge_highlights(&edges, &mut materials, state.active_id, None, state.overlay_mode);
         return;
     };
 
@@ -2747,8 +3108,8 @@ pub fn pointer_pick_and_click_system(
 
     let Some((_, hit)) = best_hit else {
         state.hover = None;
-        update_pipe_highlights(&pipes, &mut materials, None);
-        update_edge_highlights(&edges, &mut materials, state.active_id, None);
+        update_pipe_highlights(&pipes, &mut materials, None, state.overlay_mode);
+        update_edge_highlights(&edges, &mut materials, state.active_id, None, state.overlay_mode);
         return;
     };
 
@@ -2805,8 +3166,8 @@ pub fn pointer_pick_and_click_system(
         }
     }
 
-    update_pipe_highlights(&pipes, &mut materials, highlight_id);
-    update_edge_highlights(&edges, &mut materials, state.active_id, highlight_id);
+    update_pipe_highlights(&pipes, &mut materials, highlight_id, state.overlay_mode);
+    update_edge_highlights(&edges, &mut materials, state.active_id, highlight_id, state.overlay_mode);
 
     if mouse_buttons.just_pressed(MouseButton::Left) {
         state.follow_path_queue.clear();
@@ -2830,6 +3191,10 @@ pub fn pointer_pick_and_click_system(
                 waypoints,
                 ..
             } => {
+                state.last_manual_nav_secs = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs_f64())
+                    .unwrap_or(0.0);
                 let start_pan = state.camera_pan;
                 state.pipe_travel = Some(PipeTravelAnim::new(target_id, waypoints, start_pan));
                 state.target_camera_pan = Vec2::ZERO;
@@ -2850,7 +3215,12 @@ fn update_edge_highlights(
     materials: &mut Assets<StandardMaterial>,
     active_id: NodeId,
     hovered_target: Option<NodeId>,
+    overlay_mode: VoxelOverlayMode,
 ) {
+    // When a 3D visual overlay (Size / Heat / Git) is active, animate_live_pipe_flow_system owns edge colors!
+    if overlay_mode != VoxelOverlayMode::Standard {
+        return;
+    }
     for ev in edges.iter() {
         if let Some(mat) = materials.get_mut(&ev.material) {
             if hovered_target == Some(ev.node_id) {
@@ -2868,7 +3238,12 @@ fn update_pipe_highlights(
     pipes: &Query<&PipeVisual>,
     materials: &mut Assets<StandardMaterial>,
     active_target: Option<NodeId>,
+    overlay_mode: VoxelOverlayMode,
 ) {
+    // When Size / Heat / Git overlay is active, keep outer glass crystal-clear & internal fluid color intact!
+    if overlay_mode != VoxelOverlayMode::Standard {
+        return;
+    }
     for pv in pipes.iter() {
         let is_lit = active_target.map_or(false, |tid| pv.route_targets.contains(&tid));
         let lin = LinearRgba::from(pv.base_color);
@@ -2895,7 +3270,15 @@ fn update_pipe_highlights(
 pub fn animate_voxel_and_pipe_travel_system(
     time: Res<Time>,
     mut state: ResMut<VoxelWorldState>,
-    mut spinner_q: Query<&mut Transform, (With<ActiveVoxelSpinner>, Without<MainCamera>)>,
+    mut spinner_q: Query<
+        &mut Transform,
+        (
+            With<ActiveVoxelSpinner>,
+            Without<MainCamera>,
+            Without<VoxelCubeBody>,
+        ),
+    >,
+    mut cubes_q: Query<(&VoxelCubeBody, &mut Transform), Without<MainCamera>>,
     mut cam_q: Query<&mut Transform, With<MainCamera>>,
     pipes: Query<&PipeVisual>,
     mut materials: ResMut<Assets<StandardMaterial>>,
@@ -2985,17 +3368,22 @@ pub fn animate_voxel_and_pipe_travel_system(
         }
     }
 
-    // 2. Camera Rides Strictly Along 90° Pipe Segments (always facing straight ahead!)
+    // 2. Keep all cubes flush at scale 1.0 on z=0.0 and camera dead straight-on (0°)
+    // so every 6-sided face stays razor-sharp and every 90° pipe stays 100% rigidly docked!
+    for (cube, mut tf) in cubes_q.iter_mut() {
+        tf.scale = Vec3::ONE;
+        tf.translation = cube.base_pos;
+    }
+
+    // 3. Camera Rides Strictly Along 90° Pipe Segments (always facing straight ahead!)
     if let Some(mut travel) = state.pipe_travel.clone() {
         travel.elapsed += dt;
         let t = (travel.elapsed / travel.duration).clamp(0.0, 1.0);
         let xy = travel.sample_xy(t);
-        // Smoothly pull out any manual pan offset as the camera enters the pipe
         let pan_decay = (1.0 - t).powi(3);
         let pos_xy = xy + travel.start_pan * pan_decay;
 
-        // Keep the active travel pipe lit during the ride
-        update_pipe_highlights(&pipes, &mut materials, Some(travel.target_id));
+        update_pipe_highlights(&pipes, &mut materials, Some(travel.target_id), state.overlay_mode);
 
         if let Ok(mut cam_tf) = cam_q.get_single_mut() {
             cam_tf.translation = Vec3::new(pos_xy.x, pos_xy.y, state.camera_z);
@@ -3010,7 +3398,6 @@ pub fn animate_voxel_and_pipe_travel_system(
             state.pipe_travel = Some(travel);
         }
     } else if let Ok(mut cam_tf) = cam_q.get_single_mut() {
-        // Keep fixed straight-ahead camera locked facing -Z at (pan.x, pan.y, camera_z)
         cam_tf.translation = Vec3::new(state.camera_pan.x, state.camera_pan.y, state.camera_z);
         cam_tf.rotation = Quat::IDENTITY;
     }
@@ -3449,15 +3836,28 @@ pub fn onboarding_hero_system(
 
 /// Spawns & animates live HDR comet-tail data pulses gliding inside the 90° translucent glass pipes,
 /// pulses heated voxel edges smoothly, and projects active 3D voxel callouts into screen coordinates.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn animate_live_pipe_flow_system(
     mut commands: Commands,
     time: Res<Time>,
     mut state: ResMut<VoxelWorldState>,
     mut tex_cache: ResMut<VoxelTextureCache>,
-    mut orbs_q: Query<(Entity, &mut LivePipeFlowOrb, &mut Transform)>,
+    mut orbs_q: Query<
+        (Entity, &mut LivePipeFlowOrb, &mut Transform),
+        (Without<PipeCoreVisual>, Without<VoxelLiquidMeniscus>),
+    >,
+    mut pipe_cores_q: Query<
+        (&PipeCoreVisual, &mut Transform),
+        (Without<LivePipeFlowOrb>, Without<VoxelLiquidMeniscus>),
+    >,
+    pipes_q: Query<&PipeVisual>,
+    mut meniscus_q: Query<
+        (&VoxelLiquidMeniscus, &mut Transform, &mut Visibility),
+        (Without<LivePipeFlowOrb>, Without<PipeCoreVisual>),
+    >,
     edges_q: Query<&VoxelEdgeVisual>,
     faces_q: Query<&VoxelFaceVisual>,
+    added_faces_q: Query<(), Added<VoxelFaceVisual>>,
     cam_q: Query<(&Camera, &GlobalTransform), With<MainCamera>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
@@ -3545,10 +3945,22 @@ pub fn animate_live_pipe_flow_system(
         tf.scale = Vec3::splat(((0.72 + 0.35 * env) * orb.scale_mult).max(0.01));
     }
 
-    // 3. Smoothly decay voxel activity heat & render active 3D search illumination
+    // 3. Smoothly decay voxel activity heat & render active 3D search or visual overlay illumination
     let has_search_hl = !state.search_highlighted_nodes.is_empty();
     let search_dirty = state.search_highlights_dirty;
-    if !state.node_heat.is_empty() || has_search_hl || search_dirty {
+    let overlay_mode = state.overlay_mode;
+    let has_overlay = overlay_mode != VoxelOverlayMode::Standard;
+    let wanted_overlay_tag = match overlay_mode {
+        VoxelOverlayMode::Standard => 0u8,
+        VoxelOverlayMode::Git => 1u8,
+        VoxelOverlayMode::Size => 2u8,
+        VoxelOverlayMode::Heat => 3u8,
+    };
+    let overlay_dirty = state.overlay_dirty
+        || (has_overlay
+            && !added_faces_q.is_empty()
+            && tex_cache.current_overlay_tag() != wanted_overlay_tag);
+    if !state.node_heat.is_empty() || has_search_hl || search_dirty || has_overlay || overlay_dirty {
         let mut cooled_nodes = Vec::new();
         for (&nid, (heat, _)) in state.node_heat.iter_mut() {
             *heat -= dt * 0.22;
@@ -3559,15 +3971,14 @@ pub fn animate_live_pipe_flow_system(
         let srgb = state.search_highlight_rgb;
         let scol = LinearRgba::from(Color::srgb_u8(srgb[0], srgb[1], srgb[2]));
         let search_pulse = 0.72 + 0.28 * (t * 4.2).sin().abs();
+        let overlay_pulse = 0.80 + 0.20 * (t * 3.1).sin().abs();
 
         for ev in edges_q.iter() {
             let Some(mat) = materials.get_mut(&ev.material) else {
                 continue;
             };
             if let Some(&(heat, rgb)) = state.node_heat.get(&ev.node_id) {
-                if heat <= 0.01 && !has_search_hl {
-                    mat.emissive = LinearRgba::from(ev.base_color);
-                } else if heat > 0.01 {
+                if heat > 0.01 {
                     let hcol = LinearRgba::from(Color::srgb_u8(rgb[0], rgb[1], rgb[2]));
                     let pulse = 0.75 + 0.25 * (t * 7.0).sin().abs();
                     mat.emissive = LinearRgba::from(ev.base_color) * (1.0 - heat * 0.5)
@@ -3583,14 +3994,372 @@ pub fn animate_live_pipe_flow_system(
                 } else {
                     mat.emissive = LinearRgba::from(ev.base_color) * 0.32;
                 }
-            } else if search_dirty {
-                mat.emissive = LinearRgba::from(ev.base_color);
+                continue;
+            }
+            match overlay_mode {
+                VoxelOverlayMode::Git => {
+                    if let Some(&(staged, total)) = state.git_node_status.get(&ev.node_id) {
+                        if total > 0 {
+                            let rgb = if staged == total {
+                                [52, 211, 153] // staged-only emerald
+                            } else {
+                                [251, 191, 36] // dirty amber
+                            };
+                            let col = LinearRgba::from(Color::srgb_u8(rgb[0], rgb[1], rgb[2]));
+                            mat.emissive = col * (2.35 * overlay_pulse);
+                        } else {
+                            mat.emissive = LinearRgba::from(ev.base_color) * 0.36;
+                        }
+                    } else {
+                        mat.emissive = LinearRgba::from(ev.base_color) * 0.36;
+                    }
+                }
+                VoxelOverlayMode::Size => {
+                    let fill = state.node_size_norm.get(&ev.node_id).copied().unwrap_or(0.08);
+                    let rgb = size_volume_rgb(fill);
+                    let col = LinearRgba::from(Color::srgb_u8(rgb[0], rgb[1], rgb[2]));
+                    let wave = 0.88 + 0.12 * (t * 2.3 + ev.node_id as f32).sin();
+                    mat.emissive = col * ((0.85 + fill * 1.35) * wave);
+                }
+                VoxelOverlayMode::Heat => {
+                    let temp = state.node_thermal_temp.get(&ev.node_id).copied().unwrap_or(0.08);
+                    let rgb = thermal_flir_rgb(temp);
+                    let col = LinearRgba::from(Color::srgb_u8(rgb[0], rgb[1], rgb[2]));
+                    let pulse = 0.85 + 0.15 * (t * (2.2 + temp * 3.5) + ev.node_id as f32).sin().abs();
+                    mat.emissive = col * ((0.70 + temp * 2.1) * pulse);
+                }
+                VoxelOverlayMode::Standard => {
+                    if search_dirty || overlay_dirty || state.node_heat.contains_key(&ev.node_id) {
+                        mat.emissive = LinearRgba::from(ev.base_color);
+                    }
+                }
             }
         }
         for nid in cooled_nodes {
             state.node_heat.remove(&nid);
         }
         state.search_highlights_dirty = false;
+    }
+
+    // 3-pipe. Animate INTERNAL fluid volume & glow inside the fixed-diameter glass pipes!
+    // Outer glass tube diameter NEVER changes — only the internal fluid column fills, ripples & lights up!
+    let pipe_lerp = (dt * 7.0).min(1.0);
+    for (core, mut tf) in pipe_cores_q.iter_mut() {
+        let target_rad = match overlay_mode {
+            VoxelOverlayMode::Standard => 1.0_f32,
+            VoxelOverlayMode::Size => {
+                let fill = core
+                    .route_targets
+                    .iter()
+                    .filter_map(|nid| state.node_size_norm.get(nid).copied())
+                    .fold(0.05_f32, f32::max);
+                // Fills inside the fixed glass container from 0.55 trickle up to 4.45 (~85% of hollow glass bore!)
+                let slosh = 0.08 * (t * 2.5 + core.phase).sin();
+                (0.55 + fill * 3.85 + slosh).clamp(0.45, 4.65)
+            }
+            VoxelOverlayMode::Heat => {
+                let temp = core
+                    .route_targets
+                    .iter()
+                    .filter_map(|nid| state.node_thermal_temp.get(nid).copied())
+                    .fold(0.05_f32, f32::max);
+                let shimmer = 0.10 * (t * (2.0 + temp * 3.2) + core.phase).sin();
+                (0.75 + temp * 3.15 + shimmer).clamp(0.55, 4.25)
+            }
+            VoxelOverlayMode::Git => {
+                let dirty = core.route_targets.iter().any(|nid| {
+                    state
+                        .git_node_status
+                        .get(nid)
+                        .map(|&(_, tot)| tot > 0)
+                        .unwrap_or(false)
+                });
+                if dirty {
+                    3.65 + 0.12 * (t * 3.0 + core.phase).sin()
+                } else {
+                    0.45
+                }
+            }
+        };
+        let cur_x = tf.scale.x + (target_rad - tf.scale.x) * pipe_lerp;
+        if core.is_joint {
+            // Joint inner sphere radius is 0.34*r vs cylinder inner 0.27*r; keep inside 1.36*r outer glass bulb!
+            let js = (cur_x * 0.78).clamp(0.45, 3.60);
+            tf.scale = Vec3::splat(js);
+        } else {
+            tf.scale = Vec3::new(cur_x, 1.0, cur_x);
+        }
+    }
+
+    // Color-match the internal pipe fluid & make outer glass crystal-clear so the inner fluid column pops!
+    if has_overlay || overlay_dirty {
+        for pv in pipes_q.iter() {
+            match overlay_mode {
+                VoxelOverlayMode::Standard => {
+                    let lin = LinearRgba::from(pv.base_color);
+                    let glass_tint = Color::linear_rgb(
+                        0.55 + lin.red * 0.45,
+                        0.55 + lin.green * 0.45,
+                        0.55 + lin.blue * 0.45,
+                    );
+                    if let Some(cm) = materials.get_mut(&pv.core_material) {
+                        cm.base_color = Color::srgb(0.92, 0.98, 1.0);
+                        cm.emissive = lin * 2.4;
+                    }
+                    if let Some(gm) = materials.get_mut(&pv.glass_material) {
+                        gm.base_color = glass_tint;
+                        gm.alpha_mode = AlphaMode::Opaque;
+                        gm.specular_transmission = 0.88;
+                        gm.attenuation_color = pv.base_color;
+                        gm.emissive = lin * 0.22;
+                    }
+                }
+                VoxelOverlayMode::Size => {
+                    let fill = pv
+                        .route_targets
+                        .iter()
+                        .filter_map(|nid| state.node_size_norm.get(nid).copied())
+                        .fold(0.06_f32, f32::max);
+                    let rgb = size_volume_rgb(fill);
+                    let lin = LinearRgba::from(Color::srgb_u8(rgb[0], rgb[1], rgb[2]));
+                    if let Some(cm) = materials.get_mut(&pv.core_material) {
+                        cm.base_color = Color::srgb_u8(rgb[0], rgb[1], rgb[2]);
+                        cm.emissive = lin * (1.75 + fill * 1.55);
+                    }
+                    // Crystal-clear transparent outer glass cylinder so you SEE the internal liquid volume clearly!
+                    if let Some(gm) = materials.get_mut(&pv.glass_material) {
+                        gm.base_color = Color::srgba(0.82, 0.95, 1.0, 0.18);
+                        gm.alpha_mode = AlphaMode::Blend;
+                        gm.specular_transmission = 0.0;
+                        gm.emissive = LinearRgba::rgb(0.04, 0.11, 0.18);
+                    }
+                }
+                VoxelOverlayMode::Heat => {
+                    let temp = pv
+                        .route_targets
+                        .iter()
+                        .filter_map(|nid| state.node_thermal_temp.get(nid).copied())
+                        .fold(0.08_f32, f32::max);
+                    let rgb = thermal_flir_rgb(temp);
+                    let lin = LinearRgba::from(Color::srgb_u8(rgb[0], rgb[1], rgb[2]));
+                    if let Some(cm) = materials.get_mut(&pv.core_material) {
+                        cm.base_color = Color::srgb_u8(rgb[0], rgb[1], rgb[2]);
+                        cm.emissive = lin * (1.25 + temp * 2.55);
+                    }
+                    if let Some(gm) = materials.get_mut(&pv.glass_material) {
+                        gm.base_color = Color::srgba(
+                            rgb[0] as f32 / 255.0,
+                            rgb[1] as f32 / 255.0,
+                            rgb[2] as f32 / 255.0,
+                            0.22,
+                        );
+                        gm.alpha_mode = AlphaMode::Blend;
+                        gm.specular_transmission = 0.0;
+                        gm.emissive = lin * (0.12 + temp * 0.25);
+                    }
+                }
+                VoxelOverlayMode::Git => {
+                    let mut any_dirty = false;
+                    let mut all_staged = true;
+                    for nid in &pv.route_targets {
+                        if let Some(&(st, tot)) = state.git_node_status.get(nid) {
+                            if tot > 0 {
+                                any_dirty = true;
+                                if st < tot {
+                                    all_staged = false;
+                                }
+                            }
+                        }
+                    }
+                    let (rgb, cmult, galpha, gmult) = if any_dirty {
+                        let c = if all_staged { [52, 211, 153] } else { [251, 191, 36] };
+                        (c, 2.75, 0.24, 0.30)
+                    } else {
+                        ([51, 65, 85], 0.35, 0.14, 0.04)
+                    };
+                    let lin = LinearRgba::from(Color::srgb_u8(rgb[0], rgb[1], rgb[2]));
+                    if let Some(cm) = materials.get_mut(&pv.core_material) {
+                        cm.base_color = Color::srgb_u8(rgb[0], rgb[1], rgb[2]);
+                        cm.emissive = lin * cmult;
+                    }
+                    if let Some(gm) = materials.get_mut(&pv.glass_material) {
+                        gm.base_color = Color::srgba(
+                            rgb[0] as f32 / 255.0,
+                            rgb[1] as f32 / 255.0,
+                            rgb[2] as f32 / 255.0,
+                            galpha,
+                        );
+                        gm.alpha_mode = AlphaMode::Blend;
+                        gm.specular_transmission = 0.0;
+                        gm.emissive = lin * gmult;
+                    }
+                }
+            }
+        }
+    }
+
+    // 3-meniscus. Gently animate the live 3D liquid surface wave inside every voxel tank in Size view!
+    for (men, mut tf, mut vis) in meniscus_q.iter_mut() {
+        if overlay_mode == VoxelOverlayMode::Size {
+            *vis = Visibility::Visible;
+            let fill = state
+                .node_size_norm
+                .get(&men.node_id)
+                .copied()
+                .unwrap_or(0.08)
+                .clamp(0.04, 0.94);
+            // Map fill [0..1] to vertical local Y inside the cube face [-0.458..+0.458] * cube_size
+            let usable = men.cube_size * 0.916;
+            let base_y = -usable * 0.5 + usable * fill;
+            let bob = (t * 2.3 + men.phase).sin() * (men.cube_size * 0.012);
+            let tilt = (t * 1.55 + men.phase * 1.3).cos() * 0.032;
+            tf.translation.y = base_y + bob;
+            tf.rotation = Quat::from_rotation_z(tilt);
+            if let Some(mat) = materials.get_mut(&men.material) {
+                let sheen = 0.90 + 0.35 * (t * 3.0 + men.phase).sin().abs();
+                mat.emissive = LinearRgba::rgb(0.55 * sheen, 1.55 * sheen, 2.20 * sheen);
+            }
+        } else if *vis != Visibility::Hidden {
+            *vis = Visibility::Hidden;
+        }
+    }
+
+    // 3-flow. Gentle ambient current droplets inside fixed glass pipes when Size / Heat / Git mode is active
+    if has_overlay && state.tree.is_some() && state.pending_pipe_pulses.len() < 8 {
+        state.ambient_flow_timer += dt;
+        let interval = match overlay_mode {
+            VoxelOverlayMode::Size => 0.95_f32,
+            VoxelOverlayMode::Heat => 0.85_f32,
+            VoxelOverlayMode::Git => 1.15_f32,
+            VoxelOverlayMode::Standard => 99.0_f32,
+        };
+        if state.ambient_flow_timer >= interval {
+            state.ambient_flow_timer = 0.0;
+            let mut candidates: Vec<(NodeId, Vec<Vec2>, [u8; 3], f32)> = Vec::new();
+            for (&nid, wps) in &state.route_map {
+                if wps.len() < 2 {
+                    continue;
+                }
+                match overlay_mode {
+                    VoxelOverlayMode::Size => {
+                        let fill = state.node_size_norm.get(&nid).copied().unwrap_or(0.0);
+                        if fill >= 0.16 {
+                            // Tributary storage flows from child down into parent!
+                            let mut rev = wps.clone();
+                            rev.reverse();
+                            candidates.push((nid, rev, size_volume_rgb(fill), 0.55 + fill * 0.45));
+                        }
+                    }
+                    VoxelOverlayMode::Heat => {
+                        let temp = state.node_thermal_temp.get(&nid).copied().unwrap_or(0.0);
+                        if temp >= 0.45 {
+                            candidates.push((nid, wps.clone(), thermal_flir_rgb(temp), 0.55 + temp * 0.55));
+                        }
+                    }
+                    VoxelOverlayMode::Git => {
+                        if let Some(&(st, tot)) = state.git_node_status.get(&nid) {
+                            if tot > 0 {
+                                let rgb = if st == tot { [52, 211, 153] } else { [251, 191, 36] };
+                                let mut rev = wps.clone();
+                                rev.reverse();
+                                candidates.push((nid, rev, rgb, 0.72));
+                            }
+                        }
+                    }
+                    VoxelOverlayMode::Standard => {}
+                }
+            }
+            if !candidates.is_empty() {
+                let pick = ((t * 1.7) as usize) % candidates.len();
+                let (_, wps, rgb, sc) = candidates.swap_remove(pick);
+                state.pending_pipe_pulses.push(PendingPipePulse {
+                    waypoints: wps,
+                    rgb,
+                    delay: 0.0,
+                    scale_mult: sc,
+                    glow_mult: 2.4,
+                });
+            }
+        }
+    }
+
+    // 3a. Swap bespoke 3D Front-Face textures in-place whenever the 3D View Mode or overlay data changes
+    if overlay_dirty {
+        if let Some(tree) = state.tree.clone() {
+            let tag = match state.overlay_mode {
+                VoxelOverlayMode::Standard => 0u8,
+                VoxelOverlayMode::Git => 1u8,
+                VoxelOverlayMode::Size => 2u8,
+                VoxelOverlayMode::Heat => 3u8,
+            };
+            let root_bytes = tree.nodes.first().map(|n| n.total_bytes).unwrap_or(1).max(1) as f64;
+            let mut styles = HashMap::new();
+            for n in &tree.nodes {
+                let st = match state.overlay_mode {
+                    VoxelOverlayMode::Standard => crate::textures::FaceOverlayStyle::Standard,
+                    VoxelOverlayMode::Git => {
+                        let (staged, total) = state
+                            .git_node_status
+                            .get(&n.id)
+                            .copied()
+                            .unwrap_or((0, 0));
+                        let sample_files = state
+                            .git_node_files
+                            .get(&n.id)
+                            .cloned()
+                            .unwrap_or_default();
+                        crate::textures::FaceOverlayStyle::Git {
+                            staged,
+                            total,
+                            sample_files,
+                        }
+                    }
+                    VoxelOverlayMode::Size => {
+                        let fill_frac = state.node_size_norm.get(&n.id).copied().unwrap_or(0.08);
+                        let pct = ((n.total_bytes as f64 / root_bytes) * 100.0).clamp(0.0, 100.0) as f32;
+                        crate::textures::FaceOverlayStyle::Size {
+                            fill_frac,
+                            pct_of_root: pct,
+                        }
+                    }
+                    VoxelOverlayMode::Heat => {
+                        let ops = state.node_activity_ops.get(&n.id).copied().unwrap_or(0);
+                        let live_h = state.node_heat.get(&n.id).map(|&(h, _)| h).unwrap_or(0.0);
+                        let (_, age_label) = compute_folder_thermal(n.latest_mtime_ms, ops, live_h);
+                        let temp = state
+                            .node_thermal_temp
+                            .get(&n.id)
+                            .copied()
+                            .unwrap_or(0.35);
+                        crate::textures::FaceOverlayStyle::Heat {
+                            temp,
+                            ops,
+                            age_label,
+                            flir_rgb: thermal_flir_rgb(temp),
+                        }
+                    }
+                };
+                styles.insert(n.id, st);
+            }
+            tex_cache.set_overlay_styles(tag, styles, &mut images);
+            let direct_only = state.direct_only;
+            for fv in faces_q.iter() {
+                if fv.face_kind == FaceKind::Front {
+                    let new_tex = tex_cache.get_face_texture(
+                        &tree,
+                        fv.node_id,
+                        FaceKind::Front,
+                        fv.is_active,
+                        direct_only,
+                        &mut images,
+                    );
+                    if let Some(mat) = materials.get_mut(&fv.material) {
+                        mat.base_color_texture = Some(new_tex);
+                    }
+                }
+            }
+        }
+        state.overlay_dirty = false;
     }
 
     // 3b. Refresh 3D voxel face textures in-place when a live file highlight arrives (zero scene flicker!)

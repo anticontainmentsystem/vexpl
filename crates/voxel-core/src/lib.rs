@@ -9,6 +9,7 @@ pub mod scanner;
 pub mod scene;
 pub mod search;
 pub mod settings;
+pub mod terminal_runner;
 pub mod textures;
 pub mod ui;
 pub mod updater;
@@ -469,7 +470,12 @@ fn setup_camera_and_studio(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    mut images: ResMut<Assets<Image>>,
+    mut tex_cache: ResMut<VoxelTextureCache>,
 ) {
+    // Pre-warm the permanent dark architectural grid bare-voxel core material on frame 0
+    // so even during single-frame GPU texture uploads, no voxel ever blinks solid grey.
+    let _ = tex_cache.get_dark_grid_material(&mut images, &mut materials);
     commands.spawn((
         MainCamera,
         Camera {

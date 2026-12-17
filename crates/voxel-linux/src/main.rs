@@ -440,6 +440,8 @@ impl PlatformAdapter for LinuxPlatform {
 
             if let Some(p) = picked {
                 let _ = tx.send(PathBuf::from(p));
+            } else {
+                let _ = tx.send(PathBuf::new());
             }
         });
     }

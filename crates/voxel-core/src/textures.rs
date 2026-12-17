@@ -31,6 +31,27 @@ struct CacheKey {
     face: FaceKind,
     active: bool,
     direct_only: bool,
+    overlay_tag: u8,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum FaceOverlayStyle {
+    Standard,
+    Git {
+        staged: usize,
+        total: usize,
+        sample_files: Vec<String>,
+    },
+    Size {
+        fill_frac: f32,
+        pct_of_root: f32,
+    },
+    Heat {
+        temp: f32,
+        ops: u32,
+        age_label: String,
+        flir_rgb: [u8; 3],
+    },
 }
 
 pub struct FontPack {
@@ -146,6 +167,10 @@ pub struct VoxelTextureCache {
     order: VecDeque<CacheKey>,
     max_entries: usize,
     pub active_file_highlights: HashMap<NodeId, LiveFileHighlight>,
+    overlay_tag: u8,
+    overlay_styles: HashMap<NodeId, FaceOverlayStyle>,
+    dark_grid_image: Option<Handle<Image>>,
+    dark_grid_material: Option<Handle<StandardMaterial>>,
 }
 
 impl VoxelTextureCache {
@@ -155,14 +180,68 @@ impl VoxelTextureCache {
             fonts: FontPack::load_from_candidates(s, sb, m, mb),
             map: HashMap::new(),
             order: VecDeque::new(),
-            max_entries: 220,
+            max_entries: 420,
             active_file_highlights: HashMap::new(),
+            overlay_tag: 0,
+            overlay_styles: HashMap::new(),
+            dark_grid_image: None,
+            dark_grid_material: None,
         }
     }
-    pub fn clear(&mut self, images: &mut Assets<Image>) {
-        for (_, h) in self.map.drain() {
-            images.remove(&h);
+
+    pub fn current_overlay_tag(&self) -> u8 {
+        self.overlay_tag
+    }
+
+    /// Permanent, pre-cached unlit dark architectural grid material for the bare voxel core.
+    /// Never evicted — guarantees that even if a freshly rasterized face texture needs a frame
+    /// to upload on GPU, the underlying voxel body shows VEXPL's dark blueprint grid instead of blank grey.
+    pub fn get_dark_grid_material(
+        &mut self,
+        images: &mut Assets<Image>,
+        materials: &mut Assets<StandardMaterial>,
+    ) -> Handle<StandardMaterial> {
+        if let Some(ref mat) = self.dark_grid_material {
+            return mat.clone();
         }
+        let img = if let Some(ref h) = self.dark_grid_image {
+            h.clone()
+        } else {
+            let size = 256u32;
+            let mut pix = Pixmap::new(size, size).expect("dark grid fallback pixmap");
+            draw_panel_frame(&mut pix, [56, 189, 248], false, Some([51, 65, 85]));
+            let h = images.add(pixmap_to_bevy_image(&pix));
+            self.dark_grid_image = Some(h.clone());
+            h
+        };
+        let mat = materials.add(StandardMaterial {
+            base_color: Color::WHITE,
+            base_color_texture: Some(img),
+            unlit: true,
+            ..default()
+        });
+        self.dark_grid_material = Some(mat.clone());
+        mat
+    }
+
+    pub fn set_overlay_styles(
+        &mut self,
+        overlay_tag: u8,
+        styles: HashMap<NodeId, FaceOverlayStyle>,
+        _images: &mut Assets<Image>,
+    ) {
+        if self.overlay_tag == overlay_tag && self.overlay_styles == styles {
+            return;
+        }
+        self.overlay_tag = overlay_tag;
+        self.overlay_styles = styles;
+        // Drop stale cache handles without manual `images.remove` so Bevy's strong refcounting
+        // keeps GPU textures alive for any still-rendering entities until replaced (zero grey blink!).
+        self.map.retain(|k, _| k.face != FaceKind::Front);
+        self.order.retain(|k| k.face != FaceKind::Front);
+    }
+    pub fn clear(&mut self, _images: &mut Assets<Image>) {
+        self.map.clear();
         self.order.clear();
     }
 
@@ -170,20 +249,11 @@ impl VoxelTextureCache {
         &mut self,
         node_id: NodeId,
         highlight: LiveFileHighlight,
-        images: &mut Assets<Image>,
+        _images: &mut Assets<Image>,
     ) {
         self.active_file_highlights.insert(node_id, highlight);
-        let stale: Vec<CacheKey> = self
-            .map
-            .keys()
-            .filter(|k| k.node_id == node_id)
-            .cloned()
-            .collect();
-        for k in stale {
-            if let Some(h) = self.map.remove(&k) {
-                images.remove(&h);
-            }
-        }
+        self.map.retain(|k, _| k.node_id != node_id);
+        self.order.retain(|k| k.node_id != node_id);
     }
 
     pub fn get_face_texture(
@@ -201,6 +271,11 @@ impl VoxelTextureCache {
             face,
             active,
             direct_only,
+            overlay_tag: if face == FaceKind::Front {
+                self.overlay_tag
+            } else {
+                0
+            },
         };
         if let Some(h) = self.map.get(&key) {
             return h.clone();
@@ -223,7 +298,62 @@ impl VoxelTextureCache {
 
         match face {
             FaceKind::Front => {
-                draw_front_face(&mut pix, &self.fonts, node, accent, active, direct_only);
+                let style = self
+                    .overlay_styles
+                    .get(&node_id)
+                    .cloned()
+                    .unwrap_or(FaceOverlayStyle::Standard);
+                match style {
+                    FaceOverlayStyle::Standard => {
+                        draw_front_face(&mut pix, &self.fonts, node, accent, active, direct_only);
+                    }
+                    FaceOverlayStyle::Size {
+                        fill_frac,
+                        pct_of_root,
+                    } => {
+                        draw_front_face_size(
+                            &mut pix,
+                            &self.fonts,
+                            tree,
+                            node,
+                            fill_frac,
+                            pct_of_root,
+                            active,
+                        );
+                    }
+                    FaceOverlayStyle::Git {
+                        staged,
+                        total,
+                        sample_files,
+                    } => {
+                        draw_front_face_git(
+                            &mut pix,
+                            &self.fonts,
+                            node,
+                            staged,
+                            total,
+                            &sample_files,
+                            active,
+                        );
+                    }
+                    FaceOverlayStyle::Heat {
+                        temp,
+                        ops,
+                        age_label,
+                        flir_rgb,
+                    } => {
+                        draw_front_face_heat(
+                            &mut pix,
+                            &self.fonts,
+                            node,
+                            temp,
+                            ops,
+                            &age_label,
+                            flir_rgb,
+                            active,
+                        );
+                    }
+                }
             }
             FaceKind::Back => {
                 draw_back_face(&mut pix, &self.fonts, tree, node, accent, active, hl.as_ref());
@@ -249,9 +379,7 @@ impl VoxelTextureCache {
         self.order.push_back(key);
         while self.order.len() > self.max_entries {
             if let Some(old_key) = self.order.pop_front() {
-                if let Some(old_h) = self.map.remove(&old_key) {
-                    images.remove(&old_h);
-                }
+                self.map.remove(&old_key);
             }
         }
         handle
@@ -2609,5 +2737,591 @@ fn draw_bottom_face(
         Align::Left,
         [148, 163, 184],
         255,
+    );
+}
+
+/* ---------------- Straight-On View Mode Face Renderers (Liquid Volume / Git Circuit / FLIR Thermal) ---------------- */
+
+fn draw_front_face_size(
+    pix: &mut Pixmap,
+    fonts: &FontPack,
+    tree: &ScannedTree,
+    node: &FolderNode,
+    fill_frac: f32,
+    pct_of_root: f32,
+    active: bool,
+) {
+    let s = pix.width() as f32;
+    let aqua_bright = [165u8, 243, 252];
+
+    // Crystal-clear hollow dark glass tank backdrop (empty air space above the liquid!)
+    pix.fill(rgba(5, 10, 18, 255));
+    let pad = s * 0.036;
+    let tank_x = pad;
+    let tank_y = pad;
+    let tank_w = s - pad * 2.0;
+    let tank_h = s - pad * 2.0;
+
+    // Subtle glass vertical reflection streaks on the empty tank walls
+    fill_rrect(pix, tank_x + s * 0.02, tank_y, s * 0.04, tank_h, 0.0, rgba(186, 230, 253, 12));
+    fill_rrect(pix, tank_x + tank_w - s * 0.07, tank_y, s * 0.02, tank_h, 0.0, rgba(186, 230, 253, 10));
+
+    // Vivid luminous aqua-blue LIQUID VOLUME filling from the bottom up to fill_frac!
+    let clamped_fill = fill_frac.clamp(0.05, 0.94);
+    let liq_h = tank_h * clamped_fill;
+    let liq_top = tank_y + tank_h - liq_h;
+
+    if let Some(shader) = LinearGradient::new(
+        Point::from_xy(0.0, liq_top),
+        Point::from_xy(0.0, tank_y + tank_h),
+        vec![
+            GradientStop::new(0.0, rgba(103, 232, 249, 235)),
+            GradientStop::new(0.18, rgba(14, 185, 233, 225)),
+            GradientStop::new(0.65, rgba(2, 118, 188, 235)),
+            GradientStop::new(1.0, rgba(7, 64, 128, 250)),
+        ],
+        SpreadMode::Pad,
+        SkTransform::identity(),
+    ) {
+        let mut paint = Paint::default();
+        paint.shader = shader;
+        if let Some(rect) = Rect::from_xywh(tank_x, liq_top, tank_w, liq_h) {
+            pix.fill_rect(rect, &paint, SkTransform::identity(), None);
+        }
+    }
+
+    // Subtle underwater caustic bubbles inside the liquid body
+    let bubble_seeds: &[(f32, f32, f32)] = &[
+        (0.18, 0.22, 0.014),
+        (0.34, 0.62, 0.010),
+        (0.58, 0.36, 0.016),
+        (0.76, 0.74, 0.011),
+        (0.84, 0.28, 0.009),
+        (0.45, 0.80, 0.013),
+    ];
+    for &(bx_f, by_f, br_f) in bubble_seeds {
+        let by = liq_top + liq_h * by_f;
+        if by > liq_top + s * 0.03 && by < tank_y + tank_h - s * 0.03 {
+            let bx = tank_x + tank_w * bx_f;
+            fill_circle(pix, bx, by, s * br_f, rgba(224, 248, 255, 62));
+        }
+    }
+
+    // Bright glowing wave crest meniscus at the liquid surface
+    let mut pb = PathBuilder::new();
+    let steps = 32usize;
+    for i in 0..=steps {
+        let u = i as f32 / steps as f32;
+        let wx = tank_x + u * tank_w;
+        let wy = liq_top + (u * std::f32::consts::TAU * 2.0).sin() * (s * 0.010);
+        if i == 0 {
+            pb.move_to(wx, wy);
+        } else {
+            pb.line_to(wx, wy);
+        }
+    }
+    if let Some(path) = pb.finish() {
+        let mut paint = Paint::default();
+        paint.set_color(rgba(224, 252, 255, 250));
+        paint.anti_alias = true;
+        let stroke = Stroke {
+            width: s * 0.009,
+            ..Stroke::default()
+        };
+        pix.stroke_path(&path, &paint, &stroke, SkTransform::identity(), None);
+    }
+
+    // Calibrated tank graduation ticks on left & right walls (25% / 50% / 75%)
+    for pct_mark in [0.25_f32, 0.50, 0.75] {
+        let my = tank_y + tank_h * (1.0 - pct_mark);
+        draw_line(
+            pix,
+            tank_x + tank_w - s * 0.065,
+            my,
+            tank_x + tank_w - s * 0.012,
+            my,
+            s * 0.004,
+            rgba(224, 242, 254, 185),
+        );
+        draw_line(
+            pix,
+            tank_x + s * 0.012,
+            my,
+            tank_x + s * 0.045,
+            my,
+            s * 0.003,
+            rgba(224, 242, 254, 130),
+        );
+    }
+
+    // Outer glass container frame
+    stroke_rrect(
+        pix,
+        tank_x,
+        tank_y,
+        tank_w,
+        tank_h,
+        0.0,
+        if active { s * 0.010 } else { s * 0.006 },
+        rgb_a(aqua_bright, if active { 235 } else { 145 }),
+    );
+
+    // Compact dark glass header pill at top (leaves the entire liquid volume unobstructed!)
+    let x_pad = s * 0.068;
+    let inner_w = s - x_pad * 2.0;
+    fill_rrect(pix, x_pad - s * 0.01, s * 0.055, inner_w + s * 0.02, s * 0.175, 0.0, rgba(5, 11, 22, 185));
+    draw_eyebrow(
+        pix,
+        fonts,
+        "VOLUME TANK",
+        &format!("{:.1}% OF ROOT", pct_of_root),
+        aqua_bright,
+    );
+    draw_text(
+        pix,
+        &fonts.sans_bold,
+        s * 0.064,
+        &truncate_str(&node.name, 20),
+        x_pad,
+        s * 0.132,
+        Align::Left,
+        [248, 250, 252],
+        255,
+    );
+
+    // Crisp center size readout with subtle dark halo so it stays razor-sharp over both empty glass & bright liquid
+    draw_text(
+        pix,
+        &fonts.mono_bold,
+        s * 0.132,
+        &format_bytes(node.total_bytes),
+        s * 0.5 + 2.0,
+        s * 0.345 + 2.0,
+        Align::Center,
+        [4, 10, 20],
+        220,
+    );
+    draw_text(
+        pix,
+        &fonts.mono_bold,
+        s * 0.132,
+        &format_bytes(node.total_bytes),
+        s * 0.5,
+        s * 0.345,
+        Align::Center,
+        [248, 252, 255],
+        255,
+    );
+    draw_text(
+        pix,
+        &fonts.mono_bold,
+        s * 0.032,
+        &format!(
+            "{} files · {} folders",
+            format_number(node.total_file_count),
+            format_number(node.children.len() as u64)
+        ),
+        s * 0.5,
+        s * 0.505,
+        Align::Center,
+        [224, 248, 255],
+        245,
+    );
+
+    // Compact bottom subfolder readout strip
+    let mut kids: Vec<(&str, u64)> = node
+        .children
+        .iter()
+        .map(|&cid| {
+            let cn = tree.node(cid);
+            (cn.name.as_str(), cn.total_bytes)
+        })
+        .collect();
+    kids.sort_by(|a, b| b.1.cmp(&a.1));
+    if !kids.is_empty() {
+        let strip_y = s * 0.65;
+        fill_rrect(pix, x_pad - s * 0.01, strip_y, inner_w + s * 0.02, s * 0.265, 0.0, rgba(5, 11, 22, 160));
+        for (idx, (cname, cbytes)) in kids.into_iter().take(3).enumerate() {
+            let ry = strip_y + s * 0.024 + idx as f32 * (s * 0.078);
+            draw_text(
+                pix,
+                &fonts.mono,
+                s * 0.028,
+                &truncate_str(cname, 18),
+                x_pad + s * 0.01,
+                ry,
+                Align::Left,
+                [241, 245, 249],
+                250,
+            );
+            draw_text(
+                pix,
+                &fonts.mono_bold,
+                s * 0.027,
+                &format_bytes(cbytes),
+                s - x_pad - s * 0.01,
+                ry,
+                Align::Right,
+                aqua_bright,
+                255,
+            );
+        }
+    }
+}
+
+fn draw_front_face_git(
+    pix: &mut Pixmap,
+    fonts: &FontPack,
+    node: &FolderNode,
+    staged: usize,
+    total: usize,
+    sample_files: &[String],
+    active: bool,
+) {
+    let s = pix.width() as f32;
+    let dirty = total > 0;
+    let accent = if !dirty {
+        [71, 85, 105] // Quiet blueprint slate for clean folders
+    } else if staged == total {
+        [52, 211, 153] // Luminous emerald for staged-only
+    } else {
+        [251, 191, 36] // Vivid amber for modified/untracked
+    };
+    draw_panel_frame(pix, accent, active && dirty, Some(accent));
+
+    // Soft full-face status wash on dirty/staged folders so they pop straight-on
+    if dirty {
+        let pad = s * 0.04;
+        fill_rrect(
+            pix,
+            pad,
+            pad,
+            s - pad * 2.0,
+            s - pad * 2.0,
+            0.0,
+            rgba(accent[0], accent[1], accent[2], 24),
+        );
+    }
+
+    draw_eyebrow(
+        pix,
+        fonts,
+        "GIT CHANGE CIRCUIT",
+        if !dirty {
+            "CLEAN"
+        } else if staged == total {
+            "STAGED"
+        } else {
+            "MODIFIED"
+        },
+        accent,
+    );
+
+    let pad = s * 0.068;
+    let inner_w = s - pad * 2.0;
+    draw_text(
+        pix,
+        &fonts.sans_bold,
+        s * 0.068,
+        &truncate_str(&node.name, 20),
+        pad,
+        s * 0.145,
+        Align::Left,
+        if dirty { [248, 250, 252] } else { [120, 136, 158] },
+        255,
+    );
+
+    if dirty {
+        let unstaged = total.saturating_sub(staged);
+        let hero_y = s * 0.255;
+        let hero_h = s * 0.245;
+        fill_rrect(pix, pad, hero_y, inner_w, hero_h, 0.0, rgba(9, 14, 24, 195));
+        stroke_rrect(pix, pad, hero_y, inner_w, hero_h, 0.0, s * 0.0045, rgb_a(accent, 235));
+        draw_text(
+            pix,
+            &fonts.mono_bold,
+            s * 0.125,
+            &format!("{total}"),
+            s * 0.5,
+            hero_y + s * 0.018,
+            Align::Center,
+            accent,
+            255,
+        );
+        draw_text(
+            pix,
+            &fonts.mono_bold,
+            s * 0.030,
+            &format!("STAGED: {staged}   ·   MODIFIED / NEW: {unstaged}"),
+            s * 0.5,
+            hero_y + s * 0.175,
+            Align::Center,
+            [241, 245, 249],
+            245,
+        );
+
+        // Actual changed filenames right on the cube face
+        let list_y = s * 0.55;
+        draw_text(
+            pix,
+            &fonts.mono_bold,
+            s * 0.024,
+            "CHANGED FILES IN THIS BRANCH",
+            pad,
+            list_y,
+            Align::Left,
+            [203, 213, 225],
+            235,
+        );
+        for (idx, fname) in sample_files.iter().take(5).enumerate() {
+            let ry = list_y + s * 0.048 + idx as f32 * (s * 0.062);
+            draw_text(
+                pix,
+                &fonts.mono,
+                s * 0.026,
+                &format!("▸ {}", truncate_str(fname, 28)),
+                pad,
+                ry,
+                Align::Left,
+                accent,
+                250,
+            );
+        }
+    } else {
+        let hero_y = s * 0.34;
+        let hero_h = s * 0.26;
+        fill_rrect(pix, pad, hero_y, inner_w, hero_h, 0.0, rgba(8, 13, 22, 190));
+        stroke_rrect(pix, pad, hero_y, inner_w, hero_h, 0.0, s * 0.0025, rgba(71, 85, 105, 110));
+        draw_text(
+            pix,
+            &fonts.mono_bold,
+            s * 0.088,
+            "CLEAN",
+            s * 0.5,
+            hero_y + s * 0.065,
+            Align::Center,
+            [100, 116, 139],
+            205,
+        );
+        draw_text(
+            pix,
+            &fonts.mono,
+            s * 0.026,
+            "No uncommitted changes here",
+            s * 0.5,
+            hero_y + s * 0.185,
+            Align::Center,
+            [100, 116, 139],
+            180,
+        );
+    }
+}
+
+fn draw_front_face_heat(
+    pix: &mut Pixmap,
+    fonts: &FontPack,
+    node: &FolderNode,
+    temp: f32,
+    ops: u32,
+    age_label: &str,
+    flir_rgb: [u8; 3],
+    active: bool,
+) {
+    let s = pix.width() as f32;
+    let t = temp.clamp(0.0, 1.0);
+    let pad = s * 0.036;
+    let cx = s * 0.5;
+    let cy = s * 0.52;
+
+    // 1. Deep cold infrared base canvas
+    pix.fill(rgba(6, 10, 32, 255));
+
+    // 2. TRUE MULTI-COLOR FLIR INFRARED THERMAL FIELD (actual thermal camera color bands!)
+    let stops = if t >= 0.72 {
+        // Blazing Hotspot: Incandescent White-Yellow core -> Orange -> Hot Crimson-Magenta -> Purple -> Cold Indigo rim
+        vec![
+            GradientStop::new(0.00, rgba(255, 252, 210, 255)),
+            GradientStop::new(0.18, rgba(253, 224, 71, 255)),
+            GradientStop::new(0.38, rgba(249, 115, 22, 250)),
+            GradientStop::new(0.60, rgba(220, 38, 108, 240)),
+            GradientStop::new(0.80, rgba(109, 40, 217, 235)),
+            GradientStop::new(1.00, rgba(23, 37, 115, 255)),
+        ]
+    } else if t >= 0.38 {
+        // Warm Thermal Region: Thermal Orange-Pink core -> Hot Magenta -> Royal Purple -> Deep Infrared Blue rim
+        vec![
+            GradientStop::new(0.00, rgba(251, 146, 60, 245)),
+            GradientStop::new(0.28, rgba(225, 29, 110, 240)),
+            GradientStop::new(0.58, rgba(126, 34, 206, 235)),
+            GradientStop::new(0.84, rgba(37, 62, 178, 240)),
+            GradientStop::new(1.00, rgba(14, 24, 72, 255)),
+        ]
+    } else {
+        // Cold / Frozen Region: Cool Cyan-Blue faint center -> Deep Navy Indigo -> Dark Midnight Cold
+        vec![
+            GradientStop::new(0.00, rgba(56, 118, 238, 215)),
+            GradientStop::new(0.42, rgba(29, 64, 176, 220)),
+            GradientStop::new(0.78, rgba(16, 28, 96, 240)),
+            GradientStop::new(1.00, rgba(7, 12, 42, 255)),
+        ]
+    };
+
+    if let Some(shader) = RadialGradient::new(
+        Point::from_xy(cx, cy),
+        Point::from_xy(cx, cy),
+        s * (0.48 + t * 0.24),
+        stops,
+        SpreadMode::Pad,
+        SkTransform::identity(),
+    ) {
+        let mut paint = Paint::default();
+        paint.shader = shader;
+        if let Some(rect) = Rect::from_xywh(pad, pad, s - pad * 2.0, s - pad * 2.0) {
+            pix.fill_rect(rect, &paint, SkTransform::identity(), None);
+        }
+    }
+
+    // Secondary organic thermal lobe offset slightly for authentic thermal-camera blob look
+    if t >= 0.35 {
+        let lx = s * (0.34 + ((node.id as f32 * 0.37).sin().abs()) * 0.32);
+        let ly = s * (0.38 + ((node.id as f32 * 0.61).cos().abs()) * 0.26);
+        let lobe_stops = if t >= 0.72 {
+            vec![
+                GradientStop::new(0.0, rgba(254, 249, 195, 165)),
+                GradientStop::new(0.45, rgba(249, 115, 22, 105)),
+                GradientStop::new(1.0, rgba(219, 39, 119, 0)),
+            ]
+        } else {
+            vec![
+                GradientStop::new(0.0, rgba(244, 114, 182, 130)),
+                GradientStop::new(0.55, rgba(147, 51, 234, 70)),
+                GradientStop::new(1.0, rgba(30, 58, 138, 0)),
+            ]
+        };
+        if let Some(shader) = RadialGradient::new(
+            Point::from_xy(lx, ly),
+            Point::from_xy(lx, ly),
+            s * 0.30,
+            lobe_stops,
+            SpreadMode::Pad,
+            SkTransform::identity(),
+        ) {
+            let mut paint = Paint::default();
+            paint.shader = shader;
+            if let Some(rect) = Rect::from_xywh(pad, pad, s - pad * 2.0, s - pad * 2.0) {
+                pix.fill_rect(rect, &paint, SkTransform::identity(), None);
+            }
+        }
+    }
+
+    // Crisp thermal isotherm contour rings (like a real FLIR topographic heat lens)
+    for r_mult in [0.16_f32, 0.28, 0.40] {
+        if let Some(circle) = PathBuilder::from_circle(cx, cy, s * r_mult) {
+            let mut paint = Paint::default();
+            paint.set_color(rgba(255, 255, 255, if t > 0.5 { 68 } else { 36 }));
+            paint.anti_alias = true;
+            let stroke = Stroke {
+                width: s * 0.003,
+                ..Stroke::default()
+            };
+            pix.stroke_path(&circle, &paint, &stroke, SkTransform::identity(), None);
+        }
+    }
+
+    // Outer glowing thermal bezel
+    stroke_rrect(
+        pix,
+        pad,
+        pad,
+        s - pad * 2.0,
+        s - pad * 2.0,
+        0.0,
+        if active { s * 0.011 } else { s * 0.006 },
+        rgb_a(flir_rgb, if active { 255 } else { 205 }),
+    );
+
+    let tier_label = if ops > 0 && t >= 0.85 {
+        "WHITE-HOT"
+    } else if t >= 0.72 {
+        "HOT"
+    } else if t >= 0.38 {
+        "WARM"
+    } else {
+        "COLD"
+    };
+
+    // Slim top header bar (keeps the entire thermal blob center completely open and visible!)
+    let x_pad = s * 0.068;
+    let inner_w = s - x_pad * 2.0;
+    fill_rrect(pix, x_pad - s * 0.01, s * 0.055, inner_w + s * 0.02, s * 0.172, 0.0, rgba(6, 8, 22, 165));
+    draw_eyebrow(pix, fonts, "THERMAL FLIR", tier_label, [254, 249, 235]);
+    draw_text(
+        pix,
+        &fonts.sans_bold,
+        s * 0.064,
+        &truncate_str(&node.name, 20),
+        x_pad,
+        s * 0.132,
+        Align::Left,
+        [248, 250, 252],
+        255,
+    );
+
+    // Floating high-contrast shadow text right over the thermal core (NO big black rectangle covering the heatmap!)
+    let hero_txt = if ops > 0 {
+        format!("{ops} LIVE")
+    } else {
+        age_label.to_string()
+    };
+    draw_text(
+        pix,
+        &fonts.mono_bold,
+        s * 0.118,
+        &hero_txt,
+        cx + 2.5,
+        s * 0.43 + 2.5,
+        Align::Center,
+        [8, 6, 18],
+        235,
+    );
+    draw_text(
+        pix,
+        &fonts.mono_bold,
+        s * 0.118,
+        &hero_txt,
+        cx,
+        s * 0.43,
+        Align::Center,
+        [255, 255, 255],
+        255,
+    );
+
+    // Slim bottom telemetry strip
+    fill_rrect(pix, x_pad - s * 0.01, s * 0.77, inner_w + s * 0.02, s * 0.145, 0.0, rgba(6, 8, 22, 170));
+    draw_text(
+        pix,
+        &fonts.mono_bold,
+        s * 0.029,
+        &format!("Modified: {age_label}  ·  Live ops: {ops}"),
+        cx,
+        s * 0.798,
+        Align::Center,
+        [248, 250, 252],
+        245,
+    );
+    draw_text(
+        pix,
+        &fonts.mono,
+        s * 0.025,
+        &format!(
+            "{} files  ·  {}",
+            format_number(node.total_file_count),
+            format_bytes(node.total_bytes)
+        ),
+        cx,
+        s * 0.855,
+        Align::Center,
+        [203, 213, 225],
+        230,
     );
 }

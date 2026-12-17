@@ -398,9 +398,9 @@ pub(super) fn execute_action(
             );
             state.status_toast = Some((
                 if state.follow_ai_camera {
-                    "⌖ Follow AI Camera: ON (rides pipes to live activity)".into()
+                    "Follow AI Camera: ON (rides pipes to live activity)".into()
                 } else {
-                    "⌖ Follow AI Camera: OFF".into()
+                    "Follow AI Camera: OFF".into()
                 },
                 now,
                 false,

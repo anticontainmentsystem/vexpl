@@ -85,7 +85,7 @@ pub(super) fn render_right_widgets_panel(
                     {
                         ui.show_notifications = !ui.show_notifications;
                     }
-                    if t.selectable_label(ui.minimap_pinned, "⌖ Map").clicked() {
+                    if t.selectable_label(ui.minimap_pinned, "Map").clicked() {
                         ui.minimap_pinned = !ui.minimap_pinned;
                         if ui.minimap_pinned {
                             ui.minimap_dock = MinimapDock::Right;
@@ -331,7 +331,7 @@ pub(super) fn render_right_widgets_panel(
                                             });
                                             card.add_space(4.0);
                                             if card
-                                                .checkbox(&mut state.follow_ai_camera, "⌖ Follow AI Camera")
+                                                .checkbox(&mut state.follow_ai_camera, "Follow AI Camera")
                                                 .on_hover_text("Follow AI file edits, creates, deletes, and reads across folders")
                                                 .changed()
                                             {
@@ -551,7 +551,7 @@ pub(super) fn render_right_widgets_panel(
                                                     egui::RichText::new("⋮⋮ ● PANNING")
                                                         .color(c32(56, 189, 248, 255))
                                                 } else {
-                                                    egui::RichText::new("⋮⋮ ⌖ PAN MAP")
+                                                    egui::RichText::new("⋮⋮ PAN MAP")
                                                         .color(c32(56, 189, 248, 255))
                                                 };
                                                 let grip = h

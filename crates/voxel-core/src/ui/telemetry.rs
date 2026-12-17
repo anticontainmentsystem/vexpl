@@ -11,15 +11,26 @@ pub(super) fn render_callouts_and_telemetry_console(
     pending_set_root: &mut Option<PathBuf>,
 ) -> bool {
     let mut pointer_in_telemetry = false;
+    // Compute the unobstructed 3D viewport safe rectangle so floating 3D badges NEVER overlap panels or sidebars!
+    let screen = ctx.screen_rect();
+    let safe_left = screen.left() + if ui.drawer_open { ui.left_panel_width + 18.0 } else { 14.0 };
+    let safe_right = screen.right() - if ui.right_panel_open { ui.right_panel_width + 18.0 } else { 14.0 };
+    let safe_top = screen.top() + 86.0;
+    let safe_bot = screen.bottom() - 68.0;
+
     /* ---------------- 6a. FLOATING 3D SEARCH HIT BADGES ABOVE MATCHING VOXELS ---------------- */
     if !state.projected_search_badges.is_empty() && !modal_open {
         let badges = state.projected_search_badges.clone();
         for (nid, cnt, sp, rgb) in badges {
-            let pos = egui::pos2((sp.x - 32.0).max(8.0), (sp.y - 24.0).max(64.0));
+            let pos = egui::pos2(sp.x - 32.0, sp.y - 24.0);
+            if pos.x < safe_left || pos.x + 68.0 > safe_right || pos.y < safe_top || pos.y + 22.0 > safe_bot {
+                continue;
+            }
             egui::Area::new(egui::Id::new(("voxel_search_badge", nid)))
                 .fixed_pos(pos)
-                .order(egui::Order::Foreground)
+                .order(egui::Order::Background)
                 .show(ctx, |area| {
+                    area.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                     let resp = egui::Frame::NONE
                         .fill(c32(8, 22, 32, 232))
                         .corner_radius(egui::CornerRadius::ZERO)
@@ -56,17 +67,27 @@ pub(super) fn render_callouts_and_telemetry_console(
         for c in &callouts {
             if c.on_screen {
                 let stack_idx = *stack_per_node.entry(c.node_id).or_insert(0);
+                let pos = egui::pos2(
+                    c.screen_pos.x - 86.0,
+                    c.screen_pos.y - 34.0 - (stack_idx as f32) * 32.0,
+                );
+                // Keep callouts strictly inside the open 3D viewport safe area so they never overlap drawers!
+                if pos.x < safe_left
+                    || pos.x + 172.0 > safe_right
+                    || pos.y < safe_top
+                    || pos.y + 28.0 > safe_bot
+                {
+                    off_screen_items.push(c.clone());
+                    continue;
+                }
                 *stack_per_node.entry(c.node_id).or_insert(0) += 1;
                 let a = (c.alpha * 245.0).clamp(40.0, 245.0) as u8;
                 let border_a = (c.alpha * 230.0).clamp(40.0, 230.0) as u8;
-                let pos = egui::pos2(
-                    (c.screen_pos.x - 86.0).max(8.0),
-                    (c.screen_pos.y - 34.0 - (stack_idx as f32) * 32.0).max(66.0),
-                );
                 egui::Area::new(egui::Id::new(("voxel_callout", c.node_id, stack_idx)))
                     .fixed_pos(pos)
-                    .order(egui::Order::Foreground)
+                    .order(egui::Order::Background)
                     .show(ctx, |area| {
+                        area.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                         let fill_col = if c.is_alert {
                             c32(45, 10, 14, a)
                         } else {
@@ -114,35 +135,43 @@ pub(super) fn render_callouts_and_telemetry_console(
             }
         }
 
-        // Off-screen clickable edge radar pills (so you never miss AI work in another branch!)
+        // Off-screen clickable edge radar pills (clean single-line pills, never squished!)
         if !off_screen_items.is_empty() || !state.out_of_root_events.is_empty() {
-            let left_offset = if ui.drawer_open { 408.0 } else { 14.0 };
+            let left_offset = if ui.drawer_open {
+                ui.left_panel_width + 14.0
+            } else {
+                14.0
+            };
             let out_of_root = state.out_of_root_events.clone();
             egui::Area::new(egui::Id::new("offscreen_activity_radar"))
-                .anchor(egui::Align2::LEFT_TOP, [left_offset, 78.0])
-                .order(egui::Order::Foreground)
+                .anchor(egui::Align2::LEFT_TOP, [left_offset, 86.0])
+                .order(egui::Order::Middle)
                 .show(ctx, |area| {
-                    for c in off_screen_items.iter().take(4) {
+                    area.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                    area.spacing_mut().item_spacing = egui::vec2(0.0, 5.0);
+                    for c in off_screen_items.iter().take(3) {
                         let btn = egui::Button::new(
                             egui::RichText::new(format!(
-                                "[{}] {} {} ({}) →",
+                                " [{}] {} {} ({}) → ",
                                 c.callsign,
                                 c.action_label,
-                                truncate_str(&c.file_label, 18),
-                                truncate_str(&c.node_name, 14)
+                                truncate_str(&c.file_label, 22),
+                                truncate_str(&c.node_name, 16)
                             ))
                             .monospace()
-                            .size(9.8)
+                            .size(10.0)
                             .color(c32(c.rgb[0], c.rgb[1], c.rgb[2], 255)),
                         )
+                        .wrap_mode(egui::TextWrapMode::Extend)
+                        .min_size(egui::vec2(0.0, 22.0))
                         .fill(if c.is_alert {
-                            c32(50, 12, 16, 236)
+                            c32(50, 12, 16, 238)
                         } else {
-                            c32(9, 15, 27, 232)
+                            c32(9, 15, 27, 236)
                         })
                         .stroke(egui::Stroke::new(
                             1.0_f32,
-                            c32(c.rgb[0], c.rgb[1], c.rgb[2], 195),
+                            c32(c.rgb[0], c.rgb[1], c.rgb[2], 205),
                         ));
                         if area
                             .add(btn)
@@ -151,24 +180,25 @@ pub(super) fn render_callouts_and_telemetry_console(
                         {
                             *pending_nav = Some(c.node_id);
                         }
-                        area.add_space(3.0);
                     }
-                    for o in out_of_root.iter().take(3) {
+                    for o in out_of_root.iter().take(2) {
                         let btn = egui::Button::new(
                             egui::RichText::new(format!(
-                                "[{}] {} {} (outside root) · Open →",
+                                " [{}] {} {} (outside root) · Open → ",
                                 o.callsign,
                                 o.action_label,
-                                truncate_str(&o.file_label, 20),
+                                truncate_str(&o.file_label, 22),
                             ))
                             .monospace()
-                            .size(9.8)
+                            .size(10.0)
                             .color(c32(o.rgb[0], o.rgb[1], o.rgb[2], 255)),
                         )
-                        .fill(c32(16, 14, 30, 236))
+                        .wrap_mode(egui::TextWrapMode::Extend)
+                        .min_size(egui::vec2(0.0, 22.0))
+                        .fill(c32(16, 14, 30, 238))
                         .stroke(egui::Stroke::new(
                             1.0_f32,
-                            c32(o.rgb[0], o.rgb[1], o.rgb[2], 195),
+                            c32(o.rgb[0], o.rgb[1], o.rgb[2], 205),
                         ));
                         if area
                             .add(btn)
@@ -182,33 +212,40 @@ pub(super) fn render_callouts_and_telemetry_console(
                                 *pending_set_root = Some(o.folder_path.clone());
                             }
                         }
-                        area.add_space(3.0);
                     }
                 });
         }
     } else if !state.out_of_root_events.is_empty() && !modal_open {
-        let left_offset = if ui.drawer_open { 408.0 } else { 14.0 };
+        let left_offset = if ui.drawer_open {
+            ui.left_panel_width + 14.0
+        } else {
+            14.0
+        };
         let out_of_root = state.out_of_root_events.clone();
         egui::Area::new(egui::Id::new("out_of_root_activity_radar"))
-            .anchor(egui::Align2::LEFT_TOP, [left_offset, 78.0])
-            .order(egui::Order::Foreground)
+            .anchor(egui::Align2::LEFT_TOP, [left_offset, 86.0])
+            .order(egui::Order::Middle)
             .show(ctx, |area| {
-                for o in out_of_root.iter().take(3) {
+                area.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                area.spacing_mut().item_spacing = egui::vec2(0.0, 5.0);
+                for o in out_of_root.iter().take(2) {
                     let btn = egui::Button::new(
                         egui::RichText::new(format!(
-                            "[{}] {} {} (outside root) · Open →",
+                            " [{}] {} {} (outside root) · Open → ",
                             o.callsign,
                             o.action_label,
-                            truncate_str(&o.file_label, 20),
+                            truncate_str(&o.file_label, 22),
                         ))
                         .monospace()
-                        .size(9.8)
+                        .size(10.0)
                         .color(c32(o.rgb[0], o.rgb[1], o.rgb[2], 255)),
                     )
-                    .fill(c32(16, 14, 30, 236))
+                    .wrap_mode(egui::TextWrapMode::Extend)
+                    .min_size(egui::vec2(0.0, 22.0))
+                    .fill(c32(16, 14, 30, 238))
                     .stroke(egui::Stroke::new(
                         1.0_f32,
-                        c32(o.rgb[0], o.rgb[1], o.rgb[2], 195),
+                        c32(o.rgb[0], o.rgb[1], o.rgb[2], 205),
                     ));
                     if area
                         .add(btn)
@@ -222,14 +259,17 @@ pub(super) fn render_callouts_and_telemetry_console(
                             *pending_set_root = Some(o.folder_path.clone());
                         }
                     }
-                    area.add_space(3.0);
                 }
             });
     }
 
     /* ---------------- 6c. VEXPL-OWNED LIVE TELEMETRY TERMINAL WIDGET ---------------- */
     if ui.show_telemetry_terminal {
-        let left_x = if ui.drawer_open { 406.0 } else { 14.0 };
+        let left_x = if ui.drawer_open {
+            ui.left_panel_width + 14.0
+        } else {
+            14.0
+        };
         let term_resp = egui::Area::new(egui::Id::new("vexpl_live_telemetry_terminal"))
             .anchor(egui::Align2::LEFT_BOTTOM, [left_x, -58.0])
             .order(egui::Order::Middle)
@@ -276,6 +316,8 @@ pub(super) fn render_callouts_and_telemetry_console(
                                 }
                                 if r.small_button("Clear").clicked() {
                                     state.telemetry_lines.clear();
+                                }
+                                if r.small_button(if state.telemetry_paused { "Resume" } else { "Pause" }).clicked() {
                                     state.telemetry_paused = !state.telemetry_paused;
                                 }
                             });

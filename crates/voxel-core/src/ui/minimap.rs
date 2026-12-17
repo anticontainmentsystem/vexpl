@@ -15,7 +15,12 @@ pub(super) fn render_pan_minimap(
     let edge_pad = 14.0_f32;
     let snap_threshold = 42.0_f32;
 
-    let min_x_screen = screen.left() + if ui.drawer_open { 408.0 } else { edge_pad };
+    let min_x_screen = screen.left()
+        + if ui.drawer_open {
+            ui.left_panel_width + 14.0
+        } else {
+            edge_pad
+        };
     let max_x_screen = (screen.right() - edge_pad - win_w).max(min_x_screen);
     let min_y_screen = screen.top() + 82.0;
     let max_y_screen = (screen.bottom() - win_h - 14.0).max(min_y_screen);
@@ -387,24 +392,69 @@ pub(super) fn render_minimap_canvas_and_footer(
                             }
                         }
 
+                        // Overlay color overrides (Git / Size / Heat) for Pan Minimap tiles
+                        let overlay_mode = state.overlay_mode;
+                        let git_stat = state.git_node_status.get(&n.node_id).copied();
+                        let overlay_rgb: Option<[u8; 3]> = match overlay_mode {
+                            crate::scene::VoxelOverlayMode::Git => git_stat.and_then(|(st, tot)| {
+                                if tot == 0 {
+                                    None
+                                } else if st == tot {
+                                    Some([52, 211, 153])
+                                } else {
+                                    Some([251, 191, 36])
+                                }
+                            }),
+                            crate::scene::VoxelOverlayMode::Size => {
+                                let fill = state
+                                    .node_size_norm
+                                    .get(&n.node_id)
+                                    .copied()
+                                    .unwrap_or(0.08);
+                                Some(crate::scene::size_volume_rgb(fill))
+                            }
+                            crate::scene::VoxelOverlayMode::Heat => {
+                                let temp = state
+                                    .node_thermal_temp
+                                    .get(&n.node_id)
+                                    .copied()
+                                    .unwrap_or(0.08);
+                                Some(crate::scene::thermal_flir_rgb(temp))
+                            }
+                            crate::scene::VoxelOverlayMode::Standard => None,
+                        };
+
                         // Dark voxel cube interior + colored top accent strip + crisp border
                         let bg = if search_hits > 0 {
                             c32(10, 44, 58, 250)
+                        } else if let Some(orgb) = overlay_rgb {
+                            c32(
+                                (orgb[0] / 5).max(10),
+                                (orgb[1] / 5).max(14),
+                                (orgb[2] / 5).max(20),
+                                245,
+                            )
                         } else if n.is_active {
                             c32(12, 42, 68, 245)
                         } else if is_hovered {
                             c32(22, 34, 58, 248)
-                        } else if has_any_search && !is_search_anc {
-                            c32(8, 12, 22, 185)
+                        } else if (has_any_search && !is_search_anc)
+                            || overlay_mode != crate::scene::VoxelOverlayMode::Standard
+                        {
+                            c32(8, 12, 22, 195)
                         } else {
                             c32(11, 18, 34, 242)
                         };
                         let accent_col = if search_hits > 0 {
                             c32(srgb[0], srgb[1], srgb[2], 255)
+                        } else if let Some(orgb) = overlay_rgb {
+                            c32(orgb[0], orgb[1], orgb[2], 255)
                         } else if n.is_active {
                             c32(56, 189, 248, 255)
-                        } else if has_any_search && !is_search_anc {
-                            c32(n.rgb[0], n.rgb[1], n.rgb[2], 110)
+                        } else if (has_any_search && !is_search_anc)
+                            || overlay_mode != crate::scene::VoxelOverlayMode::Standard
+                        {
+                            c32(n.rgb[0], n.rgb[1], n.rgb[2], 95)
                         } else {
                             c32(n.rgb[0], n.rgb[1], n.rgb[2], 235)
                         };
@@ -478,6 +528,22 @@ pub(super) fn render_minimap_canvas_and_footer(
                             );
                         }
                         let mut dot_x = nrect.right() - 4.0;
+                        // Subtle Git dirty/staged indicator dot even in Standard view
+                        if let Some((st, tot)) = git_stat {
+                            if tot > 0 {
+                                let grgb = if st == tot { [52, 211, 153] } else { [251, 191, 36] };
+                                let drect = egui::Rect::from_center_size(
+                                    egui::pos2(dot_x, nrect.top() + 1.0),
+                                    egui::vec2(5.5, 5.5),
+                                );
+                                painter.rect_filled(
+                                    drect,
+                                    egui::CornerRadius::ZERO,
+                                    c32(grgb[0], grgb[1], grgb[2], 250),
+                                );
+                                dot_x -= 7.5;
+                            }
+                        }
                         for (_callsign, argb) in &node_agents {
                             let drect = egui::Rect::from_center_size(
                                 egui::pos2(dot_x, nrect.top() + 1.0),
@@ -684,6 +750,97 @@ pub(super) fn render_minimap_canvas_and_footer(
                         }
                     }
 
+                    // Sleek Overlay Legend strip when Git / Size / Heat mode is active
+                    if state.overlay_mode != crate::scene::VoxelOverlayMode::Standard {
+                        box_ui.add_space(3.0);
+                        match state.overlay_mode {
+                            crate::scene::VoxelOverlayMode::Size => {
+                                box_ui.horizontal(|lg| {
+                                    lg.label(
+                                        egui::RichText::new("VOLUME")
+                                            .monospace()
+                                            .strong()
+                                            .size(8.6)
+                                            .color(c32(56, 189, 248, 255)),
+                                    );
+                                    let (bar_rect, _) = lg.allocate_exact_size(
+                                        egui::vec2((map_w - 96.0).max(70.0), 7.0),
+                                        egui::Sense::hover(),
+                                    );
+                                    let p = lg.painter();
+                                    let segs = 16usize;
+                                    let sw = bar_rect.width() / segs as f32;
+                                    for i in 0..segs {
+                                        let f = i as f32 / (segs - 1) as f32;
+                                        let rgb = crate::scene::size_volume_rgb(f);
+                                        let sr = egui::Rect::from_min_max(
+                                            egui::pos2(bar_rect.left() + i as f32 * sw, bar_rect.top()),
+                                            egui::pos2(bar_rect.left() + (i + 1) as f32 * sw + 0.5, bar_rect.bottom()),
+                                        );
+                                        p.rect_filled(sr, egui::CornerRadius::ZERO, c32(rgb[0], rgb[1], rgb[2], 245));
+                                    }
+                                    lg.label(
+                                        egui::RichText::new("FULL")
+                                            .monospace()
+                                            .size(8.2)
+                                            .color(c32(186, 230, 253, 240)),
+                                    );
+                                });
+                            }
+                            crate::scene::VoxelOverlayMode::Git => {
+                                box_ui.horizontal(|lg| {
+                                    lg.label(
+                                        egui::RichText::new("■ Modified/New")
+                                            .monospace()
+                                            .size(8.6)
+                                            .color(c32(251, 191, 36, 255)),
+                                    );
+                                    lg.label(
+                                        egui::RichText::new("■ Staged")
+                                            .monospace()
+                                            .size(8.6)
+                                            .color(c32(52, 211, 153, 255)),
+                                    );
+                                });
+                            }
+                            crate::scene::VoxelOverlayMode::Heat => {
+                                box_ui.horizontal(|lg| {
+                                    lg.label(
+                                        egui::RichText::new("COLD")
+                                            .monospace()
+                                            .strong()
+                                            .size(8.4)
+                                            .color(c32(96, 165, 250, 255)),
+                                    );
+                                    let (bar_rect, _) = lg.allocate_exact_size(
+                                        egui::vec2((map_w - 86.0).max(70.0), 7.0),
+                                        egui::Sense::hover(),
+                                    );
+                                    let p = lg.painter();
+                                    let segs = 20usize;
+                                    let sw = bar_rect.width() / segs as f32;
+                                    for i in 0..segs {
+                                        let t = i as f32 / (segs - 1) as f32;
+                                        let rgb = crate::scene::thermal_flir_rgb(t);
+                                        let sr = egui::Rect::from_min_max(
+                                            egui::pos2(bar_rect.left() + i as f32 * sw, bar_rect.top()),
+                                            egui::pos2(bar_rect.left() + (i + 1) as f32 * sw + 0.5, bar_rect.bottom()),
+                                        );
+                                        p.rect_filled(sr, egui::CornerRadius::ZERO, c32(rgb[0], rgb[1], rgb[2], 245));
+                                    }
+                                    lg.label(
+                                        egui::RichText::new("HOT")
+                                            .monospace()
+                                            .strong()
+                                            .size(8.4)
+                                            .color(c32(254, 240, 138, 255)),
+                                    );
+                                });
+                            }
+                            crate::scene::VoxelOverlayMode::Standard => {}
+                        }
+                    }
+
                     box_ui.add_space(3.0);
 
                     // Hover readout / hint line
@@ -707,7 +864,7 @@ pub(super) fn render_minimap_canvas_and_footer(
 
                         let snap_btn = egui::Button::new(
                             egui::RichText::new(format!(
-                                "⌖ {}",
+                                "● {}",
                                 truncate_str(active_name, 11)
                             ))
                             .strong()

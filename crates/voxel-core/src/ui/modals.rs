@@ -1331,6 +1331,24 @@ pub(super) fn render_modals(
                     {
                         ui.editor_view_mode = 2;
                     }
+                    if let Some(pkind) = ui
+                        .editing_file_path
+                        .as_deref()
+                        .and_then(super::previews::rich_preview_kind_for_path)
+                    {
+                        let p_lbl = match pkind {
+                            super::previews::RichPreviewKind::Image => "Image",
+                            super::previews::RichPreviewKind::CsvTable => "Table",
+                            super::previews::RichPreviewKind::JsonTree => "Tree",
+                        };
+                        if bar
+                            .selectable_label(ui.editor_view_mode == 3, p_lbl)
+                            .on_hover_text("Rich interactive preview (Image / CSV Table / JSON Tree)")
+                            .clicked()
+                        {
+                            ui.editor_view_mode = 3;
+                        }
+                    }
                     let lang_badge = CodeLang::from_path(ui.editing_file_path.as_deref()).badge();
                     bar.label(
                         egui::RichText::new(format!("[{lang_badge}]"))
@@ -1788,6 +1806,31 @@ pub(super) fn render_modals(
                                 .show(main, |sc| {
                                     render_side_by_side_diff(sc, &ui.editing_live_diff, main_w - 8.0);
                                 });
+                        } else if ui.editor_view_mode == 3 {
+                            if let Some(cur_path) = ui.editing_file_path.clone() {
+                                match super::previews::rich_preview_kind_for_path(&cur_path) {
+                                    Some(super::previews::RichPreviewKind::Image) => {
+                                        super::previews::render_image_preview(
+                                            main, ctx, ui, &cur_path,
+                                        );
+                                    }
+                                    Some(super::previews::RichPreviewKind::CsvTable) => {
+                                        let content = ui.editing_file_content.clone();
+                                        super::previews::render_csv_table_preview(
+                                            main, ui, &cur_path, &content,
+                                        );
+                                    }
+                                    Some(super::previews::RichPreviewKind::JsonTree) => {
+                                        let content = ui.editing_file_content.clone();
+                                        super::previews::render_json_tree_preview(
+                                            main, ui, &content,
+                                        );
+                                    }
+                                    None => {
+                                        ui.editor_view_mode = 0;
+                                    }
+                                }
+                            }
                         } else {
                             let line_count = ui.editing_file_content.lines().count().max(1);
                             let diff_markers = changed_line_markers(&ui.editing_live_diff);
@@ -4017,7 +4060,8 @@ pub(super) fn render_modals(
                                     ("Mouse Wheel / 0", "Zoom straight in/out · Reset pan & zoom"),
                                     ("← / → / ↑ / ↓ / Home", "Siblings (A–Z) · Child ↑ · Parent ↓ · Root"),
                                     ("Alt+← / Alt+→", "Navigate back / forward in folder history"),
-                                    ("WORKSPACES Bar (+ Tab)", "Keep multiple workspaces open with cached tab switching (saved in vexpl.conf)"),
+                                    ("Top Bar Workspace Tabs (+)", "Keep multiple workspaces open in the menu bar (right-click to change folder or close; middle-click to close)"),
+                                    ("3D VIEW: Std / Git / Size / Heat", "Switch straight-on 3D face & clear glass-pipe modes: categories, Git circuits, aqua liquid tanks, or FLIR thermal"),
                                     ("Pin / Places (Top Bar)", "Pin favorite folders and switch recent workspaces in 1 click"),
                                     ("Drag ⋮⋮ or ↑ / ↓ on Right Cards", "Rearrange Right Panel widgets (Guide default top)"),
                                     ("Ctrl+Shift+B / M / L", "Toggle Right Panel · Pin Minimap · Toggle Guide"),
@@ -4042,7 +4086,9 @@ pub(super) fn render_modals(
                                 "WORKSPACE TOOLS, MCP, VAULT & HOTKEYS",
                                 [0xfb, 0xbf, 0x24],
                                 &[
-                                    ("Git Tab / git:<branch> Pill", "Stage/unstage files, switch/create branches, commit, view log & open HEAD Split Diff"),
+                                    ("Git Tab / git:<branch> Pill", "Stage/unstage, branches, Fetch/Pull/Push, Stashes, commit, log, 3D Git toggle & HEAD Split Diff"),
+                                    ("Ctrl+` · Built-In Terminal (Term)", "Streaming shell synced to focused 3D voxel with quick-run chips (cargo, npm, pytest, go, git)"),
+                                    ("Img / Tbl / Tree & Bulk File Ops", "Preview images, CSV/TSV tables & JSON trees inline; multi-select Copy, Cut, Paste Here, Zip & Delete"),
                                     ("Ctrl+Shift+A · AI & MCP Hub", "Agent Bridge (127.0.0.1:47821, GET /onboarding, bridge.json, opt-in Bearer LAN Bridge) + IDE launchers"),
                                     ("Ctrl+Shift+D · Markdown Studio", "AI Markdown scanner (AGENTS/CLAUDE/SKILL/docs) + Split Editor"),
                                     ("Ctrl+Alt+V · Secrets Vault", if cfg!(windows) { "Encrypted Git/.env/AI vault (Windows DPAPI) + .gitignore leak guard" } else { "Encrypted Git/.env/AI vault (OpenSSL AES-256) + .gitignore leak guard" }),

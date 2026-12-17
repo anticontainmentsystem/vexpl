@@ -1,8 +1,8 @@
 use super::*;
 use crate::integrations::{
-    git_checkout_branch, git_commit_staged, git_create_branch, git_file_head_content,
-    git_folder_commits, git_stage_all, git_stage_file, git_unstage_all, git_unstage_file,
-    inspect_git_repo,
+    git_checkout_branch, git_commit_staged, git_create_branch, git_fetch, git_file_head_content,
+    git_folder_commits, git_pull, git_push, git_stage_all, git_stage_file, git_stash_drop,
+    git_stash_pop, git_stash_push, git_unstage_all, git_unstage_file, inspect_git_repo,
 };
 use crate::scanner::{NodeId, ScannedTree};
 
@@ -48,6 +48,22 @@ pub(super) fn render_git_drawer_tab(
                         .size(10.6)
                         .color(c32(127, 227, 181, 255)),
                 );
+                if git.has_upstream {
+                    let sync_txt = format!("↑{} ↓{}", git.ahead, git.behind);
+                    let sync_col = if git.ahead > 0 || git.behind > 0 {
+                        c32(251, 191, 36, 255)
+                    } else {
+                        c32(100, 116, 139, 255)
+                    };
+                    h.label(
+                        egui::RichText::new(sync_txt)
+                            .monospace()
+                            .strong()
+                            .size(9.4)
+                            .color(sync_col),
+                    )
+                    .on_hover_text("Commits ahead / behind upstream tracking branch");
+                }
                 h.with_layout(egui::Layout::right_to_left(egui::Align::Center), |r| {
                     if r.small_button("Refresh")
                         .on_hover_text("Re-read git status, branches, and recent commits")
@@ -131,6 +147,89 @@ pub(super) fn render_git_drawer_tab(
                         }
                         Err(e) => state.status_toast = Some((e, now, true)),
                     }
+                }
+            });
+            hdr.add_space(4.0);
+            // Remote sync (Fetch / Pull / Push) + 3D Git Overlay quick toggle
+            hdr.horizontal_wrapped(|h| {
+                let busy = ui.git_remote_busy.is_some();
+                if h.add_enabled(!busy, egui::Button::new("Fetch").small())
+                    .on_hover_text("Fetch all remotes & prune stale tracking branches (background)")
+                    .clicked()
+                {
+                    ui.git_remote_busy = Some("Fetching…".into());
+                    let root = git.repo_root.clone();
+                    let tx = ui.git_remote_tx.clone();
+                    std::thread::spawn(move || {
+                        let _ = tx.send(("Fetch".into(), git_fetch(&root)));
+                    });
+                }
+                let pull_lbl = if git.behind > 0 {
+                    format!("Pull ↓{}", git.behind)
+                } else {
+                    "Pull".to_string()
+                };
+                if h.add_enabled(!busy, egui::Button::new(pull_lbl).small())
+                    .on_hover_text("Fast-forward pull from upstream (git pull --ff-only)")
+                    .clicked()
+                {
+                    ui.git_remote_busy = Some("Pulling…".into());
+                    let root = git.repo_root.clone();
+                    let tx = ui.git_remote_tx.clone();
+                    std::thread::spawn(move || {
+                        let _ = tx.send(("Pull".into(), git_pull(&root)));
+                    });
+                }
+                let push_lbl = if git.ahead > 0 {
+                    format!("Push ↑{}", git.ahead)
+                } else {
+                    "Push".to_string()
+                };
+                if h.add_enabled(!busy, egui::Button::new(push_lbl).small())
+                    .on_hover_text("Push current branch to remote")
+                    .clicked()
+                {
+                    ui.git_remote_busy = Some("Pushing…".into());
+                    let root = git.repo_root.clone();
+                    let tx = ui.git_remote_tx.clone();
+                    std::thread::spawn(move || {
+                        let _ = tx.send(("Push".into(), git_push(&root)));
+                    });
+                }
+                let git_3d_on = state.overlay_mode == crate::scene::VoxelOverlayMode::Git;
+                let ov_btn = egui::Button::new(
+                    egui::RichText::new(if git_3d_on { "3D Git: ON" } else { "3D Git" })
+                        .monospace()
+                        .size(9.2)
+                        .color(if git_3d_on {
+                            c32(251, 191, 36, 255)
+                        } else {
+                            c32(203, 213, 225, 255)
+                        }),
+                )
+                .small()
+                .fill(if git_3d_on {
+                    c32(55, 38, 12, 225)
+                } else {
+                    c32(18, 28, 46, 200)
+                });
+                if h.add(ov_btn)
+                    .on_hover_text("Highlight dirty & staged folders directly on 3D voxels and Pan Minimap")
+                    .clicked()
+                {
+                    state.set_overlay_mode(if git_3d_on {
+                        crate::scene::VoxelOverlayMode::Standard
+                    } else {
+                        crate::scene::VoxelOverlayMode::Git
+                    });
+                }
+                if let Some(ref bmsg) = ui.git_remote_busy {
+                    h.label(
+                        egui::RichText::new(bmsg)
+                            .monospace()
+                            .size(9.2)
+                            .color(c32(56, 189, 248, 255)),
+                    );
                 }
             });
         });
@@ -395,6 +494,96 @@ pub(super) fn render_git_drawer_tab(
                     );
                 }
             });
+
+            sc.add_space(8.0);
+            sc.separator();
+            sc.add_space(4.0);
+
+            // 4b. Stashes (Save / Pop / Drop)
+            sc.label(
+                egui::RichText::new(format!("STASHES ({})", git.stashes.len()))
+                    .monospace()
+                    .strong()
+                    .size(9.6)
+                    .color(c32(56, 189, 248, 255)),
+            );
+            sc.add_space(3.0);
+            sc.horizontal(|h| {
+                h.add(
+                    egui::TextEdit::singleline(&mut ui.git_stash_msg)
+                        .desired_width((h.available_width() - 108.0).max(90.0))
+                        .hint_text("Optional stash note…"),
+                );
+                if h.small_button("+ Stash")
+                    .on_hover_text("Stash modified & untracked files (git stash push -u)")
+                    .clicked()
+                {
+                    let note = ui.git_stash_msg.clone();
+                    match git_stash_push(&git.repo_root, &note) {
+                        Ok(msg) => {
+                            ui.git_stash_msg.clear();
+                            state.status_toast = Some((msg, now, false));
+                            refresh_git = true;
+                            *trigger_rescan = true;
+                        }
+                        Err(e) => state.status_toast = Some((e, now, true)),
+                    }
+                }
+                if !git.stashes.is_empty() && h.small_button("Pop").clicked() {
+                    match git_stash_pop(&git.repo_root, None) {
+                        Ok(msg) => {
+                            state.status_toast = Some((msg, now, false));
+                            refresh_git = true;
+                            *trigger_rescan = true;
+                        }
+                        Err(e) => state.status_toast = Some((e, now, true)),
+                    }
+                }
+            });
+            for st in &git.stashes {
+                sc.add_space(2.0);
+                egui::Frame::NONE
+                    .fill(c32(12, 19, 32, 180))
+                    .inner_margin(egui::Margin::symmetric(6, 3))
+                    .show(sc, |row| {
+                        row.horizontal(|h| {
+                            h.label(
+                                egui::RichText::new(&st.ref_name)
+                                    .monospace()
+                                    .strong()
+                                    .size(8.8)
+                                    .color(c32(56, 189, 248, 255)),
+                            );
+                            h.label(
+                                egui::RichText::new(truncate_str(&st.summary, 30))
+                                    .size(9.3)
+                                    .color(c32(226, 232, 240, 255)),
+                            )
+                            .on_hover_text(&st.summary);
+                            h.with_layout(egui::Layout::right_to_left(egui::Align::Center), |r| {
+                                if r.small_button("Drop").clicked() {
+                                    match git_stash_drop(&git.repo_root, &st.ref_name) {
+                                        Ok(msg) => {
+                                            state.status_toast = Some((msg, now, false));
+                                            refresh_git = true;
+                                        }
+                                        Err(e) => state.status_toast = Some((e, now, true)),
+                                    }
+                                }
+                                if r.small_button("Pop").clicked() {
+                                    match git_stash_pop(&git.repo_root, Some(&st.ref_name)) {
+                                        Ok(msg) => {
+                                            state.status_toast = Some((msg, now, false));
+                                            refresh_git = true;
+                                            *trigger_rescan = true;
+                                        }
+                                        Err(e) => state.status_toast = Some((e, now, true)),
+                                    }
+                                }
+                            });
+                        });
+                    });
+            }
 
             sc.add_space(8.0);
             sc.separator();
