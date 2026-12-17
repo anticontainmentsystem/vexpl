@@ -55,6 +55,7 @@ On first run, VEXPL opens the workspace initializer:
 | Pan and open Pan Minimap | Hold Middle Mouse and drag (`0` resets pan and zoom) |
 | Zoom in / out | Mouse Wheel |
 | Quick search / Persistent Search Panel | `Ctrl+F` (quick bar, `Enter` for full panel) · `Ctrl+Shift+F` (Search Panel) · `F3` / `Shift+F3` (step hits in 3D) |
+| Pin favorite folders & switch recent roots | `Pin` / `Places` buttons in the top breadcrumb bar, or `Go → Pinned Folders` / `File → Recent Workspaces` |
 | Toggle Left Operations / Right Widgets panels | `I` (Left Panel) · `Ctrl+Shift+B` (Right Panel) |
 | Reorder Right Panel widgets | Drag `⋮⋮` vertically or use `↑`/`↓` arrows on each card (`Guide` is top by default) |
 | Rebind shortcuts (68 actions) | `Ctrl+K` |
@@ -66,7 +67,7 @@ On first run, VEXPL opens the workspace initializer:
 
 1. Open the AI & MCP panel (`Ctrl+Shift+A`).
 2. Connect an agent or CLI harness using either path:
-   - **Side 1 (Agent Self-Onboarding)**: Click `+ Add to AGENTS.md`, `Copy Onboarding Prompt`, or `+ VEXPL_CONNECT.md`.
-   - **Side 2 (Automatic Harness Hooks)**: Install the notifier script (`vexpl-notify.ps1` / `vexpl-notify.sh`) or hook templates for Antigravity, Claude Code, or Cursor.
+   - **Side 1 (Agent Self-Onboarding)**: Click `Copy Onboarding Prompt` (auto-detects machine name, install path, active root, `GET /onboarding` gate, and `bridge.json`), `Copy Gate URL`, `+ Add to AGENTS.md`, or `+ VEXPL_CONNECT.md`.
+   - **Side 2 (Automatic Harness Hooks)**: Install the notifier script (`vexpl-notify.ps1` / `vexpl-notify.sh`, with live `bridge.json` port discovery and native `apply_patch` / shell parsing) or hook templates under `+ Add Hook Template…`. For multi-machine setups, you can optionally enable the Bearer-authenticated **LAN Bridge**.
 3. Enable `Follow AI Camera` (`Alt+F`) and `Auto-Turn Voxel Face` (`Alt+T`) in the Right Panel `LIVE CONTROLS` card if you want the camera and voxel face to track incoming edits (`Follow AI Searches` `Alt+S` is a separate toggle, off by default).
-4. Click `Edit` on a file in the Telemetry Console (`Alt+L`) to open it in the editor (`⤢ IDE`) with syntax highlighting, multi-file tabs, line diff markers, and `⫼ Split` side-by-side diff.
+4. Click `Edit` on a file in the Telemetry Console (`Alt+L`) to open it in the editor (`IDE`) with syntax highlighting, multi-file tabs, line diff markers, and `Split` side-by-side diff.

@@ -3489,6 +3489,7 @@ pub(super) fn render_modals(
                                     ("Mouse Wheel / 0", "Zoom straight in/out · Reset pan & zoom"),
                                     ("← / → / ↑ / ↓ / Home", "Siblings (A–Z) · Child ↑ · Parent ↓ · Root"),
                                     ("Alt+← / Alt+→", "Navigate back / forward in folder history"),
+                                    ("Pin / Places (Top Bar)", "Pin favorite folders and switch recent workspaces in 1 click"),
                                     ("Drag ⋮⋮ or ↑ / ↓ on Right Cards", "Rearrange Right Panel widgets (Guide default top)"),
                                     ("Ctrl+Shift+B / M / L", "Toggle Right Panel · Pin Minimap · Toggle Guide"),
                                 ],
@@ -3509,10 +3510,10 @@ pub(super) fn render_modals(
                                 ],
                             ),
                             (
-                                "⚙ WORKSPACE TOOLS, MCP, VAULT & HOTKEYS",
+                                "WORKSPACE TOOLS, MCP, VAULT & HOTKEYS",
                                 [0xfb, 0xbf, 0x24],
                                 &[
-                                    ("Ctrl+Shift+A · AI & MCP Hub", "Self-service Agent Bridge (127.0.0.1:47821) + IDE/harness launchers"),
+                                    ("Ctrl+Shift+A · AI & MCP Hub", "Agent Bridge (127.0.0.1:47821, GET /onboarding, bridge.json, opt-in Bearer LAN Bridge) + IDE launchers"),
                                     ("Ctrl+Shift+D · Markdown Studio", "AI Markdown scanner (AGENTS/CLAUDE/SKILL/docs) + Split Editor"),
                                     ("Ctrl+Alt+V · Secrets Vault", if cfg!(windows) { "Encrypted Git/.env/AI vault (Windows DPAPI) + .gitignore leak guard" } else { "Encrypted Git/.env/AI vault (OpenSSL AES-256) + .gitignore leak guard" }),
                                     ("Ctrl+Shift+V · MCP Mounts", if cfg!(windows) { "Mount MCP servers as Windows drives/folders (WinFsp + mcpmount)" } else { "Virtual folders & MCPFS mounts (FUSE / virtio-fs)" }),

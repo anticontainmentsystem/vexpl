@@ -130,98 +130,323 @@ fn find_first_existing(paths: &[PathBuf]) -> Option<PathBuf> {
     paths.iter().find(|p| p.is_file()).cloned()
 }
 
+#[cfg(not(windows))]
+fn parse_desktop_exec_path(desktop_text: &str) -> Option<PathBuf> {
+    for raw_line in desktop_text.lines() {
+        let line = raw_line.trim();
+        let Some(rest) = line.strip_prefix("Exec=") else {
+            continue;
+        };
+        let rest = rest.trim();
+        if rest.is_empty() {
+            continue;
+        }
+        // Handle quoted path ("/path/with spaces/app") or unquoted token, skipping leading `env VAR=...`
+        let token = if let Some(after_q) = rest.strip_prefix('"') {
+            after_q.split('"').next().unwrap_or("")
+        } else {
+            let mut chosen = "";
+            for tok in rest.split_whitespace() {
+                if tok == "env" || tok.contains('=') {
+                    continue;
+                }
+                chosen = tok;
+                break;
+            }
+            chosen
+        };
+        if token.is_empty() {
+            continue;
+        }
+        let pb = PathBuf::from(token);
+        if pb.is_absolute() && pb.is_file() {
+            return Some(pb);
+        }
+        if let Some(found) = find_in_path(&[token]) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+#[cfg(not(windows))]
+fn find_linux_desktop_or_appimage(id: &str, name_needles: &[&str]) -> Option<PathBuf> {
+    let home = std::env::var("HOME").ok().map(PathBuf::from);
+    // 1. Scan standard .desktop entry folders (catches AppImageLauncher, .deb, .rpm, /opt, Flatpak)
+    let mut desktop_dirs = vec![
+        PathBuf::from("/usr/share/applications"),
+        PathBuf::from("/usr/local/share/applications"),
+        PathBuf::from("/var/lib/flatpak/exports/share/applications"),
+    ];
+    if let Some(ref h) = home {
+        desktop_dirs.push(h.join(".local/share/applications"));
+        desktop_dirs.push(h.join(".local/share/flatpak/exports/share/applications"));
+    }
+    for dir in &desktop_dirs {
+        let Ok(rd) = fs::read_dir(dir) else { continue };
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if p.extension().and_then(|e| e.to_str()) != Some("desktop") {
+                continue;
+            }
+            let fname_low = entry.file_name().to_string_lossy().to_ascii_lowercase();
+            let fname_matches = name_needles.iter().any(|n| fname_low.contains(n));
+            if !fname_matches && !fname_low.contains(id) {
+                continue;
+            }
+            if let Ok(text) = fs::read_to_string(&p) {
+                if let Some(exec_path) = parse_desktop_exec_path(&text) {
+                    return Some(exec_path);
+                }
+            }
+        }
+    }
+    // 2. Scan common AppImage directories (`~/Applications`, `~/.local/bin`, `/opt`, `~/Downloads`)
+    if let Some(ref h) = home {
+        for app_dir in [
+            h.join("Applications"),
+            h.join(".local/bin"),
+            PathBuf::from("/opt"),
+            h.join("Downloads"),
+        ] {
+            let Ok(rd) = fs::read_dir(&app_dir) else { continue };
+            for entry in rd.flatten() {
+                let p = entry.path();
+                if !p.is_file() {
+                    continue;
+                }
+                let low = entry.file_name().to_string_lossy().to_ascii_lowercase();
+                if low.ends_with(".appimage") && name_needles.iter().any(|n| low.contains(n)) {
+                    return Some(p);
+                }
+            }
+        }
+    }
+    None
+}
+
 pub fn detect_ides() -> Vec<DetectedIde> {
     let mut out = Vec::new();
     let local_app = std::env::var("LOCALAPPDATA").ok().map(PathBuf::from);
     let prog_files = std::env::var("ProgramFiles").ok().map(PathBuf::from);
+    let prog_files_x86 = std::env::var("ProgramFiles(x86)").ok().map(PathBuf::from);
+    let user_profile = std::env::var("USERPROFILE").ok().map(PathBuf::from);
+    let home = std::env::var("HOME").ok().map(PathBuf::from);
 
-    let specs: &[(&str, &str, &[&str], &[&str], bool)] = &[
+    // (id, display_name, path_bins, win_subpaths_under_root, linux_abs_paths, linux_desktop_needles, is_terminal)
+    let specs: &[(&str, &str, &[&str], &[&str], &[&str], &[&str], bool)] = &[
         (
             "antigravity",
             "Antigravity IDE",
-            &["antigravity.cmd", "antigravity.exe", "agy.cmd", "agy.exe", "antigravity", "agy"],
-            &["Programs\\Antigravity\\Antigravity.exe"],
+            &[
+                "antigravity.cmd",
+                "antigravity.exe",
+                "agy.cmd",
+                "agy.exe",
+                "antigravity",
+                "agy",
+            ],
+            &[
+                "Antigravity IDE\\Antigravity IDE.exe",
+                "Antigravity\\Antigravity.exe",
+                "Google Antigravity\\Antigravity.exe",
+                "Google\\Antigravity\\Antigravity.exe",
+            ],
+            &[
+                "/usr/bin/antigravity",
+                "/usr/local/bin/antigravity",
+                "/usr/share/antigravity/antigravity",
+                "/opt/Antigravity/antigravity",
+                "/opt/antigravity/antigravity",
+                "/snap/bin/antigravity",
+            ],
+            &["antigravity"],
             false,
         ),
         (
             "vscode",
             "VS Code",
             &["code.cmd", "code.exe", "code"],
-            &["Programs\\Microsoft VS Code\\Code.exe"],
+            &["Microsoft VS Code\\Code.exe"],
+            &[
+                "/usr/bin/code",
+                "/usr/local/bin/code",
+                "/usr/share/code/code",
+                "/snap/bin/code",
+                "/var/lib/flatpak/exports/bin/com.visualstudio.code",
+            ],
+            &["code.desktop", "visual-studio-code"],
             false,
         ),
         (
             "vscode-insiders",
             "VS Code Insiders",
             &["code-insiders.cmd", "code-insiders.exe", "code-insiders"],
-            &["Programs\\Microsoft VS Code Insiders\\Code - Insiders.exe"],
+            &["Microsoft VS Code Insiders\\Code - Insiders.exe"],
+            &[
+                "/usr/bin/code-insiders",
+                "/usr/share/code-insiders/code-insiders",
+                "/snap/bin/code-insiders",
+            ],
+            &["code-insiders"],
             false,
         ),
         (
             "cursor",
             "Cursor",
             &["cursor.cmd", "cursor.exe", "cursor"],
-            &["Programs\\cursor\\Cursor.exe"],
+            &[
+                "cursor\\Cursor.exe",
+                "Cursor\\Cursor.exe",
+                "cursor\\resources\\app\\bin\\cursor.cmd",
+                "Cursor\\resources\\app\\bin\\cursor.cmd",
+            ],
+            &[
+                "/usr/bin/cursor",
+                "/usr/local/bin/cursor",
+                "/usr/share/cursor/cursor",
+                "/opt/cursor/cursor",
+                "/opt/Cursor/cursor",
+                "/snap/bin/cursor",
+            ],
+            &["cursor"],
             false,
         ),
         (
             "windsurf",
             "Windsurf",
             &["windsurf.cmd", "windsurf.exe", "windsurf"],
-            &["Programs\\Windsurf\\Windsurf.exe"],
+            &["Windsurf\\Windsurf.exe"],
+            &[
+                "/usr/bin/windsurf",
+                "/usr/share/windsurf/windsurf",
+                "/opt/windsurf/windsurf",
+                "/opt/Windsurf/windsurf",
+            ],
+            &["windsurf"],
             false,
         ),
         (
             "zed",
             "Zed",
-            &["zed.exe", "zed"],
-            &["Programs\\Zed\\Zed.exe"],
+            &["zed.exe", "zed", "zeditor"],
+            &["Zed\\Zed.exe", "Zed\\bin\\zed.exe"],
+            &["/usr/bin/zed", "/usr/bin/zeditor", "/opt/zed/bin/zed"],
+            &["zed"],
             false,
         ),
         (
             "rustrover",
             "RustRover",
             &["rustrover.cmd", "rustrover64.exe", "rustrover"],
-            &[],
+            &["JetBrains\\Toolbox\\scripts\\rustrover.cmd"],
+            &["/usr/bin/rustrover", "/snap/bin/rustrover"],
+            &["rustrover"],
             false,
         ),
         (
             "idea",
             "IntelliJ IDEA",
             &["idea.cmd", "idea64.exe", "idea"],
-            &[],
+            &["JetBrains\\Toolbox\\scripts\\idea.cmd"],
+            &[
+                "/usr/bin/idea",
+                "/snap/bin/intellij-idea-community",
+                "/snap/bin/intellij-idea-ultimate",
+            ],
+            &["jetbrains-idea", "intellij"],
             false,
         ),
         (
             "pycharm",
             "PyCharm",
             &["pycharm.cmd", "pycharm64.exe", "pycharm"],
-            &[],
+            &["JetBrains\\Toolbox\\scripts\\pycharm.cmd"],
+            &[
+                "/usr/bin/pycharm",
+                "/snap/bin/pycharm-community",
+                "/snap/bin/pycharm-professional",
+            ],
+            &["pycharm"],
             false,
         ),
         (
             "nvim",
             "Neovim",
             &["nvim.exe", "nvim"],
+            &["Neovim\\bin\\nvim.exe"],
+            &["/usr/bin/nvim", "/usr/local/bin/nvim", "/snap/bin/nvim"],
             &[],
             true,
         ),
     ];
 
-    for &(id, name, path_bins, rel_local_paths, is_term) in specs {
+    for &(id, name, path_bins, win_subpaths, linux_abs, linux_needles, is_term) in specs {
         let mut found = find_in_path(path_bins);
         if found.is_none() {
             let mut extra = Vec::new();
-            for rel in rel_local_paths {
+            // Windows install roots: `%LOCALAPPDATA%\Programs\...`, `%LOCALAPPDATA%\...`, `%ProgramFiles%\...`, `%ProgramFiles(x86)%\...`, Scoop shims
+            for rel in win_subpaths {
                 if let Some(ref la) = local_app {
+                    extra.push(la.join("Programs").join(rel));
                     extra.push(la.join(rel));
                 }
                 if let Some(ref pf) = prog_files {
                     extra.push(pf.join(rel));
                 }
+                if let Some(ref pf86) = prog_files_x86 {
+                    extra.push(pf86.join(rel));
+                }
+            }
+            if let Some(ref up) = user_profile {
+                for bin in path_bins {
+                    extra.push(up.join("scoop").join("shims").join(bin));
+                }
+            }
+            // Linux direct paths & `~/.local/bin` (GUI sessions often strip `~/.local/bin` and `/snap/bin` from PATH)
+            for abs in linux_abs {
+                extra.push(PathBuf::from(abs));
+            }
+            if let Some(ref h) = home {
+                for bin in path_bins {
+                    extra.push(h.join(".local/bin").join(bin));
+                }
+                if id == "zed" {
+                    extra.push(h.join(".local/zed.app/bin/zed"));
+                }
             }
             found = find_first_existing(&extra);
         }
+        // Windows JetBrains versioned folders (`C:\Program Files\JetBrains\RustRover 2025.x\bin\rustrover64.exe`)
+        #[cfg(windows)]
+        if found.is_none() && matches!(id, "rustrover" | "idea" | "pycharm") {
+            let (prefix, bin_name) = match id {
+                "rustrover" => ("rustrover", "rustrover64.exe"),
+                "idea" => ("intellij", "idea64.exe"),
+                _ => ("pycharm", "pycharm64.exe"),
+            };
+            if let Some(ref pf) = prog_files {
+                if let Ok(rd) = fs::read_dir(pf.join("JetBrains")) {
+                    for entry in rd.flatten() {
+                        let low = entry.file_name().to_string_lossy().to_ascii_lowercase();
+                        if low.contains(prefix) {
+                            let cand = entry.path().join("bin").join(bin_name);
+                            if cand.is_file() {
+                                found = Some(cand);
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        #[cfg(not(windows))]
+        if found.is_none() && !linux_needles.is_empty() {
+            found = find_linux_desktop_or_appimage(id, linux_needles);
+        }
+        #[cfg(windows)]
+        let _ = linux_needles;
+
         if let Some(exe) = found {
             out.push(DetectedIde {
                 id,
