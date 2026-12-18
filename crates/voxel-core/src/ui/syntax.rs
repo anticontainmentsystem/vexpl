@@ -125,15 +125,88 @@ fn is_type_or_builtin(lang: CodeLang, w: &str) -> bool {
 }
 
 /// Builds a syntax-highlighted `egui::text::LayoutJob` matching VEXPL's dark studio palette,
-/// optionally highlighting case-insensitive matches of `search_term`.
-pub(super) fn highlight_code_job_with_search(
+/// optionally highlighting case-insensitive matches of `search_term` and full-line backgrounds
+/// for live changed lines (`'+'` added in emerald, `'~'` modified in amber).
+pub(super) fn highlight_code_job_with_search_and_diff(
     text: &str,
     lang: CodeLang,
     font_size: f32,
     wrap_width: f32,
     search_term: &str,
+    diff_markers: Option<&std::collections::HashMap<usize, char>>,
 ) -> egui::text::LayoutJob {
     let mut job = highlight_code_job(text, lang, font_size, wrap_width);
+
+    // 1. Apply full-line background highlighter washes for changed lines (+ emerald / ~ amber)
+    if let Some(markers) = diff_markers {
+        if !markers.is_empty() && job.text.len() <= 240_000 {
+            let add_bg = c32(16, 118, 82, 108);
+            let mod_bg = c32(168, 106, 18, 118);
+            let mut line_ranges: Vec<(usize, usize, egui::Color32)> = Vec::new();
+            let mut line_no = 1usize;
+            let mut line_start = 0usize;
+            for (idx, b) in job.text.bytes().enumerate() {
+                if b == b'\n' {
+                    if let Some(&mark) = markers.get(&line_no) {
+                        let bg = if mark == '+' { add_bg } else { mod_bg };
+                        line_ranges.push((line_start, idx + 1, bg));
+                    }
+                    line_no += 1;
+                    line_start = idx + 1;
+                }
+            }
+            if line_start < job.text.len() {
+                if let Some(&mark) = markers.get(&line_no) {
+                    let bg = if mark == '+' { add_bg } else { mod_bg };
+                    line_ranges.push((line_start, job.text.len(), bg));
+                }
+            }
+            if !line_ranges.is_empty() {
+                let mut diff_sections = Vec::with_capacity(job.sections.len() + line_ranges.len());
+                let mut lr_idx = 0usize;
+                for sec in job.sections.drain(..) {
+                    let mut cur = sec.byte_range.start;
+                    let sec_end = sec.byte_range.end;
+                    while lr_idx < line_ranges.len() && line_ranges[lr_idx].1 <= cur {
+                        lr_idx += 1;
+                    }
+                    let mut scan = lr_idx;
+                    while scan < line_ranges.len() {
+                        let (ls, le, bg) = line_ranges[scan];
+                        if ls >= sec_end {
+                            break;
+                        }
+                        let ov_s = ls.max(cur);
+                        let ov_e = le.min(sec_end);
+                        if ov_s > cur {
+                            let mut pre = sec.clone();
+                            pre.byte_range = cur..ov_s;
+                            diff_sections.push(pre);
+                        }
+                        if ov_e > ov_s {
+                            let mut mid = sec.clone();
+                            mid.byte_range = ov_s..ov_e;
+                            mid.format.background = bg;
+                            diff_sections.push(mid);
+                            cur = ov_e;
+                        }
+                        if le <= sec_end {
+                            scan += 1;
+                        } else {
+                            break;
+                        }
+                    }
+                    if cur < sec_end {
+                        let mut tail = sec;
+                        tail.byte_range = cur..sec_end;
+                        diff_sections.push(tail);
+                    }
+                }
+                job.sections = diff_sections;
+            }
+        }
+    }
+
     let needle = search_term.trim();
     if needle.len() < 2 || text.len() > 180_000 {
         return job;

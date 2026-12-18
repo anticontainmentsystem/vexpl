@@ -52,7 +52,8 @@ On first run, VEXPL opens the workspace initializer:
 | Flip Front ↔ Back | Click the active voxel or press `F` |
 | Jump directly to a face | `1` Front · `2` Back · `3` Top · `4` Bottom · `5` Left · `6` Right |
 | Step above workspace root | Click the `PARENT ABOVE ROOT` stub beneath the root voxel |
-| Pan and open Pan Minimap | Hold Middle Mouse and drag (`0` resets pan and zoom) |
+| Pan and open Pan Minimap | Hold Middle Mouse and drag (configurable to Right or Both + optional `Space`/`Alt`/`Shift` + Left-Drag under `View → Viewport Pan & Mouse…`; `0` resets pan and zoom) |
+| 3D Viewport Context Menu | Right-Click on a voxel or background (automatically swaps to Middle-Click if Right-Mouse Pan is enabled) |
 | Zoom in / out | Mouse Wheel |
 | Quick search / Persistent Search Panel | `Ctrl+F` (quick bar, `Enter` for full panel) · `Ctrl+Shift+F` (Search Panel) · `F3` / `Shift+F3` (step hits in 3D) |
 | Multi-Workspace Tabs | Top menu bar (`+` to open another workspace; click for cached switching; right-click to change folder or close; middle-click to close) |
@@ -71,8 +72,9 @@ On first run, VEXPL opens the workspace initializer:
 ## 4. Connecting AI Agents
 
 1. Open the AI & MCP panel (`Ctrl+Shift+A`).
-2. Connect an agent or CLI harness using either path:
-   - **Side 1 (Agent Self-Onboarding)**: Click `Copy Onboarding Prompt` (auto-detects machine name, install path, active root, `GET /onboarding` gate, and `bridge.json`), `Copy Gate URL`, `+ Add to AGENTS.md`, or `+ VEXPL_CONNECT.md`.
-   - **Side 2 (Automatic Harness Hooks)**: Install the notifier script (`vexpl-notify.ps1` / `vexpl-notify.sh`, with live `bridge.json` port discovery and native `apply_patch` / shell parsing) or hook templates under `+ Add Hook Template…`. For multi-machine setups, you can optionally enable the Bearer-authenticated **LAN Bridge**.
-3. Enable `Follow AI Camera` (`Alt+F`) and `Auto-Turn Voxel Face` (`Alt+T`) in the Right Panel `LIVE CONTROLS` card if you want the camera and voxel face to track incoming edits (`Follow AI Searches` `Alt+S` is a separate toggle, off by default).
-4. Click `Edit` on a file in the Telemetry Console (`Alt+L`) to open it in the editor (`IDE`) with syntax highlighting, multi-file tabs, line diff markers, and `Split` side-by-side diff.
+2. Connect an agent or CLI harness using either step:
+   - **1 · Quick Connect (Any AI Chat)**: Click `Copy Onboarding Prompt` (auto-detects machine name, install path, active root, `GET /onboarding` gate, and `bridge.json`), or click `AGENTS.md` / `VEXPL_CONNECT.md` to drop auto-discovery instructions into the workspace root or focused voxel. Manual gate URL and registration live under `Advanced / Manual Setup`.
+   - **2 · Automatic Hooks**: Toggle `Reads`, `Writes/Creates/Deletes`, or `Shell Paths` (the notifier script updates automatically), copy the 1-line hook command, or manage detected harness hooks (`Codex`, `Antigravity`, `Claude Code`, `Cursor`) and optional templates under `+ Add Hook Template…`. For multi-machine setups, you can optionally enable the Bearer-authenticated **LAN Bridge**.
+3. Use `LAUNCH IN THIS VOXEL` or `▸ Launch` beside any connected agent to open an installed IDE, CLI harness (`FreeHand`, `Codex`, `Claude Code`, etc.), or AI desktop app directly in the focused folder.
+4. Enable `Follow AI Camera` (`Alt+F`) and `Auto-Turn Voxel Face` (`Alt+T`) in the Right Panel `LIVE CONTROLS` card if you want the camera and voxel face to track incoming edits (`Follow AI Searches` `Alt+S` is a separate toggle, off by default).
+5. Click `Edit` on a file in the Telemetry Console (`Alt+L`) to open it in the editor (`IDE`) with syntax highlighting, multi-file tabs, `Highlight Changes` inline washes, and `Diff` / `Split` comparisons backed by in-session baselines and `Git HEAD`.

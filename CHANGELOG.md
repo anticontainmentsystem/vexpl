@@ -2,6 +2,22 @@
 
 All notable changes to VEXPL are documented here.
 
+## `v0.7.1-beta` — Viewport Pan & Context Menu, Editor Change Highlighting & Streamlined AI Bridge
+
+- **Viewport Pan Fix, Configurable Pan Controls & Auto-Swapping 3D Context Menu**:
+  - Fixed middle-mouse panning jumping out of view by switching from raw OS motion deltas to anchored logical cursor deltas with spike clamping and world bounds.
+  - Added configurable pan button (`Middle` default, `Right`, or `Middle + Right`) and optional keyboard hold-pan (`None` default, `Space`, `Alt`, or `Shift` + Left-Drag) under `View → Viewport Pan & Mouse…` and `Ctrl+K`, persisted in `vexpl.conf`.
+  - Added a 3D Viewport Context Menu that automatically swaps to the free mouse button (`Right-Click` when Middle pans, `Middle-Click` when Right pans, or quick Right-Click `< 5px` when both pan) with tailored actions for the active voxel (6-face jump bar, `Term`, IDE, OS file manager, copy path, new file/folder, pin, new tab, make root, Watchdog protect), neighbor voxels, and empty background.
+- **Code Viewer Changed-Line Highlighting & Always-Populated Live Diff**:
+  - Added a persistent `Highlight Changes` (`HL`) option in both the full IDE window and docked editor that paints full-line emerald (`+`) and amber (`~`) washes over syntax-highlighted lines changed by you or an AI agent.
+  - Added in-session file baselines (snapshotting on `Read`/open before an agent writes) plus automatic `Git HEAD` fallback so the `Diff` and `Split` tabs immediately show `+A / -R` changes even when first switching to a modified file.
+- **Heatmap Center Text Legibility**: Switched hot/warm FLIR thermal voxel cores (`t >= 0.38`) to dark ink with a light halo so folder names and counts remain crisp over bright yellow/orange centers.
+- **Redesigned 2-Step AI Agent Bridge & Universal Launchers**:
+  - Reorganized `AI & MCP` into `1 · Quick Connect (Any AI Chat)` (prominent onboarding prompt, root/focused scope auto-discovery buttons with active status badges, and collapsible `Advanced / Manual Setup`) and `2 · Automatic Hooks` (auto-updating event filters, `Copy 1-Line Command`, and detected harness hooks including `~/.codex/hooks.json` with direct `Edit`).
+  - Upgraded Connected Agents with colored 3-letter callsigns (`[CDX]`, `[AGY]`, `[FRH]`) and universal `▸ Launch` buttons, plus a grouped `LAUNCH IN THIS VOXEL` section covering installed IDEs, CLI agent harnesses (`FreeHand`, `OpenClaw`, `Codex`, `Claude Code`, etc.), and AI desktop apps (`LM Studio`, `Ollama`, `Claude Desktop`, `Jan`, `AnythingLLM`).
+
+---
+
 ## `v0.7.0-beta` — 3D Visual Views, Built-In Terminal, Rich Previews, Bulk Ops & Git Remotes/Stashes
 
 - **Straight-On 3D Visual Views (`3D VIEW: Std / Git / Size / Heat`)**: Added four live 3D visual modes in the top menu bar (and synchronized Pan Minimap overlays), keeping a fixed straight-on view and fixed outer pipe diameter while rendering inside clear glass tubes and 90° elbows:

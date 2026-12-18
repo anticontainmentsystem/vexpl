@@ -236,6 +236,21 @@ pub(super) fn render_right_widgets_panel(
                                                 });
                                             }
                                             card.add_space(4.0);
+                                            card.label(
+                                                egui::RichText::new(format!(
+                                                    "Pan: {}{} · 3D Menu: {}",
+                                                    state.pan_mouse_button.pan_short_label(),
+                                                    if state.pan_hold_key != crate::settings::PanHoldKey::None {
+                                                        format!(" / {}", state.pan_hold_key.label())
+                                                    } else {
+                                                        String::new()
+                                                    },
+                                                    state.pan_mouse_button.context_menu_short_label()
+                                                ))
+                                                .monospace()
+                                                .size(9.0)
+                                                .color(c32(148, 163, 184, 240)),
+                                            );
                                             card.separator();
                                             card.label(
                                                 egui::RichText::new("LIVE GLOW & AGENT COLORS")

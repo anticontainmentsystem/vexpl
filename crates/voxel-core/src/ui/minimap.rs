@@ -736,15 +736,16 @@ pub(super) fn render_minimap_canvas_and_footer(
                     );
                     painter.circle_filled(cam_center, 2.6, c32(248, 250, 252, 240));
 
-                    // Click or drag anywhere inside the minimap to bring camera to that map region!
+                    // Left-click or left-drag anywhere inside the minimap to bring camera to that map region!
+                    let primary_drag = resp.dragged_by(egui::PointerButton::Primary);
                     if let Some(nid) = double_clicked_node {
                         state.navigate_to(nid);
-                    } else if resp.clicked() || resp.dragged() {
+                    } else if resp.clicked_by(egui::PointerButton::Primary) || primary_drag {
                         if let Some(p) = resp.interact_pointer_pos() {
                             let target_xy = map_to_world(p);
-                            state.target_camera_pan.x = target_xy.x.clamp(-80.0, 80.0);
-                            state.target_camera_pan.y = target_xy.y.clamp(-50.0, 50.0);
-                            if resp.dragged() {
+                            state.target_camera_pan.x = target_xy.x.clamp(-48.0, 48.0);
+                            state.target_camera_pan.y = target_xy.y.clamp(-32.0, 32.0);
+                            if primary_drag {
                                 state.camera_pan = state.target_camera_pan;
                             }
                         }

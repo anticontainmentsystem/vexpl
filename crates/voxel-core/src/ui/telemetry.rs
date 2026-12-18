@@ -458,14 +458,22 @@ pub(super) fn render_callouts_and_telemetry_console(
                                                                         )
                                                                 });
                                                             if !same_file {
+                                                                ui.sync_active_to_ide_tabs();
                                                                 ui.editing_file_path =
                                                                     Some(entry.full_path.clone());
                                                                 ui.editing_prev_content = txt.clone();
-                                                                ui.editing_file_content = txt;
+                                                                ui.editing_file_content = txt.clone();
                                                                 ui.editing_file_dirty = false;
                                                                 ui.editing_live_diff.clear();
                                                                 ui.editing_diff_stats = (0, 0);
+                                                                ui.editing_diff_source.clear();
                                                                 ui.editing_external_changed = None;
+                                                                ui.populate_best_diff_for_active(
+                                                                    &entry.full_path,
+                                                                    &txt,
+                                                                    entry.kind == ActivityKind::Created,
+                                                                );
+                                                                ui.sync_active_to_ide_tabs();
                                                             }
                                                             ui.editing_last_agent_badge = Some((
                                                                 format!(

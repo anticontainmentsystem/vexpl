@@ -3267,22 +3267,28 @@ fn draw_front_face_heat(
         255,
     );
 
-    // Floating high-contrast shadow text right over the thermal core (NO big black rectangle covering the heatmap!)
+    // Floating high-contrast text right over the thermal core (NO big black rectangle covering the heatmap!)
+    // Use deep dark ink over bright hot yellow/white/orange centers, and crisp white over darker warm/cold centers.
     let hero_txt = if ops > 0 {
         format!("{ops} LIVE")
     } else {
         age_label.to_string()
+    };
+    let (fg_rgb, halo_rgb, halo_alpha, halo_off) = if t >= 0.38 {
+        ([12u8, 10, 26], [255u8, 245, 200], 175u8, 1.8_f32)
+    } else {
+        ([255u8, 255, 255], [8u8, 6, 18], 235u8, 2.5_f32)
     };
     draw_text(
         pix,
         &fonts.mono_bold,
         s * 0.118,
         &hero_txt,
-        cx + 2.5,
-        s * 0.43 + 2.5,
+        cx + halo_off,
+        s * 0.43 + halo_off,
         Align::Center,
-        [8, 6, 18],
-        235,
+        halo_rgb,
+        halo_alpha,
     );
     draw_text(
         pix,
@@ -3292,7 +3298,7 @@ fn draw_front_face_heat(
         cx,
         s * 0.43,
         Align::Center,
-        [255, 255, 255],
+        fg_rgb,
         255,
     );
 

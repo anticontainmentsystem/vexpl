@@ -9,20 +9,18 @@ VEXPL runs a local loopback HTTP/JSON server so AI coding agents, IDEs, or scrip
 - On startup and whenever the active workspace changes, VEXPL writes `<config_dir>/bridge.json` (`%APPDATA%\VoxelExplorer\bridge.json` on Windows, `~/.config/voxel-explorer/bridge.json` on Linux) containing the machine hostname, OS, VEXPL version, executable path, live `port`/`base_url`, `onboarding_url`, hook script path, and open workspace root.
 - Both `vexpl-notify.ps1` and `vexpl-notify.sh` read `bridge.json` automatically, so port fallbacks (`47821` → `47822..47831`) work without reinstalling hooks.
 
-## Two Onboarding Paths (`AI & MCP`)
+## Two Onboarding Steps (`AI & MCP`)
 
-Onboarding can be scoped to either the Workspace Root or the Focused Voxel:
-
-- **Side 1 · Agent Self-Onboarding (Any Harness)**: Works with OpenCode, Goose, OpenClaw, Codex, Claude Code, Antigravity, Cursor, and other agents that can read instructions or call localhost HTTP.
+- **1 · Quick Connect (Any AI Chat)**: Works with Codex, Claude Code, Antigravity, FreeHand, OpenCode, Goose, OpenClaw, Cursor, and any agent that can read instructions or call localhost HTTP.
   - `Copy Onboarding Prompt` — ensures the hook script and `bridge.json` exist, then copies a full machine-detected prompt to the clipboard (target machine name, OS, VEXPL install path, open workspace root, `GET /onboarding` gate URL, `bridge.json` discovery path, and instructions to register and configure automatic hooks).
-  - `Copy Gate URL` — copies `http://127.0.0.1:<port>/onboarding` directly to the clipboard.
-  - `+ Add to AGENTS.md` / `Remove AGENTS.md Block` — inserts or removes a `<!-- VEXPL-ONBOARDING-START -->` section without modifying the rest of the file.
-  - `+ VEXPL_CONNECT.md` — writes the live onboarding guide into the selected folder.
-- **Side 2 · Automatic Harness Hooks**:
-  - Event filters for `Reads`, `Writes/Creates/Deletes`, and `Shell Paths`.
-- **Notifier Script** (`<config_dir>/hooks/vexpl-notify.ps1` on Windows / `vexpl-notify.sh` on Linux) — reads `bridge.json` for the live port, works as a CLI command (`vexpl-notify <agent> <action> <path>`) or as a JSON stdin hook, and natively parses `apply_patch` diffs (`Update`/`Add`/`Delete`/`Move`) and common shell read/search/delete commands.
-- **Opt-In Authenticated LAN Bridge (Multi-Machine)** — disabled by default (`127.0.0.1` loopback only). When enabled in `AI & MCP`, starts a separate listener on `0.0.0.0:47835..47845` that requires `Authorization: Bearer <token>` on every request (returning `401 Unauthorized` without a valid token), with `Copy Remote Prompt`, `Copy Token`, and `Rotate Token` controls.
-  - **Hook Install / Remove** for Antigravity (`.agents/hooks.json`), Claude Code (`.claude/settings.json`), and Cursor (`.cursor/hooks.json`), preserving existing user settings.
+  - `Auto-discover in: [Root] [Focused Voxel]` — toggle `AGENTS.md` (inserts/removes a `<!-- VEXPL-ONBOARDING-START -->` block without modifying the rest of the file) or `VEXPL_CONNECT.md` with clear active status indicators.
+  - `Advanced / Manual Setup` — collapsible drawer containing `Copy Gate URL` (`http://127.0.0.1:<port>/onboarding`) and manual agent registration.
+- **2 · Automatic Hooks**:
+  - Event filters for `Reads`, `Writes/Creates/Deletes`, and `Shell Paths` automatically rewrite the universal notifier script on toggle.
+  - **Notifier Script** (`<config_dir>/hooks/vexpl-notify.ps1` on Windows / `vexpl-notify.sh` on Linux) — reads `bridge.json` for the live port, works as a CLI command (`vexpl-notify <agent> <action> <path>`) or as a JSON stdin hook, and natively parses `apply_patch` diffs (`Update`/`Add`/`Delete`/`Move`) and common shell read/search/delete commands.
+  - **Detected Harness Hooks** — detects and manages Codex (`~/.codex/hooks.json`), Antigravity (`.agents/hooks.json`), Claude Code (`.claude/settings.json`), and Cursor (`.cursor/hooks.json`), preserving existing user settings and offering direct `Edit` access in VEXPL's editor.
+  - **Opt-In Authenticated LAN Bridge (Multi-Machine)** — disabled by default (`127.0.0.1` loopback only). When enabled in `AI & MCP`, starts a separate listener on `0.0.0.0:47835..47845` that requires `Authorization: Bearer <token>` on every request (returning `401 Unauthorized` without a valid token), with `Copy Remote Prompt`, `Copy Token`, and `Rotate Token` controls.
+- **Universal `▸ Launch` Buttons**: Connected Agents and `LAUNCH IN THIS VOXEL` resolve installed IDEs, CLI harnesses (`FreeHand`, `OpenClaw`, `Codex`, `Claude Code`, etc.), and AI desktop apps (`LM Studio`, `Ollama`, `Claude Desktop`, `Jan`, `AnythingLLM`) to launch directly in the focused folder.
 
 ---
 
@@ -37,7 +35,7 @@ Checks that the bridge is running and returns machine, version, OS, active port,
 ```json
 {
   "app": "VEXPL",
-  "version": "0.5.5-beta",
+  "version": "0.7.1-beta",
   "machine": "<hostname>",
   "os": "Windows",
   "bridge": "active",

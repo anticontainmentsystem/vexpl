@@ -386,6 +386,19 @@ pub enum HitKind {
     },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ViewportContextTarget {
+    ActiveVoxel(NodeId),
+    NeighborVoxel(NodeId),
+    Background,
+}
+
+#[derive(Debug, Clone)]
+pub struct ViewportContextMenuState {
+    pub screen_pos: Vec2,
+    pub target: ViewportContextTarget,
+}
+
 #[derive(Debug, Clone)]
 pub struct HoverInfo {
     pub title: String,
@@ -710,6 +723,16 @@ pub struct VoxelWorldState {
     pub view_dist_mult: f32,
     pub is_panning: bool,
     pub last_pan_cursor: Option<Vec2>,
+    /// User-configurable mouse button for 3D viewport panning (automatically swaps 3D context menu button!).
+    pub pan_mouse_button: crate::settings::PanMouseButton,
+    /// Optional keyboard hold-key + Left-Drag to pan (None by default).
+    pub pan_hold_key: crate::settings::PanHoldKey,
+    /// Live frame flag: true when the configured PanHoldKey is held outside text inputs.
+    pub pan_hold_key_down: bool,
+    /// Tracks Right-Mouse press position in MiddleOrRight mode to distinguish quick click (<5px) vs pan drag.
+    pub pending_rmb_press: Option<Vec2>,
+    /// Open 3D viewport contextual menu (on active voxel, neighbor voxel, or empty background).
+    pub viewport_context_menu: Option<ViewportContextMenuState>,
     pub viewport_aspect: f32,
     pub needs_rebuild: bool,
     pub hit_targets: Vec<HitTarget>,
@@ -819,6 +842,11 @@ impl Default for VoxelWorldState {
             view_dist_mult: 1.0,
             is_panning: false,
             last_pan_cursor: None,
+            pan_mouse_button: crate::settings::PanMouseButton::Middle,
+            pan_hold_key: crate::settings::PanHoldKey::None,
+            pan_hold_key_down: false,
+            pending_rmb_press: None,
+            viewport_context_menu: None,
             viewport_aspect: 16.0 / 9.0,
             needs_rebuild: false,
             hit_targets: Vec::new(),
@@ -3106,6 +3134,44 @@ pub fn pointer_pick_and_click_system(
         }
     }
 
+    // 3D Viewport Context Menu trigger (automatically swaps between Right-Click & Middle-Click based on pan_mouse_button!)
+    let ctx_target_from_hit = |bh: &Option<(f32, HitTarget)>, active_id: NodeId| -> ViewportContextTarget {
+        match bh.as_ref().map(|(_, h)| &h.kind) {
+            Some(HitKind::ActiveVoxel) => ViewportContextTarget::ActiveVoxel(active_id),
+            Some(HitKind::NeighborVoxel { target_id, .. })
+            | Some(HitKind::Pipe { target_id, .. }) => {
+                ViewportContextTarget::NeighborVoxel(*target_id)
+            }
+            _ => ViewportContextTarget::Background,
+        }
+    };
+    let open_ctx_now = match state.pan_mouse_button {
+        crate::settings::PanMouseButton::Middle => mouse_buttons.just_pressed(MouseButton::Right),
+        crate::settings::PanMouseButton::Right => mouse_buttons.just_pressed(MouseButton::Middle),
+        crate::settings::PanMouseButton::MiddleOrRight => {
+            if mouse_buttons.just_released(MouseButton::Right) {
+                state
+                    .pending_rmb_press
+                    .take()
+                    .map(|start| start.distance(cursor_pos) < 5.0)
+                    .unwrap_or(false)
+            } else {
+                false
+            }
+        }
+    };
+    if open_ctx_now && state.tree.is_some() {
+        state.viewport_context_menu = Some(ViewportContextMenuState {
+            screen_pos: cursor_pos,
+            target: ctx_target_from_hit(&best_hit, state.active_id),
+        });
+        return;
+    }
+
+    if mouse_buttons.just_pressed(MouseButton::Left) && !state.pan_hold_key_down {
+        state.viewport_context_menu = None;
+    }
+
     let Some((_, hit)) = best_hit else {
         state.hover = None;
         update_pipe_highlights(&pipes, &mut materials, None, state.overlay_mode);
@@ -3169,7 +3235,8 @@ pub fn pointer_pick_and_click_system(
     update_pipe_highlights(&pipes, &mut materials, highlight_id, state.overlay_mode);
     update_edge_highlights(&edges, &mut materials, state.active_id, highlight_id, state.overlay_mode);
 
-    if mouse_buttons.just_pressed(MouseButton::Left) {
+    if mouse_buttons.just_pressed(MouseButton::Left) && !state.pan_hold_key_down {
+        state.viewport_context_menu = None;
         state.follow_path_queue.clear();
         state.pending_arrival_face = None;
         match hit.kind {

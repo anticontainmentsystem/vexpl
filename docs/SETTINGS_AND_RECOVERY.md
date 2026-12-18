@@ -17,6 +17,7 @@ Saved on change (debounced) and on clean exit:
 - Right Panel widget visibility (`Guide`, `Live Controls`, `Alerts`, `Pan Minimap`) and order
 - Telemetry Console visibility
 - `Follow AI Camera`, `Follow AI Searches` (off by default), `Auto-Turn Voxel Face`, `Follow Agent Edits`
+- Viewport navigation & editor preferences: `pan_mouse_button` (`middle` / `right` / `both`), `pan_hold_key` (`none` / `space` / `alt` / `shift`), and `editor_highlight_changes` (`true` by default)
 - `System Folders`, `Symlinks & Links`, `Direct` vs `Subtree` front-face mode, RustyFiles accent matching
 - `auto_check_updates` — background GitHub Releases check on startup (`true` by default)
 - Tree Snapshot Cache settings (`cache_enabled`, `cache_dir`, `cache_exit_policy`)

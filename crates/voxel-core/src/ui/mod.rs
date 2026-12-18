@@ -24,17 +24,18 @@ use right_panel::render_right_widgets_panel;
 use search_panel::{
     poll_background_search, render_search_drawer_tab, trigger_workspace_search,
 };
-use syntax::{highlight_code_job_with_search, CodeLang};
+use syntax::{highlight_code_job_with_search_and_diff, CodeLang};
 use telemetry::render_callouts_and_telemetry_console;
 use terminal_panel::render_terminal_drawer_tab;
 
 use crate::agent_bridge::{
     bridge_info_file_path, detect_lan_ipv4, generate_lan_token, has_vexpl_agents_md_block,
-    install_harness_hook, install_universal_hook_script, install_vexpl_agents_md_block,
-    is_harness_hook_installed, onboarding_prompt_text, remote_onboarding_prompt_text,
-    remove_harness_hook, remove_vexpl_agents_md_block, save_registered_agents,
-    universal_hook_one_liner, universal_hook_script_path, write_bridge_info_file,
-    write_vexpl_connect_doc, AgentBridgeEvent, HarnessTarget, RegisteredAgent,
+    has_vexpl_connect_doc, install_harness_hook, install_universal_hook_script,
+    install_vexpl_agents_md_block, is_harness_hook_installed, onboarding_prompt_text,
+    remote_onboarding_prompt_text, remove_harness_hook, remove_vexpl_agents_md_block,
+    save_registered_agents, universal_hook_one_liner, universal_hook_script_path,
+    write_bridge_info_file, write_vexpl_connect_doc, AgentBridgeEvent, HarnessTarget,
+    RegisteredAgent,
 };
 use crate::archives::{copy_dir_recursive, create_zip_from_files};
 use crate::cache::{clear_all_cache, delete_cache_entry, load_tree_snapshot, save_tree_snapshot};
@@ -43,10 +44,10 @@ use crate::hotkeys::{
     Action, AppActionEvent, HotkeyStore, ALL_ACTIONS, ALL_HOTKEY_CATEGORIES,
 };
 use crate::integrations::{
-    inspect_ai_model_file, inspect_git_repo, install_mcpmount_windows, launch_ide_target,
-    launch_markdown_app, pick_free_windows_drive_letter, scaffold_workspace_blueprint,
-    scan_ai_ecosystem_blocking, scan_markdown_folder, MarkdownDocSummary, WorkspaceBlueprint,
-    ALL_BLUEPRINTS,
+    inspect_ai_model_file, inspect_git_repo, install_mcpmount_windows, launch_desktop_app,
+    launch_ide_target, launch_markdown_app, pick_free_windows_drive_letter,
+    scaffold_workspace_blueprint, scan_ai_ecosystem_blocking, scan_markdown_folder,
+    MarkdownDocSummary, WorkspaceBlueprint, ALL_BLUEPRINTS,
 };
 use crate::vault::{
     audit_folder_secrets, encryption_backend_label, export_vault_to_dotenv,
@@ -738,6 +739,21 @@ pub fn render_hud_system(
             ui.agent_touched_files.truncate(10);
         }
 
+        // Silently snapshot pre-edit text on Read events so the next agent Edit immediately has a real Live Diff!
+        let act_low = fev.action_label.to_ascii_lowercase();
+        let is_read_ev = act_low.contains("read");
+        let is_create_ev = act_low.contains("create");
+        if is_read_ev && fev.path.is_file() {
+            let meta_ok = fs::metadata(&fev.path)
+                .map(|m| m.len() <= 512 * 1024)
+                .unwrap_or(false);
+            if meta_ok {
+                if let Ok(read_txt) = fs::read_to_string(&fev.path) {
+                    ui.record_file_baseline(&fev.path, &read_txt);
+                }
+            }
+        }
+
         let is_currently_open = ui
             .editing_file_path
             .as_ref()
@@ -771,31 +787,40 @@ pub fn render_hud_system(
                                 }
                                 LiveDiffLine::Context(_, _) => None,
                             });
-                            ui.editing_prev_content =
-                                std::mem::replace(&mut ui.editing_file_content, fresh_text);
+                            let old_text =
+                                std::mem::replace(&mut ui.editing_file_content, fresh_text.clone());
+                            ui.record_file_baseline(&fev.path, &old_text);
+                            ui.editing_prev_content = old_text;
                             ui.editing_diff_stats = (add_n, rem_n);
                             ui.editing_live_diff = dlines;
+                            ui.editing_diff_source = "vs Previous Edit".to_string();
                             ui.editing_focus_line = first_ln;
                             ui.editing_scroll_to_line = first_ln;
                             ui.editing_external_changed = None;
                             ui.editing_last_agent_badge =
                                 Some((badge, fev.rgb, fev.time_str.clone(), now));
+                            ui.sync_active_to_ide_tabs();
                         } else if fev.is_agent {
                             ui.editing_last_agent_badge =
                                 Some((badge, fev.rgb, fev.time_str.clone(), now));
                         }
                     } else if should_follow_new {
+                        ui.sync_active_to_ide_tabs();
                         ui.editing_file_path = Some(fev.path.clone());
                         ui.editing_prev_content = fresh_text.clone();
-                        ui.editing_file_content = fresh_text;
+                        ui.editing_file_content = fresh_text.clone();
                         ui.editing_file_dirty = false;
                         ui.editing_live_diff.clear();
                         ui.editing_diff_stats = (0, 0);
+                        ui.editing_diff_source.clear();
                         ui.editing_focus_line = None;
                         ui.editing_scroll_to_line = None;
                         ui.editing_external_changed = None;
                         ui.editing_last_agent_badge =
                             Some((badge, fev.rgb, fev.time_str.clone(), now));
+                        // Immediately compute diff against prior baseline, prior tab, or Git HEAD!
+                        ui.populate_best_diff_for_active(&fev.path, &fresh_text, is_create_ev);
+                        ui.sync_active_to_ide_tabs();
                     }
                 }
             }
@@ -822,13 +847,6 @@ pub fn render_hud_system(
     state.ui_wants_pointer = ctx.is_pointer_over_area() || ctx.wants_pointer_input();
     state.ui_blocks_pan = modal_open || ctx.wants_pointer_input() || ctx.is_using_pointer();
     state.ui_wants_keyboard = ctx.wants_keyboard_input();
-
-    if !state.ui_blocks_pan && state.pipe_travel.is_none() {
-        let egui_mid = ctx.input(|i| i.pointer.button_down(egui::PointerButton::Middle));
-        if egui_mid && !state.is_panning && !ctx.is_pointer_over_area() {
-            state.is_panning = true;
-        }
-    }
 
     let tree_opt = state.tree.clone();
     let current_root_path = tree_opt
@@ -1441,6 +1459,74 @@ pub fn render_hud_system(
                         pending_actions.push(Action::OpenWatchdogManager);
                         m.close_menu();
                     }
+                    m.separator();
+                    m.menu_button("Viewport Pan & Mouse…", |pm| {
+                        pm.set_min_width(280.0);
+                        pm.label(
+                            egui::RichText::new("PAN MOUSE BUTTON")
+                                .monospace()
+                                .strong()
+                                .size(9.5)
+                                .color(c32(56, 189, 248, 255)),
+                        );
+                        for opt in [
+                            crate::settings::PanMouseButton::Middle,
+                            crate::settings::PanMouseButton::Right,
+                            crate::settings::PanMouseButton::MiddleOrRight,
+                        ] {
+                            let active = state.pan_mouse_button == opt;
+                            if pm.selectable_label(active, opt.label()).clicked() {
+                                state.pan_mouse_button = opt;
+                                state.viewport_context_menu = None;
+                                state.status_toast = Some((
+                                    format!(
+                                        "Pan: {} · 3D Menu: {}",
+                                        opt.pan_short_label(),
+                                        opt.context_menu_short_label()
+                                    ),
+                                    now,
+                                    false,
+                                ));
+                                pm.close_menu();
+                            }
+                        }
+                        pm.separator();
+                        pm.label(
+                            egui::RichText::new("HOLD-KEY + LEFT-DRAG PAN (OPTIONAL)")
+                                .monospace()
+                                .strong()
+                                .size(9.5)
+                                .color(c32(127, 227, 181, 255)),
+                        );
+                        for hk in [
+                            crate::settings::PanHoldKey::None,
+                            crate::settings::PanHoldKey::Space,
+                            crate::settings::PanHoldKey::Alt,
+                            crate::settings::PanHoldKey::Shift,
+                        ] {
+                            let active = state.pan_hold_key == hk;
+                            if pm.selectable_label(active, hk.label()).clicked() {
+                                state.pan_hold_key = hk;
+                                state.status_toast = Some((
+                                    format!("Pan hold-key: {}", hk.label()),
+                                    now,
+                                    false,
+                                ));
+                                pm.close_menu();
+                            }
+                        }
+                        pm.separator();
+                        pm.label(
+                            egui::RichText::new(format!(
+                                "Active → Pan: {} · Menu: {}",
+                                state.pan_mouse_button.pan_short_label(),
+                                state.pan_mouse_button.context_menu_short_label()
+                            ))
+                            .monospace()
+                            .size(9.2)
+                            .color(c32(148, 163, 184, 255)),
+                        );
+                    });
                     m.separator();
                     if m.add(hk_btn("Zoom In", Action::ZoomIn, &hotkeys)).clicked() {
                         pending_actions.push(Action::ZoomIn);
@@ -3592,12 +3678,14 @@ pub fn render_hud_system(
                                     });
                                     if let Some(af_item) = open_agent_file {
                                         if let Ok(txt) = fs::read_to_string(&af_item.path) {
+                                            ui.sync_active_to_ide_tabs();
                                             ui.editing_file_path = Some(af_item.path.clone());
                                             ui.editing_prev_content = txt.clone();
-                                            ui.editing_file_content = txt;
+                                            ui.editing_file_content = txt.clone();
                                             ui.editing_file_dirty = false;
                                             ui.editing_live_diff.clear();
                                             ui.editing_diff_stats = (0, 0);
+                                            ui.editing_diff_source.clear();
                                             ui.editing_external_changed = None;
                                             ui.editing_last_agent_badge = Some((
                                                 format!("[{}] {}", af_item.callsign, af_item.action_label),
@@ -3605,6 +3693,12 @@ pub fn render_hud_system(
                                                 af_item.time_str,
                                                 now,
                                             ));
+                                            ui.populate_best_diff_for_active(
+                                                &af_item.path,
+                                                &txt,
+                                                af_item.action_label.eq_ignore_ascii_case("created"),
+                                            );
+                                            ui.sync_active_to_ide_tabs();
                                         }
                                     }
                                 });
@@ -3724,7 +3818,13 @@ pub fn render_hud_system(
                                             .clicked()
                                         {
                                             ui.editor_view_mode = 1;
+                                            if ui.editing_live_diff.is_empty() {
+                                                let cur_txt = ui.editing_file_content.clone();
+                                                ui.populate_best_diff_for_active(&edit_path, &cur_txt, false);
+                                            }
                                         }
+                                        bar.checkbox(&mut ui.editor_highlight_changes, "HL")
+                                            .on_hover_text("Highlight changed lines (+ emerald / ~ amber) in the code viewer");
                                         if let Some(ln) = ui.editing_focus_line {
                                             if bar
                                                 .small_button(
@@ -3811,14 +3911,25 @@ pub fn render_hud_system(
                                             .into_iter()
                                             .next()
                                             .unwrap_or_default();
+                                        let inline_diff_markers = if ui.editor_highlight_changes {
+                                            changed_line_markers(&ui.editing_live_diff)
+                                        } else {
+                                            std::collections::HashMap::new()
+                                        };
                                         let mut inline_layouter =
                                             |ui_ref: &egui::Ui, string: &str, wrap_width: f32| {
-                                                let job = highlight_code_job_with_search(
+                                                let dm = if inline_diff_markers.is_empty() {
+                                                    None
+                                                } else {
+                                                    Some(&inline_diff_markers)
+                                                };
+                                                let job = highlight_code_job_with_search_and_diff(
                                                     string,
                                                     inline_lang,
                                                     11.5,
                                                     wrap_width,
                                                     &hl_term,
+                                                    dm,
                                                 );
                                                 ui_ref.fonts(|f| f.layout_job(job))
                                             };
@@ -6753,7 +6864,7 @@ pub fn render_hud_system(
                             .show(panel, |sc| {
                                 let card_inner_w = (sc.available_width() - 24.0).max(180.0);
 
-                                // CARD 1: Self-Service AI Agent Onboarding & Registration Bridge
+                                // CARD 1: Clear 2-Path AI Agent Onboarding & Bridge
                                 egui::Frame::NONE
                                     .fill(c32(10, 16, 27, 232))
                                     .corner_radius(egui::CornerRadius::ZERO)
@@ -6763,13 +6874,13 @@ pub fn render_hud_system(
                                         card.set_width(card_inner_w);
                                         card.horizontal(|h| {
                                             h.label(
-                                                egui::RichText::new("AI AGENT ONBOARDING BRIDGE")
+                                                egui::RichText::new("AI AGENT BRIDGE")
                                                     .monospace()
-                                                    .size(10.0)
+                                                    .size(10.2)
                                                     .strong()
                                                     .color(c32(192, 132, 252, 255)),
                                             );
-                                             h.with_layout(
+                                            h.with_layout(
                                                 egui::Layout::right_to_left(egui::Align::Center),
                                                 |r| {
                                                     r.label(
@@ -6782,127 +6893,130 @@ pub fn render_hud_system(
                                                         .color(c32(127, 227, 181, 255)),
                                                     )
                                                     .on_hover_text(format!(
-                                                        "Onboarding gate: http://127.0.0.1:{bridge_port}/onboarding\nDiscovery file: {}\nExecutable: {}",
+                                                        "Live onboarding gate: http://127.0.0.1:{bridge_port}/onboarding\nDiscovery file: {}\nExecutable: {}",
                                                         bridge_info_file_path(&cfg_dir).display(),
                                                         agent_bridge.0.install_exe.display()
                                                     ));
                                                 },
                                             );
                                         });
-                                        card.add_space(3.0);
+                                        card.label(
+                                            egui::RichText::new(
+                                                "Connect AI tools to watch file edits in 3D and share VEXPL's workspace map & search.",
+                                            )
+                                            .size(9.4)
+                                            .color(c32(148, 163, 184, 245)),
+                                        );
+                                        card.add_space(4.0);
                                         let target_scope_dir = if ui.hook_scope_root {
                                             tree.root_path.clone()
                                         } else {
                                             active_node.full_path.clone()
                                         };
-                                        card.horizontal_wrapped(|h| {
-                                            h.label(
-                                                egui::RichText::new("Scope:")
-                                                    .monospace()
-                                                    .size(9.5)
-                                                    .color(c32(148, 163, 184, 255)),
-                                            );
-                                            if h.selectable_label(ui.hook_scope_root, "Workspace Root")
-                                                .clicked()
-                                            {
-                                                ui.hook_scope_root = true;
-                                            }
-                                            if h.selectable_label(!ui.hook_scope_root, "Focused Voxel")
-                                                .clicked()
-                                            {
-                                                ui.hook_scope_root = false;
-                                            }
-                                        });
-                                        card.separator();
-
-                                        // ---- SIDE 1: AGENT SELF-ONBOARDING (ANY HARNESS) ----
-                                        card.label(
-                                            egui::RichText::new(
-                                                "SIDE 1 · AGENT SELF-ONBOARDING (ANY HARNESS)",
-                                            )
-                                            .monospace()
-                                            .strong()
-                                            .size(9.6)
-                                            .color(c32(192, 132, 252, 255)),
-                                        );
-                                        card.label(
-                                            egui::RichText::new(
-                                                "Works with any AI agent or CLI that can read AGENTS.md or call localhost HTTP.",
-                                            )
-                                            .size(9.6)
-                                            .color(c32(148, 163, 184, 255)),
-                                        );
-                                        card.add_space(4.0);
-                                        let agents_md_installed =
-                                            has_vexpl_agents_md_block(&target_scope_dir);
                                         let bridge_snap = agent_bridge
                                             .0
                                             .shared_state
                                             .lock()
                                             .map(|g| g.clone())
                                             .unwrap_or_default();
-                                        card.horizontal_wrapped(|h| {
-                                            let copy_btn = egui::Button::new(
-                                                egui::RichText::new("▸ Copy Onboarding Prompt")
-                                                    .strong()
-                                                    .size(10.0)
-                                                    .color(c32(248, 250, 252, 255)),
+
+                                        card.separator();
+                                        // ---- PATH 1: QUICK CONNECT (CHAT PROMPT & AUTO-DISCOVER DOCS) ----
+                                        card.label(
+                                            egui::RichText::new("1 · QUICK CONNECT (ANY AI CHAT)")
+                                                .monospace()
+                                                .strong()
+                                                .size(9.6)
+                                                .color(c32(192, 132, 252, 255)),
+                                        );
+                                        card.label(
+                                            egui::RichText::new(
+                                                "Fastest setup — paste into any AI chat; it discovers this machine, registers, and wires hooks.",
                                             )
-                                            .fill(c32(192, 132, 252, 62))
-                                            .stroke(egui::Stroke::new(
-                                                1.0_f32,
-                                                c32(192, 132, 252, 200),
+                                            .size(9.3)
+                                            .color(c32(148, 163, 184, 255)),
+                                        );
+                                        card.add_space(4.0);
+                                        let copy_btn = egui::Button::new(
+                                            egui::RichText::new("▸ Copy Onboarding Prompt")
+                                                .strong()
+                                                .size(10.4)
+                                                .color(c32(248, 250, 252, 255)),
+                                        )
+                                        .min_size(egui::vec2((card_inner_w - 6.0).max(160.0), 25.0))
+                                        .fill(c32(192, 132, 252, 68))
+                                        .stroke(egui::Stroke::new(
+                                            1.1_f32,
+                                            c32(192, 132, 252, 215),
+                                        ));
+                                        if card
+                                            .add(copy_btn)
+                                            .on_hover_text(
+                                                "Copies a machine-aware prompt (machine name, install path, active workspace, /onboarding gate & hook instructions)",
+                                            )
+                                            .clicked()
+                                        {
+                                            let _ = install_universal_hook_script(
+                                                &cfg_dir,
+                                                bridge_port,
+                                                ui.hook_opts,
+                                            );
+                                            let _ = write_bridge_info_file(
+                                                bridge_port,
+                                                &cfg_dir,
+                                                &bridge_snap,
+                                            );
+                                            ctx.copy_text(onboarding_prompt_text(
+                                                bridge_port,
+                                                &cfg_dir,
+                                                &bridge_snap,
                                             ));
-                                            if h.add(copy_btn)
-                                                .on_hover_text(
-                                                    "Copy full machine-detected setup prompt to clipboard (machine name, install path, active root, /onboarding gate, live port discovery, and automatic hook setup)",
-                                                )
+                                            state.status_toast = Some((
+                                                format!(
+                                                    "Copied onboarding prompt for {} — paste into any AI chat",
+                                                    agent_bridge.0.machine_name
+                                                ),
+                                                now,
+                                                false,
+                                            ));
+                                        }
+
+                                        card.add_space(5.0);
+                                        // Workspace Auto-Discover files (with clear scope right alongside)
+                                        card.horizontal_wrapped(|h| {
+                                            h.label(
+                                                egui::RichText::new("Auto-discover in:")
+                                                    .monospace()
+                                                    .size(9.1)
+                                                    .color(c32(148, 163, 184, 240)),
+                                            );
+                                            if h.selectable_label(ui.hook_scope_root, "Root")
+                                                .on_hover_text("Write AGENTS.md / VEXPL_CONNECT.md / project hooks in Workspace Root")
                                                 .clicked()
                                             {
-                                                let _ = install_universal_hook_script(
-                                                    &cfg_dir,
-                                                    bridge_port,
-                                                    ui.hook_opts,
-                                                );
-                                                let _ = write_bridge_info_file(
-                                                    bridge_port,
-                                                    &cfg_dir,
-                                                    &bridge_snap,
-                                                );
-                                                ctx.copy_text(onboarding_prompt_text(
-                                                    bridge_port,
-                                                    &cfg_dir,
-                                                    &bridge_snap,
-                                                ));
-                                                state.status_toast = Some((
-                                                    format!(
-                                                        "Copied onboarding prompt for {} to clipboard — paste into any AI chat",
-                                                        agent_bridge.0.machine_name
-                                                    ),
-                                                    now,
-                                                    false,
-                                                ));
+                                                ui.hook_scope_root = true;
                                             }
-                                            if h.small_button("Copy Gate URL")
-                                                .on_hover_text(format!(
-                                                    "Copy http://127.0.0.1:{bridge_port}/onboarding — live self-onboarding guide served by VEXPL"
-                                                ))
+                                            if h.selectable_label(!ui.hook_scope_root, "Focused Voxel")
+                                                .on_hover_text("Write AGENTS.md / VEXPL_CONNECT.md / project hooks in the focused folder")
                                                 .clicked()
                                             {
-                                                ctx.copy_text(format!(
-                                                    "http://127.0.0.1:{bridge_port}/onboarding"
-                                                ));
-                                                state.status_toast = Some((
-                                                    format!(
-                                                        "Copied http://127.0.0.1:{bridge_port}/onboarding to clipboard"
-                                                    ),
-                                                    now,
-                                                    false,
-                                                ));
+                                                ui.hook_scope_root = false;
                                             }
+                                        });
+                                        let agents_md_installed =
+                                            has_vexpl_agents_md_block(&target_scope_dir);
+                                        let connect_md_installed =
+                                            has_vexpl_connect_doc(&target_scope_dir);
+                                        card.horizontal_wrapped(|h| {
                                             if agents_md_installed {
-                                                if h.small_button("Update AGENTS.md")
-                                                    .on_hover_text("Refresh VEXPL section inside AGENTS.md")
+                                                h.label(
+                                                    egui::RichText::new("✓ AGENTS.md")
+                                                        .monospace()
+                                                        .size(9.3)
+                                                        .color(c32(52, 211, 153, 255)),
+                                                );
+                                                if h.small_button("Update")
+                                                    .on_hover_text("Refresh VEXPL block inside AGENTS.md")
                                                     .clicked()
                                                 {
                                                     match install_vexpl_agents_md_block(
@@ -6923,8 +7037,8 @@ pub fn render_hud_system(
                                                         }
                                                     }
                                                 }
-                                                if h.small_button("Remove AGENTS.md Block")
-                                                    .on_hover_text("Removes only VEXPL's marked block; preserves your other AGENTS.md content")
+                                                if h.small_button("×")
+                                                    .on_hover_text("Remove VEXPL block from AGENTS.md (preserves your other content)")
                                                     .clicked()
                                                 {
                                                     match remove_vexpl_agents_md_block(
@@ -6941,9 +7055,9 @@ pub fn render_hud_system(
                                                     }
                                                 }
                                             } else if h
-                                                .small_button("+ Add to AGENTS.md")
+                                                .small_button("+ AGENTS.md")
                                                 .on_hover_text(
-                                                    "Adds a cleanly marked VEXPL onboarding block to AGENTS.md (OpenCode, Goose, OpenClaw, Codex, Cline, etc.)",
+                                                    "Adds a marked VEXPL section to AGENTS.md so future agent sessions connect automatically",
                                                 )
                                                 .clicked()
                                             {
@@ -6971,9 +7085,15 @@ pub fn render_hud_system(
                                                     }
                                                 }
                                             }
-                                            if h.small_button("+ VEXPL_CONNECT.md")
+                                            h.separator();
+                                            let conn_lbl = if connect_md_installed {
+                                                "✓ VEXPL_CONNECT.md"
+                                            } else {
+                                                "+ VEXPL_CONNECT.md"
+                                            };
+                                            if h.small_button(conn_lbl)
                                                 .on_hover_text(
-                                                    "Drop VEXPL_CONNECT.md into selected scope so any AI opened there knows how to connect",
+                                                    "Write or refresh standalone VEXPL_CONNECT.md in this folder (alternative if you don't use AGENTS.md)",
                                                 )
                                                 .clicked()
                                             {
@@ -6999,25 +7119,55 @@ pub fn render_hud_system(
                                                     Err(e) => state.status_toast = Some((e, now, true)),
                                                 }
                                             }
-                                            if h.small_button(if ui.show_manual_agent_form {
-                                                "× Close Form"
-                                            } else {
-                                                "+ Register Manually"
-                                            })
-                                            .clicked()
-                                            {
-                                                ui.show_manual_agent_form =
-                                                    !ui.show_manual_agent_form;
-                                            }
                                         });
 
-                                        card.add_space(6.0);
+                                        egui::CollapsingHeader::new(
+                                            egui::RichText::new("Advanced / Manual Setup")
+                                                .monospace()
+                                                .size(9.0)
+                                                .color(c32(148, 163, 184, 225)),
+                                        )
+                                        .id_salt("vexpl_onboarding_advanced")
+                                        .default_open(ui.show_manual_agent_form)
+                                        .show(card, |adv| {
+                                            adv.horizontal_wrapped(|h| {
+                                                if h.small_button("Copy Gate URL")
+                                                    .on_hover_text(format!(
+                                                        "Copy http://127.0.0.1:{bridge_port}/onboarding — live self-onboarding guide served by VEXPL"
+                                                    ))
+                                                    .clicked()
+                                                {
+                                                    ctx.copy_text(format!(
+                                                        "http://127.0.0.1:{bridge_port}/onboarding"
+                                                    ));
+                                                    state.status_toast = Some((
+                                                        format!(
+                                                            "Copied http://127.0.0.1:{bridge_port}/onboarding"
+                                                        ),
+                                                        now,
+                                                        false,
+                                                    ));
+                                                }
+                                                if h.small_button(if ui.show_manual_agent_form {
+                                                    "× Close Manual Form"
+                                                } else {
+                                                    "+ Register Agent Manually"
+                                                })
+                                                .clicked()
+                                                {
+                                                    ui.show_manual_agent_form =
+                                                        !ui.show_manual_agent_form;
+                                                }
+                                            });
+                                        });
+
+                                        card.add_space(4.0);
                                         card.separator();
 
-                                        // ---- SIDE 2: AUTOMATIC HARNESS HOOKS (DETERMINISTIC) ----
+                                        // ---- PATH 2: AUTOMATIC HARNESS HOOKS ----
                                         card.label(
                                             egui::RichText::new(
-                                                "SIDE 2 · AUTOMATIC HARNESS HOOKS (DETERMINISTIC)",
+                                                "2 · AUTOMATIC HOOKS (STREAM TOOL CALLS)",
                                             )
                                             .monospace()
                                             .strong()
@@ -7026,58 +7176,71 @@ pub fn render_hud_system(
                                         );
                                         card.label(
                                             egui::RichText::new(
-                                                "The harness itself auto-registers & streams reads/writes — zero LLM memory needed. (OS Watcher always catches disk edits even with zero hooks.)",
+                                                "Streams reads, edits & searches automatically on every tool call (OS watcher also tracks disk edits).",
                                             )
-                                            .size(9.5)
+                                            .size(9.3)
                                             .color(c32(148, 163, 184, 255)),
                                         );
                                         card.add_space(3.0);
+                                        let mut hook_opts_changed = false;
                                         card.horizontal_wrapped(|h| {
-                                            h.checkbox(&mut ui.hook_opts.stream_reads, "Reads");
-                                            h.checkbox(
-                                                &mut ui.hook_opts.stream_writes,
-                                                "Writes/Creates/Deletes",
+                                            h.label(
+                                                egui::RichText::new("Stream:")
+                                                    .monospace()
+                                                    .size(9.1)
+                                                    .color(c32(148, 163, 184, 235)),
                                             );
-                                            h.checkbox(
-                                                &mut ui.hook_opts.extract_shell_paths,
-                                                "Shell Paths",
-                                            );
+                                            hook_opts_changed |=
+                                                h.checkbox(&mut ui.hook_opts.stream_reads, "Reads").changed();
+                                            hook_opts_changed |= h
+                                                .checkbox(
+                                                    &mut ui.hook_opts.stream_writes,
+                                                    "Writes/Deletes",
+                                                )
+                                                .changed();
+                                            hook_opts_changed |= h
+                                                .checkbox(
+                                                    &mut ui.hook_opts.extract_shell_paths,
+                                                    "Shell Paths",
+                                                )
+                                                .changed();
                                         });
-                                        card.add_space(3.0);
+                                        if hook_opts_changed {
+                                            match install_universal_hook_script(
+                                                &cfg_dir,
+                                                bridge_port,
+                                                ui.hook_opts,
+                                            ) {
+                                                Ok(_) => {
+                                                    state.status_toast = Some((
+                                                        "Updated universal hook script with new stream filters".into(),
+                                                        now,
+                                                        false,
+                                                    ));
+                                                }
+                                                Err(e) => state.status_toast = Some((e, now, true)),
+                                            }
+                                        }
                                         let script_exists =
                                             universal_hook_script_path(&cfg_dir).is_file();
                                         card.horizontal_wrapped(|h| {
-                                            let scr_lbl = if script_exists {
-                                                "↻ Update Universal Script"
-                                            } else {
-                                                "+ Install Universal Script"
-                                            };
-                                            if h.small_button(scr_lbl)
+                                            h.label(
+                                                egui::RichText::new(if script_exists {
+                                                    "✓ Hook script ready"
+                                                } else {
+                                                    "Hook script not installed yet"
+                                                })
+                                                .monospace()
+                                                .size(9.1)
+                                                .color(if script_exists {
+                                                    c32(52, 211, 153, 240)
+                                                } else {
+                                                    c32(251, 191, 36, 240)
+                                                }),
+                                            );
+                                            if h.small_button("Copy 1-Line Command")
                                                 .on_hover_text(
-                                                    "Writes vexpl-notify script (supports both 1-line CLI args and JSON hook stdin)",
-                                                )
-                                                .clicked()
-                                            {
-                                                match install_universal_hook_script(
-                                                    &cfg_dir,
-                                                    bridge_port,
-                                                    ui.hook_opts,
-                                                ) {
-                                                    Ok(p) => {
-                                                        state.status_toast = Some((
-                                                            format!("Installed {}", p.display()),
-                                                            now,
-                                                            false,
-                                                        ));
-                                                    }
-                                                    Err(e) => {
-                                                        state.status_toast = Some((e, now, true))
-                                                    }
-                                                }
-                                            }
-                                            if h.small_button("Copy 1-Line Hook")
-                                                .on_hover_text(
-                                                    "Copy hook command to system clipboard — paste into any AI tool's hook config or shell script (vexpl-notify <agent> <action> <path>)",
+                                                    "Ensures vexpl-notify is installed and copies the 1-line hook command to clipboard",
                                                 )
                                                 .clicked()
                                             {
@@ -7088,28 +7251,35 @@ pub fn render_hud_system(
                                                 );
                                                 ctx.copy_text(universal_hook_one_liner(&cfg_dir));
                                                 state.status_toast = Some((
-                                                    "Copied 1-line hook to clipboard — paste into your AI tool's hook settings".into(),
+                                                    "Copied 1-line hook command to clipboard".into(),
                                                     now,
                                                     false,
                                                 ));
                                             }
                                         });
                                         card.add_space(4.0);
-                                        // Only show harness hook rows for tools the user has registered or already installed
-                                        // in this workspace (never show unsolicited hardcoded agent CLIs!).
-                                        let harness_registered = |target: HarnessTarget| -> bool {
+                                        // Show harness hook rows for tools the user has installed, detected, or registered
+                                        let harness_relevant = |target: HarnessTarget| -> bool {
                                             let needles: &[&str] = match target {
                                                 HarnessTarget::Antigravity => &["antigravity", "agy"],
+                                                HarnessTarget::Codex => &["codex"],
                                                 HarnessTarget::ClaudeCode => &["claude"],
                                                 HarnessTarget::Cursor => &["cursor"],
                                             };
                                             ui.registered_agents.iter().any(|a| {
                                                 let low = a.name.to_ascii_lowercase();
                                                 needles.iter().any(|n| low.contains(n))
+                                            }) || ui.ai_snapshot.ides.iter().any(|ide| {
+                                                let low = ide.name.to_ascii_lowercase();
+                                                needles.iter().any(|n| low.contains(n))
+                                            }) || ui.ai_snapshot.harnesses.iter().any(|ch| {
+                                                let low = ch.name.to_ascii_lowercase();
+                                                needles.iter().any(|n| low.contains(n))
                                             })
                                         };
                                         let all_targets = [
                                             HarnessTarget::Antigravity,
+                                            HarnessTarget::Codex,
                                             HarnessTarget::ClaudeCode,
                                             HarnessTarget::Cursor,
                                         ];
@@ -7118,7 +7288,7 @@ pub fn render_hud_system(
                                             .copied()
                                             .filter(|&ht| {
                                                 is_harness_hook_installed(&target_scope_dir, ht)
-                                                    || harness_registered(ht)
+                                                    || harness_relevant(ht)
                                             })
                                             .collect();
                                         let other_targets: Vec<HarnessTarget> = all_targets
@@ -7140,14 +7310,16 @@ pub fn render_hud_system(
                                                     &target_scope_dir,
                                                     harness,
                                                 );
+                                                let cfg_file = harness.config_path(&target_scope_dir);
                                                 card.horizontal(|h| {
                                                     h.label(
                                                         egui::RichText::new(if installed {
                                                             "[ON]"
                                                         } else {
-                                                            "[--]"
+                                                            "[OFF]"
                                                         })
                                                         .monospace()
+                                                        .strong()
                                                         .size(9.0)
                                                         .color(if installed {
                                                             c32(52, 211, 153, 255)
@@ -7158,14 +7330,14 @@ pub fn render_hud_system(
                                                     h.label(
                                                         egui::RichText::new(harness.label())
                                                             .strong()
-                                                            .size(10.2)
+                                                            .size(10.0)
                                                             .color(c32(226, 232, 240, 255)),
                                                     );
                                                     h.label(
                                                         egui::RichText::new(harness.rel_config_path())
                                                             .monospace()
-                                                            .size(9.2)
-                                                            .color(c32(148, 163, 184, 255)),
+                                                            .size(9.0)
+                                                            .color(c32(148, 163, 184, 235)),
                                                     );
                                                     h.with_layout(
                                                         egui::Layout::right_to_left(
@@ -7173,7 +7345,7 @@ pub fn render_hud_system(
                                                         ),
                                                         |r| {
                                                             if installed {
-                                                                if r.small_button("Remove")
+                                                                if r.small_button("×")
                                                                     .on_hover_text(
                                                                         "Remove VEXPL hook (restores backup if original settings existed)",
                                                                     )
@@ -7196,34 +7368,23 @@ pub fn render_hud_system(
                                                                         }
                                                                     }
                                                                 }
-                                                                if r.small_button("Refresh")
-                                                                    .on_hover_text(
-                                                                        "Update hook with current options",
-                                                                    )
-                                                                    .clicked()
+                                                                if cfg_file.is_file()
+                                                                    && r.small_button("Edit")
+                                                                        .on_hover_text(format!(
+                                                                            "Open {} in VEXPL's Code Editor",
+                                                                            cfg_file.display()
+                                                                        ))
+                                                                        .clicked()
                                                                 {
-                                                                    match install_harness_hook(
-                                                                        &target_scope_dir,
-                                                                        &cfg_dir,
-                                                                        bridge_port,
-                                                                        ui.hook_opts,
-                                                                        harness,
-                                                                    ) {
-                                                                        Ok(p) => {
-                                                                            state.status_toast = Some((
-                                                                                format!(
-                                                                                    "Updated {}",
-                                                                                    p.display()
-                                                                                ),
-                                                                                now,
-                                                                                false,
-                                                                            ));
-                                                                        }
-                                                                        Err(e) => {
-                                                                            state.status_toast = Some((
-                                                                                e, now, true,
-                                                                            ));
-                                                                        }
+                                                                    if let Ok(txt) =
+                                                                        fs::read_to_string(&cfg_file)
+                                                                    {
+                                                                        ui.open_or_switch_ide_file(
+                                                                            cfg_file.clone(),
+                                                                            txt,
+                                                                            None,
+                                                                        );
+                                                                        ui.show_ide_editor = true;
                                                                     }
                                                                 }
                                                             } else if r
@@ -7264,7 +7425,7 @@ pub fn render_hud_system(
                                             }
                                         }
                                         if !other_targets.is_empty() {
-                                            card.menu_button("+ Add Hook Template…", |sub| {
+                                            card.menu_button("+ Other Harness Template…", |sub| {
                                                 for harness in &other_targets {
                                                     let harness = *harness;
                                                     if sub
@@ -7533,43 +7694,83 @@ pub fn render_hud_system(
                                         }
 
                                         card.add_space(6.0);
+                                        card.separator();
                                         let agents_list = ui.registered_agents.clone();
+                                        card.label(
+                                            egui::RichText::new(format!(
+                                                "CONNECTED AGENTS ({})",
+                                                agents_list.len()
+                                            ))
+                                            .monospace()
+                                            .strong()
+                                            .size(9.0)
+                                            .color(c32(125, 211, 252, 235)),
+                                        );
                                         if agents_list.is_empty() {
                                             card.label(
                                                 egui::RichText::new(
-                                                    "No AI agents onboarded yet. Copy the Onboarding Prompt above and paste it into any AI to connect it live!",
+                                                    "No AI agents connected yet. Copy the Onboarding Prompt above and paste it into any AI chat.",
                                                 )
-                                                .monospace()
-                                                .size(9.5)
+                                                .size(9.4)
                                                 .color(c32(100, 116, 139, 255)),
                                             );
                                         } else {
                                             let mut remove_id: Option<String> = None;
+                                            let ides_snap = ui.ai_snapshot.ides.clone();
+                                            let harnesses_snap = ui.ai_snapshot.harnesses.clone();
+                                            let apps_snap = ui.ai_snapshot.ai_apps.clone();
                                             for ag in &agents_list {
+                                                let (ag_rgb, ag_cs, _) =
+                                                    crate::scene::agent_identity_color_and_callsign(
+                                                        &ag.name,
+                                                    );
+                                                let ag_low = ag.name.to_ascii_lowercase();
+                                                // Resolve launcher across explicit command -> detected IDE -> detected CLI harness -> detected AI app!
+                                                let matched_ide = ides_snap.iter().find(|ide| {
+                                                    let il = ide.name.to_ascii_lowercase();
+                                                    il.contains(&ag_low)
+                                                        || ag_low.contains(ide.id)
+                                                        || (ag_low.contains("antigravity") && ide.id == "antigravity")
+                                                });
+                                                let matched_cli = harnesses_snap.iter().find(|ch| {
+                                                    let cl = ch.name.to_ascii_lowercase();
+                                                    cl.contains(&ag_low)
+                                                        || ag_low.contains(ch.id)
+                                                        || ag_low.contains(ch.command_name)
+                                                });
+                                                let matched_app = apps_snap.iter().find(|app| {
+                                                    let al = app.name.to_ascii_lowercase();
+                                                    al.contains(&ag_low) || ag_low.contains(app.id)
+                                                });
+                                                let has_launcher = !ag.command.trim().is_empty()
+                                                    || matched_ide.is_some()
+                                                    || matched_cli.is_some()
+                                                    || matched_app.is_some();
+
                                                 card.horizontal(|h| {
                                                     h.label(
-                                                        egui::RichText::new(if ag.connected_live {
-                                                            "●"
-                                                        } else {
-                                                            "■"
-                                                        })
-                                                        .color(if ag.connected_live {
-                                                            c32(127, 227, 181, 255)
-                                                        } else {
-                                                            c32(192, 132, 252, 255)
-                                                        }),
+                                                        egui::RichText::new(format!("[{ag_cs}]"))
+                                                            .monospace()
+                                                            .strong()
+                                                            .size(9.5)
+                                                            .color(rgb32(ag_rgb)),
                                                     );
                                                     h.label(
                                                         egui::RichText::new(truncate_str(
                                                             &ag.name, 16,
                                                         ))
                                                         .strong()
-                                                        .size(10.5)
+                                                        .size(10.4)
                                                         .color(c32(248, 250, 252, 255)),
                                                     )
                                                     .on_hover_text(format!(
-                                                        "{} · cmd: {}",
-                                                        ag.description, ag.command
+                                                        "{}{}",
+                                                        ag.description,
+                                                        if ag.command.trim().is_empty() {
+                                                            String::new()
+                                                        } else {
+                                                            format!(" · cmd: {}", ag.command)
+                                                        }
                                                     ));
                                                     h.with_layout(
                                                         egui::Layout::right_to_left(
@@ -7582,21 +7783,35 @@ pub fn render_hud_system(
                                                             {
                                                                 remove_id = Some(ag.id.clone());
                                                             }
-                                                            if !ag.command.trim().is_empty()
+                                                            if has_launcher
                                                                 && r.small_button("▸ Launch")
                                                                     .on_hover_text(format!(
-                                                                        "Open terminal in {} running `{}`",
-                                                                        active_node.name,
-                                                                        ag.command
+                                                                        "Launch {} in {}",
+                                                                        ag.name, active_node.name
                                                                     ))
                                                                     .clicked()
                                                             {
-                                                                match platform
-                                                                    .0
-                                                                    .open_terminal_with_command(
+                                                                let res = if !ag.command.trim().is_empty() {
+                                                                    platform.0.open_terminal_with_command(
                                                                         &active_node.full_path,
                                                                         &ag.command,
-                                                                    ) {
+                                                                    )
+                                                                } else if let Some(ide) = matched_ide {
+                                                                    launch_ide_target(
+                                                                        ide,
+                                                                        &active_node.full_path,
+                                                                    )
+                                                                } else if let Some(cli) = matched_cli {
+                                                                    platform.0.open_terminal_with_command(
+                                                                        &active_node.full_path,
+                                                                        cli.command_name,
+                                                                    )
+                                                                } else if let Some(app) = matched_app {
+                                                                    launch_desktop_app(app)
+                                                                } else {
+                                                                    Ok(())
+                                                                };
+                                                                match res {
                                                                     Ok(_) => {
                                                                         state.record_activity(
                                                                             &active_node.full_path,
@@ -7968,59 +8183,222 @@ pub fn render_hud_system(
 
                                 sc.add_space(8.0);
 
-                                // CARD 4: Open Focused Voxel in Installed IDEs
+                                // CARD 4: Universal App, IDE, CLI Harness & Local AI Launcher
                                 let ides = ui.ai_snapshot.ides.clone();
-                                if !ides.is_empty() {
+                                let harnesses = ui.ai_snapshot.harnesses.clone();
+                                let ai_apps = ui.ai_snapshot.ai_apps.clone();
+                                let online_runtimes: Vec<_> = ui
+                                    .ai_snapshot
+                                    .runtimes
+                                    .iter()
+                                    .filter(|rt| rt.online)
+                                    .cloned()
+                                    .collect();
+                                if !ides.is_empty()
+                                    || !harnesses.is_empty()
+                                    || !ai_apps.is_empty()
+                                    || !online_runtimes.is_empty()
+                                {
                                     egui::Frame::NONE
                                         .fill(c32(10, 16, 27, 224))
                                         .corner_radius(egui::CornerRadius::ZERO)
-                                        .stroke(egui::Stroke::new(1.0_f32, c32(125, 211, 252, 80)))
+                                        .stroke(egui::Stroke::new(1.0_f32, c32(125, 211, 252, 95)))
                                         .inner_margin(egui::Margin::same(10))
                                         .show(sc, |card| {
                                             card.set_width(card_inner_w);
-                                            card.label(
-                                                egui::RichText::new("■ OPEN THIS VOXEL IN IDE")
-                                                    .monospace()
-                                                    .size(9.8)
-                                                    .strong()
-                                                    .color(c32(125, 211, 252, 255)),
-                                            );
-                                            card.add_space(4.0);
-                                            card.horizontal_wrapped(|w| {
-                                                for ide in &ides {
-                                                    if w.small_button(format!("▸ {}", ide.name))
-                                                        .clicked()
-                                                    {
-                                                        match launch_ide_target(
-                                                            ide,
-                                                            &active_node.full_path,
-                                                        ) {
-                                                            Ok(_) => {
-                                                                state.record_activity(
-                                                                    &active_node.full_path,
-                                                                    ActivityKind::Agent,
-                                                                    format!(
-                                                                        "Opened in {}",
-                                                                        ide.name
-                                                                    ),
-                                                                );
-                                                                state.status_toast = Some((
-                                                                    format!(
-                                                                        "Opened {} in {}",
-                                                                        active_node.name, ide.name
-                                                                    ),
-                                                                    now,
-                                                                    false,
-                                                                ));
-                                                            }
-                                                            Err(e) => {
-                                                                state.status_toast =
-                                                                    Some((e, now, true));
+                                            card.horizontal(|h| {
+                                                h.label(
+                                                    egui::RichText::new("■ LAUNCH IN THIS VOXEL")
+                                                        .monospace()
+                                                        .size(9.8)
+                                                        .strong()
+                                                        .color(c32(125, 211, 252, 255)),
+                                                );
+                                                h.with_layout(
+                                                    egui::Layout::right_to_left(egui::Align::Center),
+                                                    |r| {
+                                                        if r.small_button("↻")
+                                                            .on_hover_text("Rescan installed IDEs, CLI harnesses, and AI apps")
+                                                            .clicked()
+                                                        {
+                                                            ui.trigger_ai_rescan(cfg_dir.clone());
+                                                        }
+                                                    },
+                                                );
+                                            });
+                                            if !ides.is_empty() {
+                                                card.add_space(4.0);
+                                                card.label(
+                                                    egui::RichText::new("IDEs")
+                                                        .monospace()
+                                                        .size(8.8)
+                                                        .color(c32(148, 163, 184, 220)),
+                                                );
+                                                card.horizontal_wrapped(|w| {
+                                                    for ide in &ides {
+                                                        if w.small_button(format!("▸ {}", ide.name))
+                                                            .on_hover_text(format!(
+                                                                "Open {} in {} ({})",
+                                                                active_node.name,
+                                                                ide.name,
+                                                                ide.executable.display()
+                                                            ))
+                                                            .clicked()
+                                                        {
+                                                            match launch_ide_target(
+                                                                ide,
+                                                                &active_node.full_path,
+                                                            ) {
+                                                                Ok(_) => {
+                                                                    state.record_activity(
+                                                                        &active_node.full_path,
+                                                                        ActivityKind::Agent,
+                                                                        format!(
+                                                                            "Opened in {}",
+                                                                            ide.name
+                                                                        ),
+                                                                    );
+                                                                    state.status_toast = Some((
+                                                                        format!(
+                                                                            "Opened {} in {}",
+                                                                            active_node.name,
+                                                                            ide.name
+                                                                        ),
+                                                                        now,
+                                                                        false,
+                                                                    ));
+                                                                }
+                                                                Err(e) => {
+                                                                    state.status_toast =
+                                                                        Some((e, now, true));
+                                                                }
                                                             }
                                                         }
                                                     }
-                                                }
-                                            });
+                                                });
+                                            }
+                                            if !harnesses.is_empty() {
+                                                card.add_space(5.0);
+                                                card.label(
+                                                    egui::RichText::new("CLI AGENT HARNESSES")
+                                                        .monospace()
+                                                        .size(8.8)
+                                                        .color(c32(127, 227, 181, 220)),
+                                                );
+                                                card.horizontal_wrapped(|w| {
+                                                    for ch in &harnesses {
+                                                        if w.small_button(format!("▸ {}", ch.name))
+                                                            .on_hover_text(format!(
+                                                                "Launch `{}` in {} ({})",
+                                                                ch.command_name,
+                                                                active_node.name,
+                                                                ch.tagline
+                                                            ))
+                                                            .clicked()
+                                                        {
+                                                            match platform
+                                                                .0
+                                                                .open_terminal_with_command(
+                                                                    &active_node.full_path,
+                                                                    ch.command_name,
+                                                                ) {
+                                                                Ok(_) => {
+                                                                    state.record_activity(
+                                                                        &active_node.full_path,
+                                                                        ActivityKind::Agent,
+                                                                        format!(
+                                                                            "Launched {}",
+                                                                            ch.name
+                                                                        ),
+                                                                    );
+                                                                    state.status_toast = Some((
+                                                                        format!(
+                                                                            "Launched {} in {}",
+                                                                            ch.name,
+                                                                            active_node.name
+                                                                        ),
+                                                                        now,
+                                                                        false,
+                                                                    ));
+                                                                }
+                                                                Err(e) => {
+                                                                    state.status_toast =
+                                                                        Some((e, now, true));
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                });
+                                            }
+                                            if !ai_apps.is_empty() || !online_runtimes.is_empty() {
+                                                card.add_space(5.0);
+                                                card.label(
+                                                    egui::RichText::new("AI APPS & LOCAL RUNTIMES")
+                                                        .monospace()
+                                                        .size(8.8)
+                                                        .color(c32(192, 132, 252, 220)),
+                                                );
+                                                card.horizontal_wrapped(|w| {
+                                                    for app in &ai_apps {
+                                                        let is_on = online_runtimes.iter().any(|rt| {
+                                                            rt.name.eq_ignore_ascii_case(app.name)
+                                                        });
+                                                        let lbl = if is_on {
+                                                            format!("▸ {} ●", app.name)
+                                                        } else {
+                                                            format!("▸ {}", app.name)
+                                                        };
+                                                        if w.small_button(lbl)
+                                                            .on_hover_text(format!(
+                                                                "Launch {} ({})",
+                                                                app.name,
+                                                                app.executable.display()
+                                                            ))
+                                                            .clicked()
+                                                        {
+                                                            let res = if app.is_terminal_editor {
+                                                                platform.0.open_terminal_with_command(
+                                                                    &active_node.full_path,
+                                                                    app.id,
+                                                                )
+                                                            } else {
+                                                                launch_desktop_app(app)
+                                                            };
+                                                            match res {
+                                                                Ok(_) => {
+                                                                    state.status_toast = Some((
+                                                                        format!("Launched {}", app.name),
+                                                                        now,
+                                                                        false,
+                                                                    ));
+                                                                }
+                                                                Err(e) => {
+                                                                    state.status_toast =
+                                                                        Some((e, now, true));
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                    for rt in &online_runtimes {
+                                                        if ai_apps.iter().any(|a| {
+                                                            a.name.eq_ignore_ascii_case(rt.name)
+                                                        }) {
+                                                            continue;
+                                                        }
+                                                        if w.small_button(format!("▸ {} ●", rt.name))
+                                                            .on_hover_text(format!(
+                                                                "{} ({})",
+                                                                rt.detail, rt.endpoint
+                                                            ))
+                                                            .clicked()
+                                                        {
+                                                            ctx.open_url(egui::OpenUrl::new_tab(
+                                                                rt.endpoint,
+                                                            ));
+                                                        }
+                                                    }
+                                                });
+                                            }
                                         });
                                 }
                             });
@@ -8947,36 +9325,356 @@ pub fn render_hud_system(
     }
 
     /* ---------------- 6. FLOATING HOVER TOOLTIP ---------------- */
-    if let Some(ref hover) = state.hover {
-        let pos = egui::pos2(hover.screen_pos.x + 18.0, hover.screen_pos.y + 18.0);
-        egui::Area::new(egui::Id::new("scene_hover_tooltip"))
+    if state.viewport_context_menu.is_none() {
+        if let Some(ref hover) = state.hover {
+            let pos = egui::pos2(hover.screen_pos.x + 18.0, hover.screen_pos.y + 18.0);
+            egui::Area::new(egui::Id::new("scene_hover_tooltip"))
+                .fixed_pos(pos)
+                .interactable(false)
+                .order(egui::Order::Tooltip)
+                .show(ctx, |area| {
+                    egui::Frame::window(area.style())
+                        .fill(c32(9, 14, 28, 242))
+                        .inner_margin(egui::Margin::symmetric(10, 7))
+                        .show(area, |tt| {
+                            tt.label(
+                                egui::RichText::new(&hover.title)
+                                    .strong()
+                                    .size(13.0)
+                                    .color(c32(248, 250, 252, 255)),
+                            );
+                            tt.label(
+                                egui::RichText::new(&hover.meta)
+                                    .monospace()
+                                    .size(11.0)
+                                    .color(c32(56, 189, 248, 255)),
+                            );
+                            tt.label(
+                                egui::RichText::new(&hover.hint)
+                                    .size(11.0)
+                                    .color(c32(148, 163, 184, 255)),
+                            );
+                        });
+                });
+        }
+    }
+
+    /* ---------------- 6a. 3D VIEWPORT CONTEXT MENU (VOXEL / NEIGHBOR / BACKGROUND) ---------------- */
+    if let Some(ctx_menu) = state.viewport_context_menu.clone() {
+        let mut close_ctx = false;
+        let screen = ctx.screen_rect();
+        let menu_w = 248.0_f32;
+        let est_h = 340.0_f32;
+        let pos = egui::pos2(
+            ctx_menu
+                .screen_pos
+                .x
+                .clamp(screen.left() + 8.0, (screen.right() - menu_w - 8.0).max(8.0)),
+            ctx_menu
+                .screen_pos
+                .y
+                .clamp(screen.top() + 36.0, (screen.bottom() - est_h - 8.0).max(36.0)),
+        );
+        let menu_resp = egui::Area::new(egui::Id::new("vexpl_3d_viewport_context_menu"))
             .fixed_pos(pos)
-            .interactable(false)
-            .order(egui::Order::Tooltip)
+            .order(egui::Order::Foreground)
             .show(ctx, |area| {
-                egui::Frame::window(area.style())
-                    .fill(c32(9, 14, 28, 242))
-                    .inner_margin(egui::Margin::symmetric(10, 7))
-                    .show(area, |tt| {
-                        tt.label(
-                            egui::RichText::new(&hover.title)
-                                .strong()
-                                .size(13.0)
-                                .color(c32(248, 250, 252, 255)),
-                        );
-                        tt.label(
-                            egui::RichText::new(&hover.meta)
-                                .monospace()
-                                .size(11.0)
-                                .color(c32(56, 189, 248, 255)),
-                        );
-                        tt.label(
-                            egui::RichText::new(&hover.hint)
-                                .size(11.0)
-                                .color(c32(148, 163, 184, 255)),
-                        );
+                egui::Frame::NONE
+                    .fill(c32(8, 13, 24, 250))
+                    .corner_radius(egui::CornerRadius::ZERO)
+                    .stroke(egui::Stroke::new(1.2_f32, c32(56, 189, 248, 190)))
+                    .inner_margin(egui::Margin::symmetric(8, 7))
+                    .show(area, |m| {
+                        m.set_width(menu_w);
+                        m.spacing_mut().item_spacing = egui::vec2(4.0, 3.0);
+
+                        let node_opt = match ctx_menu.target {
+                            crate::scene::ViewportContextTarget::ActiveVoxel(nid)
+                            | crate::scene::ViewportContextTarget::NeighborVoxel(nid) => {
+                                tree.nodes.get(nid).cloned()
+                            }
+                            crate::scene::ViewportContextTarget::Background => None,
+                        };
+
+                        match (ctx_menu.target, node_opt) {
+                            (
+                                crate::scene::ViewportContextTarget::ActiveVoxel(nid),
+                                Some(node),
+                            )
+                            | (
+                                crate::scene::ViewportContextTarget::NeighborVoxel(nid),
+                                Some(node),
+                            ) => {
+                                let is_active_vox = matches!(
+                                    ctx_menu.target,
+                                    crate::scene::ViewportContextTarget::ActiveVoxel(_)
+                                );
+                                m.label(
+                                    egui::RichText::new(truncate_str(&node.name, 26))
+                                        .strong()
+                                        .size(12.0)
+                                        .color(c32(248, 250, 252, 255)),
+                                );
+                                m.label(
+                                    egui::RichText::new(format!(
+                                        "{} · {} files · {} folders",
+                                        format_bytes(node.total_bytes),
+                                        format_number(node.total_file_count),
+                                        node.children.len()
+                                    ))
+                                    .monospace()
+                                    .size(9.5)
+                                    .color(c32(56, 189, 248, 255)),
+                                );
+                                m.separator();
+
+                                if is_active_vox {
+                                    // Quick 6-face snap bar right inside the active voxel context menu
+                                    m.label(
+                                        egui::RichText::new("JUMP TO FACE")
+                                            .monospace()
+                                            .size(8.8)
+                                            .color(c32(148, 163, 184, 230)),
+                                    );
+                                    m.horizontal_wrapped(|fr| {
+                                        fr.spacing_mut().item_spacing = egui::vec2(3.0, 3.0);
+                                        for (fk, lbl) in [
+                                            (FaceKind::Front, "1 Front"),
+                                            (FaceKind::Back, "2 Back"),
+                                            (FaceKind::Top, "3 Top"),
+                                            (FaceKind::Bottom, "4 Bot"),
+                                            (FaceKind::Left, "5 Left"),
+                                            (FaceKind::Right, "6 Right"),
+                                        ] {
+                                            if fr
+                                                .selectable_label(state.active_face == fk, lbl)
+                                                .clicked()
+                                            {
+                                                state.snap_to_face(fk, 0.28);
+                                                close_ctx = true;
+                                            }
+                                        }
+                                    });
+                                    m.separator();
+                                } else if m.button("▸ Navigate to Voxel").clicked() {
+                                    pending_nav = Some(nid);
+                                    close_ctx = true;
+                                }
+
+                                if m.button("Open in Built-In Terminal (Term)").clicked() {
+                                    if !is_active_vox {
+                                        pending_nav = Some(nid);
+                                    }
+                                    ui.drawer_open = true;
+                                    ui.drawer_tab = DrawerTab::Terminal;
+                                    ui.request_focus_terminal = true;
+                                    close_ctx = true;
+                                }
+                                if let Some(first_ide) = ui.ai_snapshot.ides.first().cloned() {
+                                    if m.button(format!("Open in {}", first_ide.name)).clicked() {
+                                        let _ = launch_ide_target(&first_ide, &node.full_path);
+                                        close_ctx = true;
+                                    }
+                                }
+                                if m.button("Open in OS File Manager").clicked() {
+                                    let _ = platform.0.open_in_file_manager(&node.full_path);
+                                    close_ctx = true;
+                                }
+                                if m.button("Copy Full Path").clicked() {
+                                    ctx.copy_text(node.full_path.to_string_lossy().to_string());
+                                    state.status_toast =
+                                        Some(("Copied folder path".into(), now, false));
+                                    close_ctx = true;
+                                }
+
+                                m.separator();
+                                if is_active_vox {
+                                    if m.button("New File…").clicked() {
+                                        pending_actions.push(Action::NewFile);
+                                        close_ctx = true;
+                                    }
+                                    if m.button("New Child Folder…").clicked() {
+                                        pending_actions.push(Action::NewChildFolder);
+                                        close_ctx = true;
+                                    }
+                                }
+
+                                let is_pinned = ui.is_folder_pinned(&node.full_path);
+                                if m.button(if is_pinned {
+                                    "Unpin from Places"
+                                } else {
+                                    "Pin to Places"
+                                })
+                                .clicked()
+                                {
+                                    let added = ui.toggle_pinned_folder(&node.full_path);
+                                    ui.persist_full_state(&platform.0.config_dir(), &state);
+                                    state.status_toast = Some((
+                                        if added {
+                                            format!("Pinned '{}'", node.name)
+                                        } else {
+                                            format!("Unpinned '{}'", node.name)
+                                        },
+                                        now,
+                                        false,
+                                    ));
+                                    close_ctx = true;
+                                }
+                                if m.button("Open in New Workspace Tab").clicked() {
+                                    open_in_new_tab_path = Some(node.full_path.clone());
+                                    close_ctx = true;
+                                }
+                                if node.parent.is_some() && m.button("Make Workspace Root").clicked()
+                                {
+                                    pending_set_root = Some(node.full_path.clone());
+                                    close_ctx = true;
+                                }
+
+                                m.separator();
+                                let folder_str = node.full_path.to_string_lossy().to_string();
+                                let is_prot = state.watchdog.config.is_folder_protected(&node.full_path);
+                                if m.button(if is_prot {
+                                    "Remove Watchdog Protection"
+                                } else {
+                                    "Protect Folder in Watchdog"
+                                })
+                                .clicked()
+                                {
+                                    if is_prot {
+                                        let norm = folder_str.replace('\\', "/").to_ascii_lowercase();
+                                        state.watchdog.config.protected_folders.retain(|p| {
+                                            p.to_string_lossy().replace('\\', "/").to_ascii_lowercase() != norm
+                                        });
+                                    } else {
+                                        state.watchdog.config.protected_folders.push(node.full_path.clone());
+                                    }
+                                    let _ = state.watchdog.config.save(&platform.0.config_dir());
+                                    state.status_toast = Some((
+                                        if is_prot {
+                                            format!("Unprotected '{}'", node.name)
+                                        } else {
+                                            format!("Protected '{}' in Watchdog", node.name)
+                                        },
+                                        now,
+                                        false,
+                                    ));
+                                    close_ctx = true;
+                                }
+                                if is_active_vox && node.parent.is_some() {
+                                    if m.button("↓ Step Down to Parent").clicked() {
+                                        pending_actions.push(Action::GoParent);
+                                        close_ctx = true;
+                                    }
+                                }
+                            }
+                            _ => {
+                                // Empty 3D Background context menu
+                                m.label(
+                                    egui::RichText::new("3D VIEWPORT")
+                                        .monospace()
+                                        .strong()
+                                        .size(10.0)
+                                        .color(c32(56, 189, 248, 255)),
+                                );
+                                m.separator();
+                                if m.add_enabled(
+                                    !state.history_back.is_empty(),
+                                    egui::Button::new("← Back in History"),
+                                )
+                                .clicked()
+                                {
+                                    pending_actions.push(Action::GoBack);
+                                    close_ctx = true;
+                                }
+                                let has_parent = tree
+                                    .nodes
+                                    .get(state.active_id)
+                                    .and_then(|n| n.parent)
+                                    .is_some();
+                                if m.add_enabled(
+                                    has_parent,
+                                    egui::Button::new("↓ Step Down to Parent"),
+                                )
+                                .clicked()
+                                {
+                                    pending_actions.push(Action::GoParent);
+                                    close_ctx = true;
+                                }
+                                if m.button("Jump to Workspace Root").clicked() {
+                                    pending_actions.push(Action::GoRoot);
+                                    close_ctx = true;
+                                }
+                                if m.button("Center & Reset Pan / Zoom (0)").clicked() {
+                                    pending_actions.push(Action::CenterResetView);
+                                    close_ctx = true;
+                                }
+                                m.separator();
+                                m.label(
+                                    egui::RichText::new("3D VIEW MODE")
+                                        .monospace()
+                                        .size(8.8)
+                                        .color(c32(148, 163, 184, 230)),
+                                );
+                                m.horizontal(|vr| {
+                                    vr.spacing_mut().item_spacing = egui::vec2(3.0, 2.0);
+                                    for (mode, lbl) in [
+                                        (crate::scene::VoxelOverlayMode::Standard, "Std"),
+                                        (crate::scene::VoxelOverlayMode::Git, "Git"),
+                                        (crate::scene::VoxelOverlayMode::Size, "Size"),
+                                        (crate::scene::VoxelOverlayMode::Heat, "Heat"),
+                                    ] {
+                                        if vr
+                                            .selectable_label(state.overlay_mode == mode, lbl)
+                                            .clicked()
+                                        {
+                                            state.set_overlay_mode(mode);
+                                            close_ctx = true;
+                                        }
+                                    }
+                                });
+                                m.separator();
+                                if m.button("↻ Rescan Disk (F5)").clicked() {
+                                    pending_actions.push(Action::RescanDisk);
+                                    close_ctx = true;
+                                }
+                                let swap_lbl = match state.pan_mouse_button {
+                                    crate::settings::PanMouseButton::Right => {
+                                        "Swap Pan → Middle Mouse"
+                                    }
+                                    _ => "Swap Pan → Right Mouse",
+                                };
+                                if m.button(swap_lbl).clicked() {
+                                    state.pan_mouse_button = match state.pan_mouse_button {
+                                        crate::settings::PanMouseButton::Right => {
+                                            crate::settings::PanMouseButton::Middle
+                                        }
+                                        _ => crate::settings::PanMouseButton::Right,
+                                    };
+                                    state.status_toast = Some((
+                                        format!(
+                                            "Pan: {} · 3D Menu: {}",
+                                            state.pan_mouse_button.pan_short_label(),
+                                            state.pan_mouse_button.context_menu_short_label()
+                                        ),
+                                        now,
+                                        false,
+                                    ));
+                                    close_ctx = true;
+                                }
+                            }
+                        }
                     });
             });
+        // Close menu if user clicks anywhere outside the menu rect
+        let clicked_outside = ctx.input(|i| {
+            i.pointer.primary_clicked()
+                && i.pointer
+                    .interact_pos()
+                    .map_or(false, |p| !menu_resp.response.rect.contains(p))
+        });
+        if close_ctx || clicked_outside {
+            state.viewport_context_menu = None;
+        }
     }
 
     if render_callouts_and_telemetry_console(

@@ -1325,6 +1325,7 @@ impl Default for HookOptions {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HarnessTarget {
     Antigravity,
+    Codex,
     ClaudeCode,
     Cursor,
 }
@@ -1333,6 +1334,7 @@ impl HarnessTarget {
     pub fn label(self) -> &'static str {
         match self {
             HarnessTarget::Antigravity => "Antigravity",
+            HarnessTarget::Codex => "Codex",
             HarnessTarget::ClaudeCode => "Claude Code",
             HarnessTarget::Cursor => "Cursor",
         }
@@ -1341,6 +1343,7 @@ impl HarnessTarget {
     pub fn rel_config_path(self) -> &'static str {
         match self {
             HarnessTarget::Antigravity => ".agents/hooks.json",
+            HarnessTarget::Codex => "~/.codex/hooks.json",
             HarnessTarget::ClaudeCode => ".claude/settings.json",
             HarnessTarget::Cursor => ".cursor/hooks.json",
         }
@@ -1349,10 +1352,21 @@ impl HarnessTarget {
     pub fn config_path(self, target_dir: &Path) -> PathBuf {
         match self {
             HarnessTarget::Antigravity => target_dir.join(".agents").join("hooks.json"),
+            HarnessTarget::Codex => {
+                let home = std::env::var("USERPROFILE")
+                    .or_else(|_| std::env::var("HOME"))
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|_| target_dir.to_path_buf());
+                home.join(".codex").join("hooks.json")
+            }
             HarnessTarget::ClaudeCode => target_dir.join(".claude").join("settings.json"),
             HarnessTarget::Cursor => target_dir.join(".cursor").join("hooks.json"),
         }
     }
+}
+
+pub fn has_vexpl_connect_doc(target_dir: &Path) -> bool {
+    target_dir.join("VEXPL_CONNECT.md").is_file()
 }
 
 pub fn has_vexpl_agents_md_block(target_dir: &Path) -> bool {
@@ -1762,7 +1776,7 @@ fi
 pub fn is_harness_hook_installed(target_dir: &Path, harness: HarnessTarget) -> bool {
     let p = harness.config_path(target_dir);
     fs::read_to_string(p)
-        .map(|s| s.contains("vexpl-notify") || s.contains("vexpl-hook"))
+        .map(|s| s.contains("vexpl-notify") || s.contains("vexpl-hook") || s.contains("vexpl-codex"))
         .unwrap_or(false)
 }
 
@@ -1798,6 +1812,9 @@ pub fn install_harness_hook(
     let fresh_json = match harness {
         HarnessTarget::Antigravity => format!(
             "{{\n  \"hooks\": {{\n    \"SessionStart\": [\n      {{ \"command\": \"{cmd}\" }}\n    ],\n    \"PostToolUse\": [\n      {{ \"command\": \"{cmd}\" }}\n    ]\n  }}\n}}\n"
+        ),
+        HarnessTarget::Codex => format!(
+            "{{\n  \"hooks\": {{\n    \"PostToolUse\": [\n      {{\n        \"matcher\": \".*\",\n        \"hooks\": [{{ \"type\": \"command\", \"command\": \"{cmd}\" }}]\n      }}\n    ]\n  }}\n}}\n"
         ),
         HarnessTarget::ClaudeCode => format!(
             "{{\n  \"hooks\": {{\n    \"SessionStart\": [\n      {{\n        \"hooks\": [{{ \"type\": \"command\", \"command\": \"{cmd}\" }}]\n      }}\n    ],\n    \"PostToolUse\": [\n      {{\n        \"matcher\": \".*\",\n        \"hooks\": [{{ \"type\": \"command\", \"command\": \"{cmd}\" }}]\n      }}\n    ]\n  }}\n}}\n"

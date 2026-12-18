@@ -186,12 +186,18 @@ pub struct UiState {
     pub editing_file_content: String,
     pub editing_file_dirty: bool,
     pub editor_follow_agent: bool,
+    /// When enabled, highlights live added (+) and modified (~) lines with full-line color washes inside the code editor.
+    pub editor_highlight_changes: bool,
     pub show_ide_editor: bool,
-    /// 0 = Code editor, 1 = Live Diff view
+    /// 0 = Code editor, 1 = Live Diff view, 2 = Split Diff, 3 = Rich Preview
     pub editor_view_mode: u8,
     pub editing_prev_content: String,
     pub editing_live_diff: Vec<LiveDiffLine>,
     pub editing_diff_stats: (usize, usize),
+    /// Human-readable source label for the active diff (e.g. "vs Previous Edit", "vs Git HEAD", "New File").
+    pub editing_diff_source: String,
+    /// In-session pre-edit baseline text cache (normalized path -> text) so Live Diff works even on first-switch agent edits!
+    pub file_baselines: HashMap<String, String>,
     /// 1-based line number of the most recent live agent edit (auto-scrolls both side-panel & IDE editor directly to the change!)
     pub editing_focus_line: Option<usize>,
     pub editing_scroll_to_line: Option<usize>,
@@ -543,11 +549,14 @@ impl UiState {
             editing_file_content: String::new(),
             editing_file_dirty: false,
             editor_follow_agent: saved_layout.editor_follow_agent,
+            editor_highlight_changes: saved_layout.editor_highlight_changes,
             show_ide_editor: false,
             editor_view_mode: 0,
             editing_prev_content: String::new(),
             editing_live_diff: Vec::new(),
             editing_diff_stats: (0, 0),
+            editing_diff_source: String::new(),
+            file_baselines: HashMap::new(),
             editing_focus_line: None,
             editing_scroll_to_line: None,
             editing_last_agent_badge: None,
@@ -824,8 +833,11 @@ impl UiState {
             include_symlinks: self.last_persisted_layout.include_symlinks,
             direct_only: self.last_persisted_layout.direct_only,
             editor_follow_agent: self.editor_follow_agent,
+            editor_highlight_changes: self.editor_highlight_changes,
             match_rf_accent: self.match_rf_accent,
             auto_check_updates: self.auto_check_updates,
+            pan_mouse_button: self.last_persisted_layout.pan_mouse_button,
+            pan_hold_key: self.last_persisted_layout.pan_hold_key,
         }
     }
 
@@ -876,6 +888,8 @@ impl UiState {
         l.include_system = state.include_system;
         l.include_symlinks = state.include_symlinks;
         l.direct_only = state.direct_only;
+        l.pan_mouse_button = state.pan_mouse_button;
+        l.pan_hold_key = state.pan_hold_key;
         l
     }
 
@@ -1114,17 +1128,124 @@ impl UiState {
             }
             return;
         }
-        self.editing_file_path = Some(path);
+        self.editing_file_path = Some(path.clone());
         self.editing_file_content = content.clone();
-        self.editing_prev_content = content;
+        self.editing_prev_content = content.clone();
         self.editing_file_dirty = false;
         self.editing_live_diff.clear();
         self.editing_diff_stats = (0, 0);
+        self.editing_diff_source.clear();
         self.editing_focus_line = focus_line;
         self.editing_scroll_to_line = focus_line;
         self.editing_last_agent_badge = None;
         self.editing_external_changed = None;
+        self.populate_best_diff_for_active(&path, &content, false);
+        if focus_line.is_some() {
+            self.editing_focus_line = focus_line;
+            self.editing_scroll_to_line = focus_line;
+        }
         self.sync_active_to_ide_tabs();
+    }
+
+    /// Snapshots a file's text as an in-session baseline (e.g., on Read or first Open) so the next
+    /// agent Edit can immediately compute an exact pre-vs-post Live Diff even if the file wasn't open yet.
+    pub fn record_file_baseline(&mut self, path: &Path, text: &str) {
+        if text.len() > 512 * 1024 {
+            return;
+        }
+        let key = normalize_path_cmp(path);
+        if self.file_baselines.len() >= 64 && !self.file_baselines.contains_key(&key) {
+            if let Some(first_k) = self.file_baselines.keys().next().cloned() {
+                self.file_baselines.remove(&first_k);
+            }
+        }
+        self.file_baselines.insert(key, text.to_string());
+    }
+
+    /// Computes the best available diff for the currently active file:
+    /// 1) Existing open tab content or in-session `file_baselines` snapshot ("vs Previous Edit"),
+    /// 2) Git `HEAD` content if inside a Git repo ("vs Git HEAD"),
+    /// 3) All lines marked Added if `is_new_file` ("New File").
+    pub fn populate_best_diff_for_active(
+        &mut self,
+        path: &Path,
+        current_text: &str,
+        is_new_file: bool,
+    ) {
+        let key = normalize_path_cmp(path);
+        let tab_prev = self
+            .ide_tabs
+            .iter()
+            .find(|t| normalize_path_cmp(&t.path) == key)
+            .map(|t| t.content.clone())
+            .filter(|prev| prev != current_text);
+        let base_prev = tab_prev.or_else(|| {
+            self.file_baselines
+                .get(&key)
+                .filter(|prev| prev.as_str() != current_text)
+                .cloned()
+        });
+
+        if let Some(old_txt) = base_prev {
+            let (a, r, dl) = super::live_diff::compute_live_diff(&old_txt, current_text);
+            if a > 0 || r > 0 {
+                let first_ln = dl.iter().find_map(|d| match d {
+                    LiveDiffLine::Added(ln, _) | LiveDiffLine::Removed(ln, _) => Some(*ln),
+                    LiveDiffLine::Context(_, _) => None,
+                });
+                self.editing_prev_content = old_txt;
+                self.editing_live_diff = dl;
+                self.editing_diff_stats = (a, r);
+                self.editing_diff_source = "vs Previous Edit".to_string();
+                self.editing_focus_line = first_ln;
+                self.editing_scroll_to_line = first_ln;
+                return;
+            }
+        }
+
+        // Fallback: compare against Git HEAD when inside a Git repository
+        if let Some(ref git) = self.git_info {
+            if let Ok(rel) = path.strip_prefix(&git.repo_root) {
+                let rel_str = rel.to_string_lossy().replace('\\', "/");
+                let head_txt = crate::integrations::git_file_head_content(&git.repo_root, &rel_str);
+                if !head_txt.is_empty() && head_txt != current_text {
+                    let (a, r, dl) = super::live_diff::compute_live_diff(&head_txt, current_text);
+                    if a > 0 || r > 0 {
+                        let first_ln = dl.iter().find_map(|d| match d {
+                            LiveDiffLine::Added(ln, _) | LiveDiffLine::Removed(ln, _) => Some(*ln),
+                            LiveDiffLine::Context(_, _) => None,
+                        });
+                        self.editing_prev_content = head_txt;
+                        self.editing_live_diff = dl;
+                        self.editing_diff_stats = (a, r);
+                        self.editing_diff_source = "vs Git HEAD".to_string();
+                        self.editing_focus_line = first_ln;
+                        self.editing_scroll_to_line = first_ln;
+                        return;
+                    }
+                }
+            }
+        }
+
+        if is_new_file && !current_text.is_empty() {
+            let lines: Vec<LiveDiffLine> = current_text
+                .lines()
+                .take(300)
+                .enumerate()
+                .map(|(idx, l)| LiveDiffLine::Added(idx + 1, l.to_string()))
+                .collect();
+            let add_n = lines.len();
+            self.editing_prev_content.clear();
+            self.editing_live_diff = lines;
+            self.editing_diff_stats = (add_n, 0);
+            self.editing_diff_source = "New File".to_string();
+            self.editing_focus_line = Some(1);
+            self.editing_scroll_to_line = Some(1);
+            return;
+        }
+
+        // Remember baseline so the next edit to this file immediately produces a live diff
+        self.record_file_baseline(path, current_text);
     }
 
     /// Closes an IDE tab by index (activating a neighbor if it was the active tab).

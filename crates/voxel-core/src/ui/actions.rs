@@ -513,6 +513,8 @@ pub(super) fn revert_settings_live(
             state.auto_turn_face = restored.auto_turn_face;
             state.include_system = restored.layout.include_system;
             state.include_symlinks = restored.layout.include_symlinks;
+            state.pan_mouse_button = restored.layout.pan_mouse_button;
+            state.pan_hold_key = restored.layout.pan_hold_key;
             if state.direct_only != restored.layout.direct_only {
                 state.direct_only = restored.layout.direct_only;
                 state.needs_rebuild = true;
@@ -528,6 +530,7 @@ pub(super) fn revert_settings_live(
             ui.left_panel_width = restored.layout.left_panel_width;
             ui.right_panel_width = restored.layout.right_panel_width;
             ui.editor_follow_agent = restored.layout.editor_follow_agent;
+            ui.editor_highlight_changes = restored.layout.editor_highlight_changes;
             ui.auto_check_updates = restored.layout.auto_check_updates;
             if ui.match_rf_accent != restored.layout.match_rf_accent {
                 ui.match_rf_accent = restored.layout.match_rf_accent;
@@ -587,6 +590,8 @@ pub(super) fn perform_factory_reset_live(
             state.include_system = def.layout.include_system;
             state.include_symlinks = def.layout.include_symlinks;
             state.direct_only = def.layout.direct_only;
+            state.pan_mouse_button = def.layout.pan_mouse_button;
+            state.pan_hold_key = def.layout.pan_hold_key;
             state.watchdog = crate::watchdog::WatchdogEngine::default();
             state.tree = None;
             state.is_scanning = false;
@@ -603,6 +608,7 @@ pub(super) fn perform_factory_reset_live(
             ui.minimap_pinned = def.layout.minimap_pinned;
             ui.left_panel_width = def.layout.left_panel_width;
             ui.right_panel_width = def.layout.right_panel_width;
+            ui.editor_highlight_changes = def.layout.editor_highlight_changes;
             ui.editor_follow_agent = def.layout.editor_follow_agent;
             ui.auto_check_updates = def.layout.auto_check_updates;
             ui.match_rf_accent = def.layout.match_rf_accent;

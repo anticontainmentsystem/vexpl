@@ -828,6 +828,13 @@ pub fn detect_agent_harnesses() -> Vec<DetectedAgentHarness> {
             "OpenAI local coding agent CLI",
         ),
         (
+            "freehand",
+            "FreeHand",
+            "freehand",
+            &["freehand.cmd", "freehand.exe", "freehand"],
+            "Minimal bash-native AI coding harness",
+        ),
+        (
             "gemini",
             "Gemini CLI",
             "gemini",
@@ -862,11 +869,42 @@ pub fn detect_agent_harnesses() -> Vec<DetectedAgentHarness> {
             &["goose.exe", "goose"],
             "Extensible local MCP agent",
         ),
+        (
+            "openclaw",
+            "OpenClaw",
+            "openclaw",
+            &["openclaw.exe", "openclaw.cmd", "openclaw"],
+            "Autonomous local agent harness",
+        ),
     ];
+
+    let user_profile = std::env::var("USERPROFILE").ok().map(PathBuf::from);
+    let appdata = std::env::var("APPDATA").ok().map(PathBuf::from);
+    let home = std::env::var("HOME").ok().map(PathBuf::from);
 
     let mut out = Vec::new();
     for &(id, name, command_name, bins, tagline) in specs {
-        if let Some(exe) = find_in_path(bins) {
+        let mut found = find_in_path(bins);
+        if found.is_none() {
+            let mut extra = Vec::new();
+            for bin in bins {
+                if let Some(ref up) = user_profile {
+                    extra.push(up.join(".local").join("bin").join(bin));
+                    extra.push(up.join("scoop").join("shims").join(bin));
+                    extra.push(up.join(".cargo").join("bin").join(bin));
+                }
+                if let Some(ref ad) = appdata {
+                    extra.push(ad.join("npm").join(bin));
+                }
+                if let Some(ref h) = home {
+                    extra.push(h.join(".local/bin").join(bin));
+                    extra.push(h.join(".cargo/bin").join(bin));
+                    extra.push(h.join(".npm-global/bin").join(bin));
+                }
+            }
+            found = find_first_existing(&extra);
+        }
+        if let Some(exe) = found {
             out.push(DetectedAgentHarness {
                 id,
                 name,
@@ -877,6 +915,138 @@ pub fn detect_agent_harnesses() -> Vec<DetectedAgentHarness> {
         }
     }
     out
+}
+
+/// Detects installed local AI desktop apps (LM Studio, Ollama, Claude Desktop, ChatGPT, Jan, AnythingLLM).
+pub fn detect_ai_desktop_apps() -> Vec<DetectedIde> {
+    let local_app = std::env::var("LOCALAPPDATA").ok().map(PathBuf::from);
+    let prog_files = std::env::var("ProgramFiles").ok().map(PathBuf::from);
+    let home = std::env::var("HOME").ok().map(PathBuf::from);
+
+    // (id, name, path_bins, win_rel_paths, linux_abs_paths, linux_desktop_needles)
+    let specs: &[(&str, &str, &[&str], &[&str], &[&str], &[&str])] = &[
+        (
+            "lmstudio",
+            "LM Studio",
+            &["lms.exe", "lms"],
+            &[
+                "Programs\\LM Studio\\LM Studio.exe",
+                "LM Studio\\LM Studio.exe",
+                "LM-Studio\\LM Studio.exe",
+            ],
+            &["/usr/bin/lm-studio", "/opt/LM Studio/lm-studio"],
+            &["lm-studio", "lmstudio"],
+        ),
+        (
+            "ollama",
+            "Ollama",
+            &["ollama.exe", "ollama"],
+            &[
+                "Programs\\Ollama\\ollama app.exe",
+                "Programs\\Ollama\\ollama.exe",
+            ],
+            &["/usr/bin/ollama", "/usr/local/bin/ollama"],
+            &["ollama"],
+        ),
+        (
+            "claude-desktop",
+            "Claude Desktop",
+            &[],
+            &[
+                "AnthropicClaude\\claude.exe",
+                "Programs\\claude-desktop\\Claude.exe",
+            ],
+            &["/usr/bin/claude-desktop", "/opt/Claude/claude"],
+            &["claude-desktop", "claude"],
+        ),
+        (
+            "jan",
+            "Jan",
+            &[],
+            &["Programs\\Jan\\Jan.exe", "Jan\\Jan.exe"],
+            &["/usr/bin/jan", "/opt/Jan/jan"],
+            &["jan"],
+        ),
+        (
+            "anythingllm",
+            "AnythingLLM",
+            &[],
+            &[
+                "Programs\\AnythingLLMDesktop\\AnythingLLMDesktop.exe",
+                "AnythingLLMDesktop\\AnythingLLMDesktop.exe",
+            ],
+            &["/opt/AnythingLLMDesktop/anythingllm-desktop"],
+            &["anythingllm"],
+        ),
+    ];
+
+    let mut out = Vec::new();
+    for &(id, name, path_bins, win_rels, linux_abs, linux_needles) in specs {
+        let mut extra = Vec::new();
+        for rel in win_rels {
+            if let Some(ref la) = local_app {
+                extra.push(la.join(rel));
+            }
+            if let Some(ref pf) = prog_files {
+                extra.push(pf.join(rel));
+            }
+        }
+        for abs in linux_abs {
+            extra.push(PathBuf::from(abs));
+        }
+        if let Some(ref h) = home {
+            for bin in path_bins {
+                extra.push(h.join(".local/bin").join(bin));
+            }
+        }
+        // Prefer GUI executable first, then PATH binary fallback
+        let mut found = find_first_existing(&extra);
+        if found.is_none() && !path_bins.is_empty() {
+            found = find_in_path(path_bins);
+        }
+        #[cfg(not(windows))]
+        if found.is_none() && !linux_needles.is_empty() {
+            found = find_linux_desktop_or_appimage(id, linux_needles);
+        }
+        #[cfg(windows)]
+        let _ = linux_needles;
+
+        if let Some(exe) = found {
+            let is_cli = exe
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map(|s| {
+                    let low = s.to_ascii_lowercase();
+                    low == "ollama" || low == "ollama.exe" || low == "lms" || low == "lms.exe"
+                })
+                .unwrap_or(false);
+            out.push(DetectedIde {
+                id,
+                name,
+                executable: exe,
+                is_terminal_editor: is_cli,
+            });
+        }
+    }
+    out
+}
+
+/// Launches a desktop AI app without passing a folder argument (unlike IDEs which open a workspace path).
+pub fn launch_desktop_app(app: &DetectedIde) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        Command::new(&app.executable)
+            .spawn()
+            .map_err(|e| format!("Failed to launch {}: {e}", app.name))?;
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        Command::new(&app.executable)
+            .spawn()
+            .map_err(|e| format!("Failed to launch {}: {e}", app.name))?;
+        Ok(())
+    }
 }
 
 pub fn detect_mcpfs_binaries() -> (Option<PathBuf>, Option<PathBuf>) {
@@ -2211,6 +2381,7 @@ pub fn scaffold_workspace_blueprint(
 #[derive(Debug, Clone, Default)]
 pub struct AiEcosystemSnapshot {
     pub ides: Vec<DetectedIde>,
+    pub ai_apps: Vec<DetectedIde>,
     pub markdown_apps: Vec<DetectedMarkdownApp>,
     pub harnesses: Vec<DetectedAgentHarness>,
     pub runtimes: Vec<LocalAiRuntime>,
@@ -2227,6 +2398,7 @@ pub fn scan_ai_ecosystem_blocking(config_dir: &Path) -> AiEcosystemSnapshot {
     let mcpmount_bin = detect_mcpmount_binary(config_dir);
     AiEcosystemSnapshot {
         ides: detect_ides(),
+        ai_apps: detect_ai_desktop_apps(),
         markdown_apps: detect_markdown_apps(),
         harnesses: detect_agent_harnesses(),
         runtimes: probe_local_ai_runtimes(),

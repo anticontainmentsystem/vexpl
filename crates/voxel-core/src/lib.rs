@@ -197,6 +197,8 @@ pub fn run_app(platform: Arc<dyn PlatformAdapter>) {
     world_state.include_system = app_settings.layout.include_system;
     world_state.include_symlinks = app_settings.layout.include_symlinks;
     world_state.direct_only = app_settings.layout.direct_only;
+    world_state.pan_mouse_button = app_settings.layout.pan_mouse_button;
+    world_state.pan_hold_key = app_settings.layout.pan_hold_key;
     world_state.is_scanning = initial_root.is_some();
     if app_settings.cache_enabled {
         if let Some(ref root) = initial_root {
@@ -773,50 +775,100 @@ fn keyboard_and_zoom_system(
         raw_motion += ev.delta;
     }
 
+    let allow_hold_key = !state.ui_wants_keyboard && hotkeys.recording_action.is_none();
+    let hold_key_pressed = allow_hold_key
+        && match state.pan_hold_key {
+            settings::PanHoldKey::None => false,
+            settings::PanHoldKey::Space => keys.pressed(KeyCode::Space),
+            settings::PanHoldKey::Alt => {
+                keys.pressed(KeyCode::AltLeft) || keys.pressed(KeyCode::AltRight)
+            }
+            settings::PanHoldKey::Shift => {
+                keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight)
+            }
+        };
+    state.pan_hold_key_down = hold_key_pressed;
+
     if let Ok(window) = windows.get_single() {
         let win_h = window.height().max(1.0);
         state.viewport_aspect = (window.width() / win_h).clamp(0.4, 4.0);
 
-        let mid_down = mouse_buttons.pressed(MouseButton::Middle);
+        // In MiddleOrRight mode, track right-mouse press origin so <5px release opens context menu while >=5px drag pans!
+        let cur_cursor = window.cursor_position();
+        let mut rmb_drag_pan = false;
+        if state.pan_mouse_button == settings::PanMouseButton::MiddleOrRight {
+            if mouse_buttons.just_pressed(MouseButton::Right)
+                && !state.ui_blocks_pan
+                && !pointer_over_ui
+                && state.pipe_travel.is_none()
+            {
+                state.pending_rmb_press = cur_cursor;
+            }
+            if mouse_buttons.pressed(MouseButton::Right) {
+                if let (Some(start), Some(cur)) = (state.pending_rmb_press, cur_cursor) {
+                    if start.distance(cur) >= 5.0 {
+                        rmb_drag_pan = true;
+                        state.pending_rmb_press = None;
+                    }
+                } else if state.is_panning {
+                    rmb_drag_pan = true;
+                }
+            } else if !mouse_buttons.just_released(MouseButton::Right) {
+                state.pending_rmb_press = None;
+            }
+        } else {
+            state.pending_rmb_press = None;
+        }
 
-        if mid_down
+        let mouse_pan_down = match state.pan_mouse_button {
+            settings::PanMouseButton::Middle => mouse_buttons.pressed(MouseButton::Middle),
+            settings::PanMouseButton::Right => mouse_buttons.pressed(MouseButton::Right),
+            settings::PanMouseButton::MiddleOrRight => {
+                mouse_buttons.pressed(MouseButton::Middle) || rmb_drag_pan
+            }
+        };
+        let key_pan_down = hold_key_pressed && mouse_buttons.pressed(MouseButton::Left);
+        let pan_active_input = mouse_pan_down || key_pan_down;
+        let mut started_pan_this_frame = false;
+
+        if pan_active_input
             && !state.is_panning
             && !state.ui_blocks_pan
             && !pointer_over_ui
             && state.pipe_travel.is_none()
         {
             state.is_panning = true;
-            state.last_pan_cursor = window.cursor_position();
+            state.last_pan_cursor = cur_cursor;
+            state.viewport_context_menu = None;
+            started_pan_this_frame = true;
         }
-        if !mid_down || state.pipe_travel.is_some() {
+        if !pan_active_input || state.pipe_travel.is_some() {
             state.is_panning = false;
             state.last_pan_cursor = None;
         }
-        if state.is_panning {
-            let cur_pos = window.cursor_position();
-            let delta = if raw_motion.length_squared() > 0.0001 {
-                raw_motion
-            } else if let (Some(cur), Some(prev)) = (cur_pos, state.last_pan_cursor) {
+        if state.is_panning && !started_pan_this_frame {
+            let cur_pos = cur_cursor;
+            // Always prefer exact 1:1 logical OS cursor position deltas (immune to high-DPI raw mouse spikes!)
+            let logical_delta = if let (Some(cur), Some(prev)) = (cur_pos, state.last_pan_cursor) {
                 cur - prev
+            } else if raw_motion.length_squared() > 0.0001 {
+                let sf = window.scale_factor().max(0.5);
+                raw_motion / sf
             } else {
                 Vec2::ZERO
             };
             state.last_pan_cursor = cur_pos;
 
-            if delta.length_squared() > 0.0001 {
-                let sf = window.scale_factor().max(0.5);
-                let logical_delta = if raw_motion.length_squared() > 0.0001 {
-                    delta / sf
-                } else {
-                    delta
-                };
+            // Clamp extreme single-frame spikes so no OS/focus glitch can ever teleport the camera away
+            let clamped_delta = logical_delta.clamp(Vec2::splat(-180.0), Vec2::splat(180.0));
+            if clamped_delta.length_squared() > 0.0001 {
                 let fov_rad = 42.0_f32.to_radians();
                 let world_h = 2.0 * state.camera_z * (fov_rad * 0.5).tan();
                 let units_per_px = world_h / win_h;
                 state.target_camera_pan.x =
-                    (state.target_camera_pan.x - logical_delta.x * units_per_px).clamp(-80.0, 80.0);
+                    (state.target_camera_pan.x - clamped_delta.x * units_per_px).clamp(-48.0, 48.0);
                 state.target_camera_pan.y =
-                    (state.target_camera_pan.y + logical_delta.y * units_per_px).clamp(-50.0, 50.0);
+                    (state.target_camera_pan.y + clamped_delta.y * units_per_px).clamp(-32.0, 32.0);
                 state.camera_pan = state.target_camera_pan;
             }
         }
@@ -838,7 +890,9 @@ fn keyboard_and_zoom_system(
     }
 
     if keys.just_pressed(KeyCode::Escape) {
-        if ui.pending_warn_root.is_some() {
+        if state.viewport_context_menu.is_some() {
+            state.viewport_context_menu = None;
+        } else if ui.pending_warn_root.is_some() {
             ui.pending_warn_root = None;
         } else if ui.show_virtual_folders_modal {
             ui.show_virtual_folders_modal = false;

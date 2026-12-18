@@ -12,7 +12,7 @@
 
 # VEXPL
 
-> **Beta (`v0.7.0-beta`)** — Native `x86_64` desktop builds for **Windows** and **Linux** (Ubuntu 20.04 / glibc 2.31).
+> **Beta (`v0.7.1-beta`)** — Native `x86_64` desktop builds for **Windows** and **Linux** (Ubuntu 20.04 / glibc 2.31).
 
 **VEXPL** is a native Rust 3D file explorer and AI/agent workspace viewer built with Bevy and egui. Folders and compressed archives are rendered as 6-sided cubes connected by 90° glass pipes. Filesystem changes and events from connected AI agents animate through the pipes and highlight the affected folder face and file.
 
@@ -62,6 +62,7 @@ Switch views straight-on from the top menu bar without changing camera angle or 
 
 ### Workspace, Filesystem & Git
 - **Multi-Workspace Tabs**: Keep up to 8 workspace roots open in the top menu bar with instant cached switching, right-click retarget/close, middle-click close, and persistence in `vexpl.conf`.
+- **3D Viewport Navigation & Context Menu**: Smooth logical-cursor panning with configurable mouse binding (`Middle`, `Right`, or `Both`) and optional keyboard hold-pan (`None`, `Space`, `Alt`, `Shift` + Left-Drag), paired with an auto-swapping 3D Context Menu for active voxels (6-face jump bar, terminal, IDE, OS file manager, pin, tab, Watchdog protect), neighbor voxels, and empty space.
 - **Unified 3D Search (`Ctrl+F` / `Ctrl+Shift+F`)**: Parallel filename, full-text content, `@symbol` / `#heading`, `.zip` entry, and exact duplicate search with inline operators (`ext:`, `type:`, `size:>`, `modified:`, `git:dirty`, `agent:`, `secret:`, `-exclude`), regex, fuzzy matching, saved searches, and `F3` / `Shift+F3` 3D stepping.
 - **Built-In Terminal (`Term` / `Ctrl+\``)**: Embedded PowerShell (Windows) / `/bin/sh` (Linux) runner with streaming output, ANSI stripping, `× Stop`, `Copy`, `Clear`, `↑`/`↓` history, optional focused-voxel CWD sync, and auto-detected quick-run chips (`cargo`, `npm`, `pytest`, `go`, `git`).
 - **Rich File Previews & Bulk Ops**: Inline Image preview (`.png`, `.jpg`, `.gif`, `.webp`, `.bmp`, `.ico` with alpha checkerboard and zoom), RFC-4180 CSV/TSV filterable table, and collapsible JSON tree (`Img`/`Tbl`/`Tree`), plus multi-select `Copy`, `Cut`, `Paste Here` / `Move Here`, pure-Rust `Zip`, and confirmed `Delete`.
@@ -69,10 +70,10 @@ Switch views straight-on from the top menu bar without changing camera angle or 
 - **Real-Time Disk Watching & Archives**: `ReadDirectoryChangesW` (Windows) and `inotify` (Linux) watching with cancellable scans (`× Stop`, 25,000-folder cap), pure-Rust `.zip` inspect/extract/create, 5-tier file classification, and `.gguf` / `.safetensors` / `.onnx` / `.pt` header inspection.
 
 ### AI Agents, Editor & Watchdog
-- **Local & Opt-In LAN Agent Bridge (`Ctrl+Shift+A`)**: Loopback HTTP/JSON server (`127.0.0.1:47821..47831`) with `GET /onboarding` gate, `bridge.json` port discovery, auto-registration, self-onboarding (`AGENTS.md`, `VEXPL_CONNECT.md`, machine-aware prompt), universal hook scripts (`vexpl-notify.ps1` / `vexpl-notify.sh` with `apply_patch` and shell parsing), local `/map` + `/search` APIs, and an optional Bearer-authenticated LAN listener (`0.0.0.0:47835..47845`, off by default).
+- **Local & Opt-In LAN Agent Bridge (`Ctrl+Shift+A`)**: Loopback HTTP/JSON server (`127.0.0.1:47821..47831`) with a 2-step setup (`1 · Quick Connect` via machine-aware prompt, `AGENTS.md`, or `VEXPL_CONNECT.md`; `2 · Automatic Hooks` via `vexpl-notify.ps1`/`vexpl-notify.sh` and detected harness hook editors including Codex, Antigravity, Claude Code, and Cursor), `GET /onboarding` gate, `bridge.json` port discovery, universal `▸ Launch` buttons for detected IDEs, CLI harnesses, and AI desktop apps, and an optional Bearer-authenticated LAN listener (`0.0.0.0:47835..47845`, off by default).
 - **Multi-Agent Identification**: 3-letter callsigns and colors for common IDEs, CLI harnesses, frameworks, and runtimes (`AGY`, `CLD`, `CDX`, `FRH`, `GPT`, `GEM`, `CSR`, `WND`, `OPC`, `GSE`, `OCW`, `AID`, `CLN`, `ROO`, `COP`, `ZED`, `OLM`, `LMS`, `LCH`, `CRW`, `AGN`, `N8N`), with deterministic fallback callsigns for any other agent.
 - **Telemetry Console (`Alt+L`) & Camera Controls**: Filterable live stream of OS disk and agent events with `Pause`/`Resume`, `Clear`, `Go`, and `Edit`. Independent `Follow AI Camera` (`Alt+F`), `Follow AI Searches` (`Alt+S`, off by default), and `Auto-Turn Face` (`Alt+T`) toggles.
-- **Code Editor (`IDE`)**: Syntax highlighting, multi-file tabs, auto-reload without clobbering unsaved edits, gutter diff markers, unified diff, and side-by-side Split Diff.
+- **Code Editor (`IDE`)**: Syntax highlighting, multi-file tabs, auto-reload without clobbering unsaved edits, toggleable inline `Highlight Changes` washes (emerald additions, amber modifications), in-session file baselines plus automatic `Git HEAD` fallback so Live Diff and side-by-side Split Diff stay populated even on first file open.
 - **Watchdog Manager (`Ctrl+Shift+W`)**: Live `Machine Watchdogs` inspector (built-in watchers, local bridges, hook configs with direct `Edit Config`, mount daemons, dev watchers, running AI harnesses, local TCP `Ports`, and OS monitors with `Auto 5s` refresh) plus `Workspace Rules & Alerts` (`watchdog.conf`) for sensitive files, permissions, multi-agent collisions, write hotspots, and protected/muted folders.
 
 ### MCP Mounts, Markdown Studio, Vault & Recovery

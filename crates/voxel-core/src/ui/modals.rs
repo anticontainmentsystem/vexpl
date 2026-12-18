@@ -1303,6 +1303,10 @@ pub(super) fn render_modals(
                         .on_hover_text(
                             "Automatically switch to and live-reload files as AI agents edit/create/read them",
                         );
+                    bar.checkbox(&mut ui.editor_highlight_changes, "Highlight Changes")
+                        .on_hover_text(
+                            "Highlight changed lines (+ emerald / ~ amber) right inside the Code viewer",
+                        );
                     bar.separator();
                     if bar
                         .selectable_label(ui.editor_view_mode == 0, "■ Code")
@@ -1323,6 +1327,12 @@ pub(super) fn render_modals(
                         .clicked()
                     {
                         ui.editor_view_mode = 1;
+                        if ui.editing_live_diff.is_empty() {
+                            if let Some(ep) = ui.editing_file_path.clone() {
+                                let cur_txt = ui.editing_file_content.clone();
+                                ui.populate_best_diff_for_active(&ep, &cur_txt, false);
+                            }
+                        }
                     }
                     if bar
                         .selectable_label(ui.editor_view_mode == 2, "Split")
@@ -1330,6 +1340,12 @@ pub(super) fn render_modals(
                         .clicked()
                     {
                         ui.editor_view_mode = 2;
+                        if ui.editing_live_diff.is_empty() {
+                            if let Some(ep) = ui.editing_file_path.clone() {
+                                let cur_txt = ui.editing_file_content.clone();
+                                ui.populate_best_diff_for_active(&ep, &cur_txt, false);
+                            }
+                        }
                     }
                     if let Some(pkind) = ui
                         .editing_file_path
@@ -1559,6 +1575,21 @@ pub(super) fn render_modals(
                                 ui.editing_scroll_to_line = Some(ln);
                             }
                         }
+                        if !ui.editing_diff_source.is_empty()
+                            && (ui.editing_diff_stats.0 > 0 || ui.editing_diff_stats.1 > 0)
+                        {
+                            path_row.label(
+                                egui::RichText::new(format!(
+                                    "Diff: {} (+{} / -{})",
+                                    ui.editing_diff_source,
+                                    ui.editing_diff_stats.0,
+                                    ui.editing_diff_stats.1
+                                ))
+                                .monospace()
+                                .size(9.3)
+                                .color(c32(251, 191, 36, 235)),
+                            );
+                        }
                     });
                 }
 
@@ -1745,12 +1776,14 @@ pub(super) fn render_modals(
                                     } else {
                                         match fs::read_to_string(&pp) {
                                             Ok(txt) => {
+                                                let opened_p = pp.clone();
                                                 ui.editing_file_path = Some(pp);
                                                 ui.editing_prev_content = txt.clone();
-                                                ui.editing_file_content = txt;
+                                                ui.editing_file_content = txt.clone();
                                                 ui.editing_file_dirty = false;
                                                 ui.editing_live_diff.clear();
                                                 ui.editing_diff_stats = (0, 0);
+                                                ui.editing_diff_source.clear();
                                                 ui.editing_focus_line = None;
                                                 ui.editing_scroll_to_line = None;
                                                 ui.editing_external_changed = None;
@@ -1758,6 +1791,7 @@ pub(super) fn render_modals(
                                                     ui.editing_last_agent_badge =
                                                         Some((b, rgb, ts, now));
                                                 }
+                                                ui.populate_best_diff_for_active(&opened_p, &txt, false);
                                                 ui.sync_active_to_ide_tabs();
                                             }
                                             Err(e) => {
@@ -1868,14 +1902,16 @@ pub(super) fn render_modals(
                                 .into_iter()
                                 .next()
                                 .unwrap_or_default();
+                            let code_diff_hl = ui.editor_highlight_changes && !diff_markers.is_empty();
                             let mut ide_layouter =
                                 |ui_ref: &egui::Ui, string: &str, wrap_width: f32| {
-                                    let job = highlight_code_job_with_search(
+                                    let job = highlight_code_job_with_search_and_diff(
                                         string,
                                         ide_lang,
                                         12.0,
                                         wrap_width,
                                         &hl_term,
+                                        if code_diff_hl { Some(&diff_markers) } else { None },
                                     );
                                     ui_ref.fonts(|f| f.layout_job(job))
                                 };
@@ -3664,9 +3700,74 @@ pub(super) fn render_modals(
                         if r.button("↺ Reset All Defaults").clicked() {
                             hotkeys.recording_action = None;
                             hotkeys.reset_all_to_defaults(true);
+                            state.pan_mouse_button = crate::settings::PanMouseButton::Middle;
+                            state.pan_hold_key = crate::settings::PanHoldKey::None;
                         }
                     });
                 });
+
+                w.add_space(6.0);
+                // Mouse & Viewport Pan Assignment Card (Middle / Right / Both + optional Hold-Key)
+                egui::Frame::NONE
+                    .fill(c32(11, 18, 32, 230))
+                    .corner_radius(egui::CornerRadius::ZERO)
+                    .stroke(egui::Stroke::new(1.0_f32, c32(56, 189, 248, 95)))
+                    .inner_margin(egui::Margin::symmetric(10, 7))
+                    .show(w, |pan_box| {
+                        pan_box.horizontal_wrapped(|h| {
+                            h.label(
+                                egui::RichText::new("MOUSE PAN:")
+                                    .monospace()
+                                    .strong()
+                                    .size(9.8)
+                                    .color(c32(56, 189, 248, 255)),
+                            );
+                            for opt in [
+                                crate::settings::PanMouseButton::Middle,
+                                crate::settings::PanMouseButton::Right,
+                                crate::settings::PanMouseButton::MiddleOrRight,
+                            ] {
+                                if h.selectable_label(state.pan_mouse_button == opt, opt.label())
+                                    .clicked()
+                                {
+                                    state.pan_mouse_button = opt;
+                                }
+                            }
+                        });
+                        pan_box.add_space(3.0);
+                        pan_box.horizontal_wrapped(|h| {
+                            h.label(
+                                egui::RichText::new("HOLD-KEY + LEFT-DRAG:")
+                                    .monospace()
+                                    .strong()
+                                    .size(9.8)
+                                    .color(c32(127, 227, 181, 255)),
+                            );
+                            for hk in [
+                                crate::settings::PanHoldKey::None,
+                                crate::settings::PanHoldKey::Space,
+                                crate::settings::PanHoldKey::Alt,
+                                crate::settings::PanHoldKey::Shift,
+                            ] {
+                                if h.selectable_label(state.pan_hold_key == hk, hk.label())
+                                    .clicked()
+                                {
+                                    state.pan_hold_key = hk;
+                                }
+                            }
+                        });
+                        pan_box.add_space(2.0);
+                        pan_box.label(
+                            egui::RichText::new(format!(
+                                "Current → Pan: {}  ·  3D Context Menu: {}  (auto-swaps when Right Mouse pans)",
+                                state.pan_mouse_button.pan_short_label(),
+                                state.pan_mouse_button.context_menu_short_label()
+                            ))
+                            .monospace()
+                            .size(9.2)
+                            .color(c32(148, 163, 184, 255)),
+                        );
+                    });
 
                 w.add_space(6.0);
                 // Category filter bar
@@ -4056,7 +4157,8 @@ pub(super) fn render_modals(
                                     ("Click Active Voxel / F", "Spin voxel 180° (Front ↔ Back Specs)"),
                                     ("1 / 2 / 3 / 4 / 5 / 6", "Snap to Front / Back / Top / Bottom / Left / Right"),
                                     ("Drag Active Voxel Face", "Turn cube in place to any of the 6 sides"),
-                                    ("Hold Middle Mouse + Drag", "1:1 XY pan + opens interactive Pan Minimap"),
+                                    ("Hold Middle / Right / Key + Drag", "1:1 XY pan + Pan Minimap (configure Pan Mouse & Hold-Key in View or Ctrl+K)"),
+                                    ("Right-Click (or Wheel if swapped)", "Open 3D Context Menu on active voxel, neighbor voxel, or background"),
                                     ("Mouse Wheel / 0", "Zoom straight in/out · Reset pan & zoom"),
                                     ("← / → / ↑ / ↓ / Home", "Siblings (A–Z) · Child ↑ · Parent ↓ · Root"),
                                     ("Alt+← / Alt+→", "Navigate back / forward in folder history"),

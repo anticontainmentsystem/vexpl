@@ -6,6 +6,94 @@ const PREV_SETTINGS_FILE: &str = "vexpl.conf.prev";
 const BOOT_SENTINEL_FILE: &str = ".vexpl_booting";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PanMouseButton {
+    #[default]
+    Middle,
+    Right,
+    MiddleOrRight,
+}
+
+impl PanMouseButton {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Middle => "middle",
+            Self::Right => "right",
+            Self::MiddleOrRight => "both",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Middle => "Middle Mouse (Wheel)",
+            Self::Right => "Right Mouse (Swaps Menu → Wheel)",
+            Self::MiddleOrRight => "Middle or Right Drag",
+        }
+    }
+
+    pub fn pan_short_label(self) -> &'static str {
+        match self {
+            Self::Middle => "Middle Mouse",
+            Self::Right => "Right Mouse",
+            Self::MiddleOrRight => "Middle / Right Drag",
+        }
+    }
+
+    pub fn context_menu_short_label(self) -> &'static str {
+        match self {
+            Self::Middle => "Right-Click",
+            Self::Right => "Middle-Click (Wheel)",
+            Self::MiddleOrRight => "Quick Right-Click",
+        }
+    }
+
+    pub fn from_str(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "right" | "rmb" | "secondary" => Self::Right,
+            "both" | "middle_or_right" | "either" => Self::MiddleOrRight,
+            _ => Self::Middle,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PanHoldKey {
+    #[default]
+    None,
+    Space,
+    Alt,
+    Shift,
+}
+
+impl PanHoldKey {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Space => "space",
+            Self::Alt => "alt",
+            Self::Shift => "shift",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::None => "None (Default)",
+            Self::Space => "Space + Left-Drag",
+            Self::Alt => "Alt + Left-Drag",
+            Self::Shift => "Shift + Left-Drag",
+        }
+    }
+
+    pub fn from_str(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "space" | "spacebar" => Self::Space,
+            "alt" => Self::Alt,
+            "shift" => Self::Shift,
+            _ => Self::None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum CacheExitPolicy {
     #[default]
     Ask,
@@ -121,8 +209,11 @@ pub struct WorkspaceLayoutSettings {
     pub include_symlinks: bool,
     pub direct_only: bool,
     pub editor_follow_agent: bool,
+    pub editor_highlight_changes: bool,
     pub match_rf_accent: bool,
     pub auto_check_updates: bool,
+    pub pan_mouse_button: PanMouseButton,
+    pub pan_hold_key: PanHoldKey,
 }
 
 impl Default for WorkspaceLayoutSettings {
@@ -141,8 +232,11 @@ impl Default for WorkspaceLayoutSettings {
             include_symlinks: true,
             direct_only: false,
             editor_follow_agent: true,
+            editor_highlight_changes: true,
             match_rf_accent: false,
             auto_check_updates: true,
+            pan_mouse_button: PanMouseButton::Middle,
+            pan_hold_key: PanHoldKey::None,
         }
     }
 }
@@ -441,6 +535,10 @@ impl AppSettings {
                     let lower = val.to_ascii_lowercase();
                     settings.layout.editor_follow_agent = matches!(lower.as_str(), "1" | "true" | "yes" | "on");
                 }
+                "editor_highlight_changes" => {
+                    let lower = val.to_ascii_lowercase();
+                    settings.layout.editor_highlight_changes = matches!(lower.as_str(), "1" | "true" | "yes" | "on");
+                }
                 "match_rf_accent" => {
                     let lower = val.to_ascii_lowercase();
                     settings.layout.match_rf_accent = matches!(lower.as_str(), "1" | "true" | "yes" | "on");
@@ -448,6 +546,12 @@ impl AppSettings {
                 "auto_check_updates" => {
                     let lower = val.to_ascii_lowercase();
                     settings.layout.auto_check_updates = matches!(lower.as_str(), "1" | "true" | "yes" | "on");
+                }
+                "pan_mouse_button" => {
+                    settings.layout.pan_mouse_button = PanMouseButton::from_str(val);
+                }
+                "pan_hold_key" => {
+                    settings.layout.pan_hold_key = PanHoldKey::from_str(val);
                 }
                 _ => {}
             }
@@ -556,12 +660,24 @@ impl AppSettings {
             self.layout.editor_follow_agent
         ));
         out.push_str(&format!(
+            "editor_highlight_changes = {}\n",
+            self.layout.editor_highlight_changes
+        ));
+        out.push_str(&format!(
             "match_rf_accent = {}\n",
             self.layout.match_rf_accent
         ));
         out.push_str(&format!(
             "auto_check_updates = {}\n",
             self.layout.auto_check_updates
+        ));
+        out.push_str(&format!(
+            "pan_mouse_button = {}\n",
+            self.layout.pan_mouse_button.as_str()
+        ));
+        out.push_str(&format!(
+            "pan_hold_key = {}\n",
+            self.layout.pan_hold_key.as_str()
         ));
 
         // 1-step "Last Good Settings" history: preserve ONLY the single previous state before this change!
@@ -652,12 +768,16 @@ mod tests {
 
         let mut cfg = AppSettings::default();
         cfg.workspace_tabs = vec![ws_a.clone(), ws_b.clone(), ws_a.clone()];
+        cfg.layout.pan_mouse_button = PanMouseButton::Right;
+        cfg.layout.pan_hold_key = PanHoldKey::Space;
         cfg.save(&dir).expect("save workspace tabs");
 
         let loaded = AppSettings::load(&dir);
         assert_eq!(loaded.workspace_tabs.len(), 2);
         assert_eq!(loaded.workspace_tabs[0], ws_a);
         assert_eq!(loaded.workspace_tabs[1], ws_b);
+        assert_eq!(loaded.layout.pan_mouse_button, PanMouseButton::Right);
+        assert_eq!(loaded.layout.pan_hold_key, PanHoldKey::Space);
 
         let _ = fs::remove_dir_all(&dir);
     }

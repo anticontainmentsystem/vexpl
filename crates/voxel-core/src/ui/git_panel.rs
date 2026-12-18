@@ -391,6 +391,7 @@ pub(super) fn render_git_drawer_tab(
                                                 ui.editing_prev_content = head_txt;
                                                 ui.editing_live_diff = diff_lines;
                                                 ui.editing_diff_stats = (added, removed);
+                                                ui.editing_diff_source = "vs Git HEAD".to_string();
                                                 ui.editing_last_agent_badge = Some((
                                                     format!("GIT DIFF ({})", git.branch),
                                                     [127, 227, 181],
