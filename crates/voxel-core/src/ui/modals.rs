@@ -4166,7 +4166,7 @@ pub(super) fn render_modals(
                                     ("3D VIEW: Std / Git / Size / Heat", "Switch straight-on 3D face & clear glass-pipe modes: categories, Git circuits, aqua liquid tanks, or FLIR thermal"),
                                     ("Pin / Places (Top Bar)", "Pin favorite folders and switch recent workspaces in 1 click"),
                                     ("Drag ⋮⋮ or ↑ / ↓ on Right Cards", "Rearrange Right Panel widgets (Guide default top)"),
-                                    ("View → Widget Library… (+ Library)", "Install optional widgets (Backdrop Grid/Wallpaper, Storage Meter, Quick-Run Scripts, Live Pulse) or build/import Widget API v2 cards"),
+                                    ("View → Widget Library… (+ Library)", "Install optional widgets (Backdrop Grid/Wallpaper, Storage Meter, Quick-Run Scripts, Live Pulse, 3D Voxel Labyrinth) or build/import Widget API v2 cards"),
                                     ("Ctrl+Shift+B / M / L", "Toggle Right Panel · Pin Minimap · Toggle Guide"),
                                 ],
                             ),

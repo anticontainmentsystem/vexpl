@@ -4,6 +4,8 @@ pub mod cache;
 pub mod classifier;
 pub mod hotkeys;
 pub mod integrations;
+pub mod labyrinth;
+pub mod labyrinth_3d;
 pub mod platform;
 pub mod scanner;
 pub mod scene;
@@ -269,6 +271,7 @@ pub fn run_app(platform: Arc<dyn PlatformAdapter>) {
         .insert_resource(hotkey_store)
         .init_resource::<InitialWindowLayoutState>()
         .init_resource::<BackdropSceneState>()
+        .init_resource::<labyrinth_3d::Labyrinth3dRuntime>()
         .add_event::<AppActionEvent>()
         .add_plugins(DefaultPlugins.set(WindowPlugin {
             primary_window: Some(Window {
@@ -300,6 +303,16 @@ pub fn run_app(platform: Arc<dyn PlatformAdapter>) {
                 sync_backdrop_studio_system,
             )
                 .chain(),
+        )
+        .add_systems(
+            Update,
+            (
+                labyrinth_3d::labyrinth_3d_animate_wall_holos_system,
+                labyrinth_3d::labyrinth_3d_sync_and_input_system,
+                labyrinth_3d::labyrinth_3d_animate_and_camera_system,
+            )
+                .chain()
+                .after(sync_backdrop_studio_system),
         )
         .run();
 }

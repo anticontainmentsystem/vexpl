@@ -12,7 +12,7 @@
 
 # VEXPL
 
-> **Beta (`v0.9.10-beta.1`)** — Native `x86_64` desktop builds for **Windows** and **Linux** (Ubuntu 20.04 / glibc 2.31).
+> **Beta (`v0.9.10-beta.2`)** — Native `x86_64` desktop builds for **Windows** and **Linux** (Ubuntu 20.04 / glibc 2.31).
 
 **VEXPL** is a native Rust 3D file explorer and AI/agent workspace viewer built with Bevy and egui. Folders and compressed archives are rendered as 6-sided cubes connected by 90° glass pipes. Filesystem changes and events from connected AI agents animate through the pipes and highlight the affected folder face and file.
 
@@ -77,7 +77,7 @@ Switch views straight-on from the top menu bar without changing camera angle or 
 - **Watchdog Manager (`Ctrl+Shift+W`)**: Live `Machine Watchdogs` inspector (built-in watchers, local bridges, hook configs with direct `Edit Config`, mount daemons, dev watchers, running AI harnesses, local TCP `Ports`, and OS monitors with `Auto 5s` refresh) plus `Workspace Rules & Alerts` (`watchdog.conf`) for sensitive files, permissions, multi-agent collisions, write hotspots, and protected/muted folders.
 
 ### MCP Mounts, Widget Library, Vault & Recovery
-- **Optional Widget Library & Custom Widget API v2 (`View → Widget Library…`)**: All optional widgets start uninstalled for a clean default workspace and install in one click: **Background Grid & Wallpaper** (custom grid, solid studio, or local wallpaper with ratio/resolution validation and parallax), **Workspace Storage Meter**, **Quick-Run Scripts**, and **Live Session Pulse**. Community authors can build and import `.zip`/`.vexplwidget` widgets using `widget.toml` or the full HTTP/SSE **Widget API v2** (sparklines, 2D canvases, persisted controls, draggable viewport HUD overlays, 3D voxel badges, and VEXPL hooks).
+- **Optional Widget Library & Custom Widget API v2 (`View → Widget Library…`)**: All optional widgets start uninstalled for a clean default workspace and install in one click: **Background Grid & Wallpaper** (custom grid, solid studio, or local wallpaper with ratio/resolution validation and parallax), **Workspace Storage Meter**, **Quick-Run Scripts**, **Live Session Pulse**, and **NINETENTWO's Voxel Labyrinth** (a 3D copper-and-glass maze driven one-way by live VEXPL folders, files, Git/Watchdog/AI workspace annoyances, and 3D VIEW state). Community authors can build and import `.zip`/`.vexplwidget` widgets using `widget.toml` or the full HTTP/SSE **Widget API v2** (sparklines, 2D canvases, persisted controls, draggable viewport HUD overlays, 3D voxel badges, and VEXPL hooks).
 - **MCP Filesystem Mounts (`Ctrl+Shift+V`)**: Windows integration with [Xopoko/mcpmount](https://github.com/Xopoko/mcpmount) + WinFsp 2.x; Linux integration with [openai/mcpfs](https://github.com/openai/mcpfs), `fuse-overlayfs`, `bindfs`, and `virtio-fs`.
 - **Markdown Studio (`Ctrl+Shift+D`)**: Groups workspace agent instruction files (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `SKILL.md`, `.cursorrules`) and docs with a split editor/preview.
 - **Encrypted Secrets Vault (`Ctrl+Alt+V`)**: Windows DPAPI (`CurrentUser`) and Linux OpenSSL `AES-256-CBC` + `PBKDF2` (atomic `0600` keyfile) with `.gitignore` auditing and escaped `.env` import/export.

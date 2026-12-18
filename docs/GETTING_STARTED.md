@@ -63,7 +63,7 @@ On first run, VEXPL opens the workspace initializer:
 | Git & Branch Panel | Click `git:<branch> (N)` in the top bar or the `Git` tab to stage, diff, switch/create branches, `Fetch`/`Pull`/`Push`, manage `Stashes`, and commit |
 | Pin favorite folders & switch recent roots | `Pin` / `Places` buttons in the top breadcrumb bar, or `Go → Pinned Folders` / `File → Recent Workspaces` |
 | Toggle Left Operations / Right Widgets panels | `I` (Left Panel) · `Ctrl+Shift+B` (Right Panel) |
-| Widget Library & Optional Widgets | `View → Widget Library…` or `+ Library` in the Right Panel (Background Grid & Wallpaper, Storage Meter, Quick-Run Scripts, Live Session Pulse, and Custom Widget API v2 — see [docs/CUSTOM_WIDGETS.md](CUSTOM_WIDGETS.md)) |
+| Widget Library & Optional Widgets | `View → Widget Library…` or `+ Library` in the Right Panel (Background Grid & Wallpaper, Storage Meter, Quick-Run Scripts, Live Session Pulse, NINETENTWO's Voxel Labyrinth, and Custom Widget API v2 — see [docs/CUSTOM_WIDGETS.md](CUSTOM_WIDGETS.md)) |
 | Reorder Right Panel widgets | Drag `⋮⋮` vertically or use `↑`/`↓` arrows on each card (`Guide` is top by default) |
 | Rebind shortcuts (68 actions) | `Ctrl+K` |
 | In-App Quick Reference | `F1` |

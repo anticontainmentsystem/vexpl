@@ -18,6 +18,7 @@ Optional library widgets are **uninstalled by default** so VEXPL starts clean. I
 | **Workspace Storage Meter** | Workspace | Displays total workspace size, active voxel share bar, and the 4 largest child folders with 1-click `Go` 3D jumps. |
 | **Quick-Run Scripts** | Developer | Detects project commands (`cargo`, `bun`/`pnpm`/`yarn`/`npm`, `uv`/`poetry`/`pytest`, `make`, `just`, `dotnet`, `docker`, `mvn`/`gradle`, `cmake`, scripts) plus user-pinned Global or Workspace commands. |
 | **Live Session Pulse** | Telemetry | 24-slot live activity sparkline, structured `W`/`R`/`S`/`D` counters, clickable active AI agent callsign badges, latest event ticker with `Go`, and Git status. |
+| **NINETENTWO's Voxel Labyrinth** | Mini-Game | Full 3D third-person copper-and-glass voxel labyrinth driven one-way by VEXPL's live workspace folders (biomes), real files (shards), Git/Watchdog/AI workspace annoyances (enemies), and 3D VIEW state. |
 
 ---
 

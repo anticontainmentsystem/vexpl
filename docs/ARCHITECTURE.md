@@ -21,6 +21,8 @@ voxel-explorer-rs/
 │   │       ├── terminal_runner.rs # Streaming background shell runner (PowerShell / /bin/sh), ANSI stripper & script detector
 │   │       ├── agent_bridge.rs    # Loopback HTTP/JSON + SSE bridge (127.0.0.1:47821), /onboarding gate, Widget API v2, opt-in Bearer LAN bridge & hooks
 │   │       ├── widgets.rs         # Optional Widget Library, Backdrop/Wallpaper config, widget.toml v2 parser & Zip-Slip-safe importer
+│   │       ├── labyrinth.rs       # NINETENTWO's Voxel Labyrinth procedural maze, biomes & live VEXPL workspace annoyance engine
+│   │       ├── labyrinth_3d.rs    # Full 3D third-person copper-and-glass voxel labyrinth renderer, chase camera & holographic walls
 │   │       ├── watchdog.rs        # Workspace Watchdog engine + read-only Machine Watchdogs & Monitors scanner
 │   │       ├── vault.rs           # Encrypted Secrets Vault (Windows DPAPI / Linux OpenSSL AES-256) & .env audit
 │   │       ├── integrations.rs    # Git status, Markdown scanner, AI model header inspector, IDE/MCP detection
@@ -36,7 +38,7 @@ voxel-explorer-rs/
 │   │           ├── live_diff.rs   # Line diff engine, gutter +/- markers & side-by-side Split Diff renderer
 │   │           ├── modals.rs      # Code editor window, Onboarding, Watchdog, Cache, Hotkeys, Updater & Recovery
 │   │           ├── right_panel.rs # Rearrangeable Right Panel widgets (Guide, Live Controls, Alerts, Minimap, optional & custom cards)
-│   │           ├── widget_library.rs # Widget Library modal, optional widgets, custom v2 renderer & floating viewport overlays
+│   │           ├── widget_library.rs # Widget Library modal, optional widgets, custom v2 renderer, overlays & 3D Labyrinth HUD
 │   │           ├── search_panel.rs# Persistent Search Panel tab, filters, history, saved searches & agent search replay
 │   │           ├── git_panel.rs   # Git & Branch Panel tab (stage/unstage, branches, Fetch/Pull/Push, Stashes, commit, Split Diff)
 │   │           ├── terminal_panel.rs # Built-in terminal drawer tab (Ctrl+`), output viewport & quick-run project chips

@@ -371,6 +371,7 @@ impl AppSettings {
             "widgets/backdrop.conf.prev",
             "widgets/quick-scripts.conf",
             "widgets/quick-scripts.conf.prev",
+            "widgets/labyrinth.conf",
         ];
         for name in files_to_remove {
             let p = config_dir.join(name);
