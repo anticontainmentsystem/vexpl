@@ -307,6 +307,7 @@ impl AppSettings {
 
     pub fn has_last_good_backup(config_dir: &Path) -> bool {
         Self::prev_file_path(config_dir).is_file()
+            || crate::widgets::has_widget_prev_snapshot(config_dir)
     }
 
     /// Checks whether a previous startup crashed/froze before completing boot, and writes a fresh sentinel.
@@ -323,21 +324,28 @@ impl AppSettings {
         let _ = fs::remove_file(Self::boot_sentinel_path(config_dir));
     }
 
-    /// Restores the single-slot previous settings backup (`vexpl.conf.prev` → `vexpl.conf`).
+    /// Restores the single-slot previous settings backup (`vexpl.conf.prev` + widget/backdrop `.prev`).
     pub fn revert_to_last_good(config_dir: &Path) -> Result<Self, String> {
         let prev_path = Self::prev_file_path(config_dir);
         let cur_path = Self::file_path(config_dir);
-        let prev_text = fs::read_to_string(&prev_path).map_err(|_| {
-            "No previous settings snapshot (vexpl.conf.prev) exists yet.".to_string()
-        })?;
-        let cur_text = fs::read_to_string(&cur_path).ok();
-        fs::write(&cur_path, &prev_text)
-            .map_err(|e| format!("Could not restore vexpl.conf: {e}"))?;
-        // Swap current into .prev so the user can even toggle back if desired (still strictly 1 slot!)
-        if let Some(ct) = cur_text {
-            if ct != prev_text {
-                let _ = fs::write(&prev_path, ct);
+        let mut reverted_any = false;
+        if let Ok(prev_text) = fs::read_to_string(&prev_path) {
+            let cur_text = fs::read_to_string(&cur_path).ok();
+            fs::write(&cur_path, &prev_text)
+                .map_err(|e| format!("Could not restore vexpl.conf: {e}"))?;
+            // Swap current into .prev so the user can even toggle back if desired (still strictly 1 slot!)
+            if let Some(ct) = cur_text {
+                if ct != prev_text {
+                    let _ = fs::write(&prev_path, ct);
+                }
             }
+            reverted_any = true;
+        }
+        if crate::widgets::revert_widgets_to_last_good(config_dir) {
+            reverted_any = true;
+        }
+        if !reverted_any {
+            return Err("No previous settings snapshot (vexpl.conf.prev) exists yet.".to_string());
         }
         Ok(Self::load(config_dir))
     }
@@ -357,12 +365,23 @@ impl AppSettings {
             "saved-searches.tsv",
             "agent-events.jsonl",
             "bridge.json",
+            "widgets/installed-library.conf",
+            "widgets/installed-library.conf.prev",
+            "widgets/backdrop.conf",
+            "widgets/backdrop.conf.prev",
+            "widgets/quick-scripts.conf",
+            "widgets/quick-scripts.conf.prev",
         ];
         for name in files_to_remove {
             let p = config_dir.join(name);
             if p.is_file() {
                 let _ = fs::remove_file(&p);
             }
+        }
+        // Also remove custom widget folders & persisted per-widget state.conf files under widgets/
+        let widgets_dir = config_dir.join("widgets");
+        if widgets_dir.is_dir() {
+            let _ = fs::remove_dir_all(&widgets_dir);
         }
         let default_cache = Self::default_cache_dir(config_dir);
         if default_cache.is_dir() {

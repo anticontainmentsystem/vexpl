@@ -258,6 +258,125 @@ pub fn create_zip_from_files(dest_zip: &Path, files: &[std::path::PathBuf]) -> R
     Ok(count as usize)
 }
 
+/// Pure-Rust zero-dependency extractor for STORE-compressed (method 0) ZIP archives with strict
+/// Zip-Slip path containment. Returns `Ok(true)` if all entries were extracted natively, or
+/// `Ok(false)` if any entry uses compression (method != 0) so the caller can delegate to an OS tool.
+pub fn extract_stored_zip_if_uncompressed(zip_path: &Path, dest: &Path) -> Result<bool, String> {
+    let data = fs::read(zip_path).map_err(|e| format!("Could not read zip: {e}"))?;
+    if data.len() < 22 {
+        return Err("Archive is too small to be a valid ZIP.".to_string());
+    }
+    let tail_start = data.len().saturating_sub(65557);
+    let mut eocd = None;
+    for i in (tail_start..=data.len().saturating_sub(22)).rev() {
+        if data[i..i + 4] == [0x50, 0x4b, 0x05, 0x06] {
+            let comment_len = u16::from_le_bytes([data[i + 20], data[i + 21]]) as usize;
+            if i + 22 + comment_len == data.len() {
+                eocd = Some(i);
+                break;
+            }
+        }
+    }
+    let Some(eocd_off) = eocd else {
+        return Ok(false);
+    };
+    let total_entries = u16::from_le_bytes([data[eocd_off + 10], data[eocd_off + 11]]) as usize;
+    let cd_size = u32::from_le_bytes([
+        data[eocd_off + 12],
+        data[eocd_off + 13],
+        data[eocd_off + 14],
+        data[eocd_off + 15],
+    ]) as usize;
+    let cd_offset = u32::from_le_bytes([
+        data[eocd_off + 16],
+        data[eocd_off + 17],
+        data[eocd_off + 18],
+        data[eocd_off + 19],
+    ]) as usize;
+    if cd_offset.saturating_add(cd_size) > data.len() {
+        return Ok(false);
+    }
+
+    // First pass: verify every entry is STORE (method 0) and has a safe relative path
+    let mut plan: Vec<(String, bool, usize, usize)> = Vec::with_capacity(total_entries);
+    let mut pos = cd_offset;
+    let cd_end = cd_offset + cd_size;
+    for _ in 0..total_entries {
+        if pos + 46 > cd_end || data[pos..pos + 4] != [0x50, 0x4b, 0x01, 0x02] {
+            return Ok(false);
+        }
+        let method = u16::from_le_bytes([data[pos + 10], data[pos + 11]]);
+        if method != 0 {
+            return Ok(false);
+        }
+        let comp_size = u32::from_le_bytes([
+            data[pos + 20],
+            data[pos + 21],
+            data[pos + 22],
+            data[pos + 23],
+        ]) as usize;
+        let name_len = u16::from_le_bytes([data[pos + 28], data[pos + 29]]) as usize;
+        let extra_len = u16::from_le_bytes([data[pos + 30], data[pos + 31]]) as usize;
+        let comment_len = u16::from_le_bytes([data[pos + 32], data[pos + 33]]) as usize;
+        let local_hdr_off = u32::from_le_bytes([
+            data[pos + 42],
+            data[pos + 43],
+            data[pos + 44],
+            data[pos + 45],
+        ]) as usize;
+        let name_start = pos + 46;
+        let name_end = name_start + name_len;
+        if name_end > cd_end {
+            return Ok(false);
+        }
+        let raw_name = String::from_utf8_lossy(&data[name_start..name_end]).replace('\\', "/");
+        if raw_name.is_empty()
+            || raw_name.starts_with('/')
+            || raw_name.contains('\0')
+            || raw_name.split('/').any(|seg| seg == "..")
+            || (raw_name.len() >= 2 && raw_name.as_bytes()[1] == b':')
+        {
+            return Err(format!("Blocked unsafe archive entry path: {raw_name}"));
+        }
+        let is_dir = raw_name.ends_with('/');
+        if local_hdr_off + 30 > data.len()
+            || data[local_hdr_off..local_hdr_off + 4] != [0x50, 0x4b, 0x03, 0x04]
+        {
+            return Ok(false);
+        }
+        let lh_name_len =
+            u16::from_le_bytes([data[local_hdr_off + 26], data[local_hdr_off + 27]]) as usize;
+        let lh_extra_len =
+            u16::from_le_bytes([data[local_hdr_off + 28], data[local_hdr_off + 29]]) as usize;
+        let payload_start = local_hdr_off + 30 + lh_name_len + lh_extra_len;
+        let payload_end = payload_start.saturating_add(comp_size);
+        if payload_end > data.len() {
+            return Ok(false);
+        }
+        plan.push((raw_name, is_dir, payload_start, payload_end));
+        pos = name_end + extra_len + comment_len;
+    }
+
+    fs::create_dir_all(dest).map_err(|e| format!("Could not create extract dir: {e}"))?;
+    for (rel, is_dir, start, end) in plan {
+        let trimmed = rel.trim_end_matches('/');
+        if trimmed.is_empty() {
+            continue;
+        }
+        let target = dest.join(trimmed);
+        if is_dir {
+            fs::create_dir_all(&target).map_err(|e| format!("Could not create dir: {e}"))?;
+        } else {
+            if let Some(parent) = target.parent() {
+                fs::create_dir_all(parent).map_err(|e| format!("Could not create dir: {e}"))?;
+            }
+            fs::write(&target, &data[start..end])
+                .map_err(|e| format!("Could not write extracted file: {e}"))?;
+        }
+    }
+    Ok(true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

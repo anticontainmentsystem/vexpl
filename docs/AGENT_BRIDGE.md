@@ -4,7 +4,7 @@ VEXPL runs a local loopback HTTP/JSON server so AI coding agents, IDEs, or scrip
 
 ## Address, Ports & Live Discovery (`bridge.json`)
 
-- Default bind address: `http://127.0.0.1:47821` (loopback only, not exposed to the network).
+- Default bind address: `http://127.0.0.1:47821` (loopback only, not exposed to the network). Cross-origin browser `Origin` headers and non-loopback `Host` headers are rejected with `403 Forbidden` to prevent browser CSRF and DNS-rebinding attacks.
 - If port `47821` is already in use (for example, by another process or a second VEXPL window), VEXPL automatically binds the next free port in `47822..47831`. The active machine name and port are shown in the `AI & MCP` tab (`Ctrl+Shift+A`).
 - On startup and whenever the active workspace changes, VEXPL writes `<config_dir>/bridge.json` (`%APPDATA%\VoxelExplorer\bridge.json` on Windows, `~/.config/voxel-explorer/bridge.json` on Linux) containing the machine hostname, OS, VEXPL version, executable path, live `port`/`base_url`, `onboarding_url`, hook script path, and open workspace root.
 - Both `vexpl-notify.ps1` and `vexpl-notify.sh` read `bridge.json` automatically, so port fallbacks (`47821` → `47822..47831`) work without reinstalling hooks.
@@ -35,7 +35,7 @@ Checks that the bridge is running and returns machine, version, OS, active port,
 ```json
 {
   "app": "VEXPL",
-  "version": "0.7.1-beta",
+  "version": "0.9.10-beta.1",
   "machine": "<hostname>",
   "os": "Windows",
   "bridge": "active",
@@ -54,7 +54,22 @@ Checks that the bridge is running and returns machine, version, OS, active port,
     "POST /register",
     "POST /unregister",
     "POST /event",
-    "POST /focus"
+    "POST /focus",
+    "GET /widgets",
+    "POST /widgets/register",
+    "GET /widgets/<id>/state",
+    "POST /widgets/<id>/state",
+    "POST /widgets/<id>/overlay",
+    "DELETE /widgets/<id>/overlay",
+    "DELETE /widgets/<id>",
+    "GET /v1/context",
+    "GET /v1/events",
+    "GET /v1/stream",
+    "POST /v1/hooks/toast",
+    "POST /v1/hooks/view",
+    "POST /v1/hooks/backdrop",
+    "POST /v1/hooks/voxel-badge",
+    "DELETE /v1/hooks/voxel-badge/<id>"
   ]
 }
 ```
@@ -142,6 +157,9 @@ Removes a registered agent by `id`.
   "id": "claude-code"
 }
 ```
+
+### Widget API v2 & Live SSE Stream
+The same bridge also exposes VEXPL's full **Widget API v2** for custom cards, interactive controls, floating viewport overlays, 3D voxel badges, live context (`GET /v1/context`), incremental events (`GET /v1/events?since=0`), non-blocking Server-Sent Events (`GET /v1/stream`, up to 16 concurrent clients), and visual hooks (`POST /v1/hooks/toast|view|backdrop|voxel-badge`). See [docs/CUSTOM_WIDGETS.md](CUSTOM_WIDGETS.md) for the complete reference.
 
 ---
 

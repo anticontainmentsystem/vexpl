@@ -4,6 +4,7 @@ use super::*;
 pub(super) fn render_right_widgets_panel(
     ctx: &egui::Context,
     platform: &PlatformHandle,
+    agent_bridge: &crate::AgentBridgeResource,
     state: &mut VoxelWorldState,
     ui: &mut UiState,
     tex_cache: &mut VoxelTextureCache,
@@ -12,6 +13,7 @@ pub(super) fn render_right_widgets_panel(
     tree: &crate::scanner::ScannedTree,
     active_node: &crate::scanner::FolderNode,
     minimap_inline_right: bool,
+    now_secs: f64,
 ) -> bool {
     let mut pointer_in_right_drawer = false;
     if ui.right_panel_open {
@@ -56,6 +58,17 @@ pub(super) fn render_right_widgets_panel(
                             .clicked()
                         {
                             ui.right_panel_open = false;
+                        }
+                        if r.add(
+                            egui::Button::new("+ Library")
+                                .small()
+                                .fill(c32(14, 34, 52, 220))
+                                .stroke(egui::Stroke::new(1.0_f32, c32(56, 189, 248, 150))),
+                        )
+                        .on_hover_text("Browse optional widgets, Background Grid & Wallpaper Customizer, or create/import custom widgets")
+                        .clicked()
+                        {
+                            ui.show_widget_library = true;
                         }
                         if ui.right_widget_order != RightWidgetKind::default_order()
                             && r.small_button("↺")
@@ -439,7 +452,7 @@ pub(super) fn render_right_widgets_panel(
                                             card.horizontal_wrapped(|h| {
                                                 let unack = state.watchdog.unacknowledged_count();
                                                 let wd_lbl = if unack > 0 {
-                                                    format!("[!] Watchdog ({unack})")
+                                                    format!("⚙ Watchdog ({unack})")
                                                 } else {
                                                     "⚙ Watchdog".to_string()
                                                 };
@@ -447,17 +460,32 @@ pub(super) fn render_right_widgets_panel(
                                                     egui::RichText::new(wd_lbl)
                                                         .size(10.0)
                                                         .color(if unack > 0 {
-                                                            c32(254, 226, 226, 255)
+                                                            c32(254, 240, 199, 255)
                                                         } else {
                                                             c32(226, 232, 240, 255)
                                                         }),
                                                 )
                                                 .fill(if unack > 0 {
-                                                    c32(185, 28, 28, 175)
+                                                    c32(92, 58, 12, 175)
                                                 } else {
                                                     c32(15, 23, 42, 195)
-                                                });
-                                                if h.add(wd_btn).clicked() {
+                                                })
+                                                .stroke(egui::Stroke::new(
+                                                    1.0_f32,
+                                                    if unack > 0 {
+                                                        c32(251, 191, 36, 185)
+                                                    } else {
+                                                        c32(148, 163, 184, 55)
+                                                    },
+                                                ));
+                                                if h.add(wd_btn)
+                                                    .on_hover_text(if unack > 0 {
+                                                        "Unacknowledged Watchdog notices — click to review or clear"
+                                                    } else {
+                                                        "Open Watchdog Manager (Ctrl+Shift+W)"
+                                                    })
+                                                    .clicked()
+                                                {
                                                     ui.show_watchdog_manager = true;
                                                 }
                                                 let cache_lbl = if ui.cache_enabled {
@@ -644,6 +672,20 @@ pub(super) fn render_right_widgets_panel(
                             widget_rects.push((kind, frame_resp.response.rect));
                             sc.add_space(8.0);
                         }
+
+                        // Installed optional library widgets (e.g. Background Grid & Wallpaper) + custom/API widgets
+                        render_installed_optional_and_custom_widgets(
+                            ctx,
+                            sc,
+                            sc_card_w,
+                            platform,
+                            agent_bridge,
+                            state,
+                            ui,
+                            tree,
+                            active_node,
+                            now_secs,
+                        );
                     });
 
                 // Apply explicit ↑ / ↓ widget reorder button clicks (skipping hidden widgets)

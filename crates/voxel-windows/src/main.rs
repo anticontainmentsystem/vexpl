@@ -1852,71 +1852,85 @@ fn strip_win_verbatim(path: &Path) -> PathBuf {
     }
 }
 
+fn ps_single_quoted_literal(dir: &Path) -> String {
+    let clean: String = strip_win_verbatim(dir)
+        .to_string_lossy()
+        .chars()
+        .filter(|c| !matches!(c, '\r' | '\n' | '\0'))
+        .collect();
+    clean.replace('\'', "''")
+}
+
 fn open_powershell_in(dir: &Path) {
-    let escaped = dir.to_string_lossy().replace('\'', "''");
+    let dir_clean = strip_win_verbatim(dir);
+    let inner = format!("Set-Location -LiteralPath '{}'", ps_single_quoted_literal(&dir_clean));
+    let enc = encode_powershell_utf16le_base64(&inner);
     let _ = Command::new("cmd.exe")
-        .args([
-            "/C",
-            "start",
-            "powershell.exe",
-            "-NoExit",
-            "-Command",
-            &format!("Set-Location -LiteralPath '{escaped}'"),
-        ])
+        .args(["/C", "start", "", "powershell.exe", "-NoExit", "-EncodedCommand", &enc])
+        .current_dir(&dir_clean)
         .creation_flags(CREATE_NO_WINDOW)
         .spawn();
 }
 
 fn open_cmd_in(dir: &Path) {
-    let path_str = dir.to_string_lossy().to_string();
+    let dir_clean = strip_win_verbatim(dir);
     let _ = Command::new("cmd.exe")
-        .args(["/C", "start", "cmd.exe", "/K", "cd", "/d", &path_str])
+        .args(["/C", "start", "", "cmd.exe", "/K"])
+        .current_dir(&dir_clean)
         .creation_flags(CREATE_NO_WINDOW)
         .spawn();
 }
 
 fn open_windows_terminal_in(dir: &Path) {
-    let path_str = dir.to_string_lossy().to_string();
+    let dir_clean = strip_win_verbatim(dir);
+    let path_str = dir_clean.to_string_lossy().to_string();
     let res = Command::new("wt.exe").args(["-d", &path_str]).spawn();
     if res.is_err() {
-        open_powershell_in(dir);
+        open_powershell_in(&dir_clean);
     }
 }
 
 fn open_powershell_admin_in(dir: &Path) {
-    let escaped = dir.to_string_lossy().replace('\'', "''''");
-    let script = format!(
-        "Start-Process powershell.exe -Verb RunAs -ArgumentList @('-NoExit','-Command',\"Set-Location -LiteralPath '{escaped}'\")"
+    let dir_clean = strip_win_verbatim(dir);
+    let escaped = ps_single_quoted_literal(&dir_clean);
+    let inner_enc = encode_powershell_utf16le_base64(&format!("Set-Location -LiteralPath '{escaped}'"));
+    let outer = format!(
+        "Start-Process powershell.exe -Verb RunAs -WorkingDirectory '{escaped}' -ArgumentList @('-NoExit','-EncodedCommand','{inner_enc}')"
     );
+    let outer_enc = encode_powershell_utf16le_base64(&outer);
     let _ = Command::new("powershell.exe")
-        .args(["-NoProfile", "-Command", &script])
+        .args(["-NoProfile", "-EncodedCommand", &outer_enc])
         .creation_flags(CREATE_NO_WINDOW)
         .spawn();
 }
 
 fn open_cmd_admin_in(dir: &Path) {
-    let escaped = dir.to_string_lossy().replace('"', "\\\"");
-    let script = format!(
-        "Start-Process cmd.exe -Verb RunAs -ArgumentList '/K cd /d \"{escaped}\"'"
+    let dir_clean = strip_win_verbatim(dir);
+    let escaped = ps_single_quoted_literal(&dir_clean);
+    let outer = format!(
+        "Start-Process cmd.exe -Verb RunAs -WorkingDirectory '{escaped}' -ArgumentList @('/K')"
     );
+    let outer_enc = encode_powershell_utf16le_base64(&outer);
     let _ = Command::new("powershell.exe")
-        .args(["-NoProfile", "-Command", &script])
+        .args(["-NoProfile", "-EncodedCommand", &outer_enc])
         .creation_flags(CREATE_NO_WINDOW)
         .spawn();
 }
 
 fn open_windows_terminal_admin_in(dir: &Path) {
-    let escaped_wt = dir.to_string_lossy().replace('"', "\\\"");
-    let escaped_ps = dir.to_string_lossy().replace('\'', "''''");
-    let script = format!(
+    let dir_clean = strip_win_verbatim(dir);
+    let escaped = ps_single_quoted_literal(&dir_clean);
+    let inner_enc = encode_powershell_utf16le_base64(&format!("Set-Location -LiteralPath '{escaped}'"));
+    let outer = format!(
         "if (Get-Command wt.exe -ErrorAction SilentlyContinue) {{ \
-            Start-Process wt.exe -Verb RunAs -ArgumentList '-d', '\"{escaped_wt}\"' \
+            Start-Process wt.exe -Verb RunAs -WorkingDirectory '{escaped}' -ArgumentList @('-d', '{escaped}') \
          }} else {{ \
-            Start-Process powershell.exe -Verb RunAs -ArgumentList @('-NoExit','-Command',\"Set-Location -LiteralPath '{escaped_ps}'\") \
+            Start-Process powershell.exe -Verb RunAs -WorkingDirectory '{escaped}' -ArgumentList @('-NoExit','-EncodedCommand','{inner_enc}') \
          }}"
     );
+    let outer_enc = encode_powershell_utf16le_base64(&outer);
     let _ = Command::new("powershell.exe")
-        .args(["-NoProfile", "-Command", &script])
+        .args(["-NoProfile", "-EncodedCommand", &outer_enc])
         .creation_flags(CREATE_NO_WINDOW)
         .spawn();
 }

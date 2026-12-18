@@ -3,6 +3,11 @@ use crate::search::{
     results_to_json, run_search_sync, workspace_map_to_json, SearchExternalContext, SearchMode,
     SearchRequest,
 };
+use crate::widgets::{
+    parse_rgb_hex_or_csv, sanitize_widget_id, BackdropHookPatch, BackdropMode, CanvasShape,
+    CustomVoxelBadge, CustomWidgetDef, CustomWidgetSource, WallpaperFit, WidgetAction,
+    WidgetOverlay, WidgetOverlayAnchor, WidgetRow,
+};
 use std::collections::hash_map::RandomState;
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -10,7 +15,7 @@ use std::hash::{BuildHasher, Hasher};
 use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream, UdpSocket};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -48,6 +53,23 @@ pub enum AgentBridgeEvent {
         primary_path: Option<PathBuf>,
     },
     FocusPath(PathBuf),
+    WidgetRegister(Box<CustomWidgetDef>),
+    WidgetState {
+        id: String,
+        status_badge: Option<String>,
+        rows: Option<Vec<WidgetRow>>,
+        actions: Option<Vec<WidgetAction>>,
+        overlay: Option<Option<WidgetOverlay>>,
+    },
+    WidgetRemove(String),
+    HookToast {
+        message: String,
+        is_alert: bool,
+    },
+    HookSetView(String),
+    HookSetBackdrop(BackdropHookPatch),
+    HookUpsertVoxelBadge(CustomVoxelBadge),
+    HookRemoveVoxelBadge(String),
 }
 
 #[derive(Debug, Clone, Default)]
@@ -67,6 +89,21 @@ pub struct SharedWorkspaceState {
     pub dirty_paths: HashSet<String>,
     pub active_search_query: String,
     pub pinned_hits: Vec<String>,
+    pub active_widgets: Vec<(String, String)>,
+    // Widget API v2 live context & event bus
+    pub overlay_mode_name: String,
+    pub backdrop_mode_name: String,
+    pub grid_visible: bool,
+    pub labyrinth_active: bool,
+    pub git_branch: String,
+    pub git_head_commit: String,
+    pub git_dirty_files: Vec<String>,
+    pub telemetry_counts: [u64; 6], // [created, modified, removed, reads, searches, alerts]
+    pub recent_telemetry: Vec<(String, String, String, String, bool)>,
+    pub watchdog_unack: usize,
+    pub widget_states: HashMap<String, HashMap<String, String>>,
+    pub event_seq: u64,
+    pub event_log: Vec<(u64, String, String)>, // (seq, event_type, raw_json_payload)
 }
 
 struct LanBridgeRuntime {
@@ -85,6 +122,22 @@ pub struct AgentBridgeHandle {
     tx: Sender<AgentBridgeEvent>,
     live_agents: Arc<Mutex<HashMap<String, RegisteredAgent>>>,
     lan_runtime: Mutex<Option<LanBridgeRuntime>>,
+}
+
+impl AgentBridgeHandle {
+    /// Appends a live event to the Widget API v2 event stream (`GET /v1/events` & `GET /v1/stream`).
+    pub fn push_live_event(&self, event_type: &str, payload_json: String) {
+        if let Ok(mut st) = self.shared_state.lock() {
+            st.event_seq = st.event_seq.wrapping_add(1).max(1);
+            let seq = st.event_seq;
+            st.event_log
+                .push((seq, event_type.to_string(), payload_json));
+            if st.event_log.len() > 120 {
+                let drop_n = st.event_log.len() - 120;
+                st.event_log.drain(0..drop_n);
+            }
+        }
+    }
 }
 
 pub fn generate_lan_token() -> String {
@@ -276,7 +329,22 @@ pub fn build_bridge_info_json(
     \"POST /register\",\n\
     \"POST /unregister\",\n\
     \"POST /event\",\n\
-    \"POST /focus\"\n\
+    \"POST /focus\",\n\
+    \"GET /widgets\",\n\
+    \"POST /widgets/register\",\n\
+    \"GET /widgets/<id>/state\",\n\
+    \"POST /widgets/<id>/state\",\n\
+    \"POST /widgets/<id>/overlay\",\n\
+    \"DELETE /widgets/<id>/overlay\",\n\
+    \"DELETE /widgets/<id>\",\n\
+    \"GET /v1/context\",\n\
+    \"GET /v1/events\",\n\
+    \"GET /v1/stream\",\n\
+    \"POST /v1/hooks/toast\",\n\
+    \"POST /v1/hooks/view\",\n\
+    \"POST /v1/hooks/backdrop\",\n\
+    \"POST /v1/hooks/voxel-badge\",\n\
+    \"DELETE /v1/hooks/voxel-badge/<id>\"\n\
   ]\n\
 }}\n",
         json_escape(version),
@@ -385,6 +453,7 @@ pub fn build_onboarding_markdown(
    - `POST {base}/search/symbols` — Fast function/struct/class/heading index\n\
    - `POST {base}/event` — Pulse a file/folder (`{{\"agent\":\"<Your Name>\",\"action\":\"read|edit|create|delete|search\",\"path\":\"<absolute-path>\",\"query\":\"<optional>\"}}`)\n\
    - `POST {base}/focus` — Move VEXPL's 3D camera (`{{\"path\":\"<absolute-folder-path>\"}}`)\n\
+   - **Widget API v2:** `GET {base}/v1/context`, `GET {base}/v1/events?since=0`, `GET {base}/v1/stream` (SSE), `GET/POST {base}/widgets/<id>/state`, `POST/DELETE {base}/widgets/<id>/overlay`, `POST {base}/v1/hooks/toast|view|backdrop|voxel-badge`, `DELETE {base}/v1/hooks/voxel-badge/<id>`\n\
    - File fallback (no HTTP): append one JSON event per line to `{events}`.\n\
    - Always fail silently if VEXPL is not running.\n",
         os = st.os_name,
@@ -553,12 +622,91 @@ pub fn write_vexpl_connect_doc(
 
 /* ---------------- Lightweight JSON Field Extractor ---------------- */
 
+/// Finds the value slice right after `:` for a top-level key in a JSON object `{ ... }`.
+/// Properly skips nested objects, arrays, and string literals so nested keys (e.g. `overlay.rows`)
+/// never shadow top-level keys (e.g. `rows`).
+fn json_find_top_level_value<'a>(json: &'a str, key: &str) -> Option<&'a str> {
+    let bytes = json.as_bytes();
+    let start_brace = bytes.iter().position(|&b| b == b'{')?;
+    let mut i = start_brace + 1;
+    let mut obj_depth = 1usize;
+    let mut arr_depth = 0usize;
+    let mut expect_key = true;
+
+    while i < bytes.len() && obj_depth > 0 {
+        let b = bytes[i];
+        match b {
+            b' ' | b'\t' | b'\r' | b'\n' => {
+                i += 1;
+            }
+            b'"' => {
+                let str_start = i + 1;
+                i += 1;
+                let mut esc = false;
+                while i < bytes.len() {
+                    if esc {
+                        esc = false;
+                    } else if bytes[i] == b'\\' {
+                        esc = true;
+                    } else if bytes[i] == b'"' {
+                        break;
+                    }
+                    i += 1;
+                }
+                if i >= bytes.len() {
+                    return None;
+                }
+                let str_end = i;
+                i += 1; // past closing '"'
+
+                if obj_depth == 1 && arr_depth == 0 && expect_key {
+                    let mut j = i;
+                    while j < bytes.len() && matches!(bytes[j], b' ' | b'\t' | b'\r' | b'\n') {
+                        j += 1;
+                    }
+                    if j < bytes.len() && bytes[j] == b':' {
+                        let candidate = &json[str_start..str_end];
+                        if candidate == key {
+                            return Some(json[j + 1..].trim_start());
+                        }
+                        expect_key = false;
+                        i = j + 1;
+                        continue;
+                    }
+                }
+            }
+            b'{' => {
+                obj_depth += 1;
+                i += 1;
+            }
+            b'}' => {
+                obj_depth = obj_depth.saturating_sub(1);
+                i += 1;
+            }
+            b'[' => {
+                arr_depth += 1;
+                i += 1;
+            }
+            b']' => {
+                arr_depth = arr_depth.saturating_sub(1);
+                i += 1;
+            }
+            b',' => {
+                if obj_depth == 1 && arr_depth == 0 {
+                    expect_key = true;
+                }
+                i += 1;
+            }
+            _ => {
+                i += 1;
+            }
+        }
+    }
+    None
+}
+
 fn json_get_str(json: &str, key: &str) -> Option<String> {
-    let needle = format!("\"{key}\"");
-    let idx = json.find(&needle)?;
-    let rest = &json[idx + needle.len()..];
-    let colon = rest.find(':')?;
-    let after = rest[colon + 1..].trim_start();
+    let after = json_find_top_level_value(json, key)?;
     let after_q = after.strip_prefix('"')?;
     let mut out = String::new();
     let mut chars = after_q.chars();
@@ -567,9 +715,20 @@ fn json_get_str(json: &str, key: &str) -> Option<String> {
             match chars.next() {
                 Some('"') => out.push('"'),
                 Some('\\') => out.push('\\'),
+                Some('/') => out.push('/'),
                 Some('n') => out.push('\n'),
                 Some('t') => out.push('\t'),
-                Some('r') => {}
+                Some('r') => out.push('\r'),
+                Some('b') => out.push('\x08'),
+                Some('f') => out.push('\x0c'),
+                Some('u') => {
+                    let hex: String = chars.by_ref().take(4).collect();
+                    if let Ok(code) = u32::from_str_radix(&hex, 16) {
+                        if let Some(ch) = char::from_u32(code) {
+                            out.push(ch);
+                        }
+                    }
+                }
                 Some(other) => out.push(other),
                 None => break,
             }
@@ -583,11 +742,7 @@ fn json_get_str(json: &str, key: &str) -> Option<String> {
 }
 
 fn json_get_bool(json: &str, key: &str) -> Option<bool> {
-    let needle = format!("\"{key}\"");
-    let idx = json.find(&needle)?;
-    let rest = &json[idx + needle.len()..];
-    let colon = rest.find(':')?;
-    let after = rest[colon + 1..].trim_start();
+    let after = json_find_top_level_value(json, key)?;
     if after.starts_with("true") {
         Some(true)
     } else if after.starts_with("false") {
@@ -598,11 +753,7 @@ fn json_get_bool(json: &str, key: &str) -> Option<bool> {
 }
 
 fn json_get_usize(json: &str, key: &str) -> Option<usize> {
-    let needle = format!("\"{key}\"");
-    let idx = json.find(&needle)?;
-    let rest = &json[idx + needle.len()..];
-    let colon = rest.find(':')?;
-    let after = rest[colon + 1..].trim_start();
+    let after = json_find_top_level_value(json, key)?;
     let digits: String = after.chars().take_while(|c| c.is_ascii_digit()).collect();
     digits.parse::<usize>().ok()
 }
@@ -648,19 +799,509 @@ fn parse_query_params(qs: &str) -> HashMap<String, String> {
     map
 }
 
-fn json_escape(s: &str) -> String {
+pub fn json_escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 4);
     for c in s.chars() {
         match c {
             '\\' => out.push_str("\\\\"),
             '"' => out.push_str("\\\""),
             '\n' => out.push_str("\\n"),
-            '\r' => {}
+            '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
+            '\x08' => out.push_str("\\b"),
+            '\x0c' => out.push_str("\\f"),
+            c if (c as u32) < 0x20 => {
+                out.push_str(&format!("\\u{:04x}", c as u32));
+            }
             _ => out.push(c),
         }
     }
     out
+}
+
+fn json_get_f32(body: &str, key: &str) -> Option<f32> {
+    let rest = json_find_top_level_value(body, key)?;
+    let num: String = rest
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '.' || *c == '-' || *c == '+' || *c == 'e' || *c == 'E')
+        .collect();
+    num.parse::<f32>().ok()
+}
+
+/// Extracts top-level JSON objects inside `"<key>": [ { ... }, { ... } ]`.
+fn json_get_array_objects(body: &str, key: &str) -> Option<Vec<String>> {
+    let rest = json_find_top_level_value(body, key)?;
+    if !rest.starts_with('[') {
+        return None;
+    }
+    let bytes = rest.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 1usize;
+    let mut in_str = false;
+    let mut esc = false;
+    let mut arr_depth = 1usize;
+    let mut obj_depth = 0usize;
+    let mut obj_start = 0usize;
+    while i < bytes.len() && arr_depth > 0 {
+        let b = bytes[i];
+        if in_str {
+            if esc {
+                esc = false;
+            } else if b == b'\\' {
+                esc = true;
+            } else if b == b'"' {
+                in_str = false;
+            }
+        } else {
+            match b {
+                b'"' => in_str = true,
+                b'[' => arr_depth += 1,
+                b']' => arr_depth -= 1,
+                b'{' => {
+                    if obj_depth == 0 {
+                        obj_start = i;
+                    }
+                    obj_depth += 1;
+                }
+                b'}' => {
+                    if obj_depth > 0 {
+                        obj_depth -= 1;
+                        if obj_depth == 0 {
+                            out.push(rest[obj_start..=i].to_string());
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        i += 1;
+    }
+    Some(out)
+}
+
+fn json_get_object(body: &str, key: &str) -> Option<String> {
+    let after = json_find_top_level_value(body, key)?;
+    if !after.starts_with('{') {
+        return None;
+    }
+    let bytes = after.as_bytes();
+    let mut depth = 0usize;
+    let mut in_str = false;
+    let mut esc = false;
+    for (i, &b) in bytes.iter().enumerate() {
+        if in_str {
+            if esc {
+                esc = false;
+            } else if b == b'\\' {
+                esc = true;
+            } else if b == b'"' {
+                in_str = false;
+            }
+            continue;
+        }
+        match b {
+            b'"' => in_str = true,
+            b'{' => depth += 1,
+            b'}' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return Some(after[..=i].to_string());
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn json_get_f32_array(body: &str, key: &str) -> Option<Vec<f32>> {
+    let after = json_find_top_level_value(body, key)?;
+    if !after.starts_with('[') {
+        return None;
+    }
+    let end = after.find(']')?;
+    let inner = &after[1..end];
+    Some(
+        inner
+            .split(',')
+            .filter_map(|t| t.trim().parse::<f32>().ok())
+            .collect(),
+    )
+}
+
+fn json_get_str_array(body: &str, key: &str) -> Option<Vec<String>> {
+    let after = json_find_top_level_value(body, key)?;
+    if !after.starts_with('[') {
+        return None;
+    }
+    let mut out = Vec::new();
+    let mut chars = after[1..].chars();
+    let mut in_str = false;
+    let mut esc = false;
+    let mut cur = String::new();
+    while let Some(c) = chars.next() {
+        if in_str {
+            if esc {
+                match c {
+                    'n' => cur.push('\n'),
+                    'r' => cur.push('\r'),
+                    't' => cur.push('\t'),
+                    'b' => cur.push('\x08'),
+                    'f' => cur.push('\x0c'),
+                    '"' => cur.push('"'),
+                    '\\' => cur.push('\\'),
+                    '/' => cur.push('/'),
+                    'u' => {
+                        let hex: String = chars.by_ref().take(4).collect();
+                        if let Ok(code) = u32::from_str_radix(&hex, 16) {
+                            if let Some(ch) = char::from_u32(code) {
+                                cur.push(ch);
+                            }
+                        }
+                    }
+                    other => cur.push(other),
+                }
+                esc = false;
+            } else if c == '\\' {
+                esc = true;
+            } else if c == '"' {
+                in_str = false;
+                out.push(std::mem::take(&mut cur));
+            } else {
+                cur.push(c);
+            }
+        } else if c == '"' {
+            in_str = true;
+        } else if c == ']' {
+            break;
+        }
+    }
+    Some(out)
+}
+
+fn parse_canvas_shapes_json(obj: &str) -> Vec<CanvasShape> {
+    let Some(shape_objs) = json_get_array_objects(obj, "shapes") else {
+        return Vec::new();
+    };
+    let mut shapes = Vec::new();
+    for s in shape_objs {
+        let kind = json_get_str(&s, "kind")
+            .unwrap_or_else(|| "rect".to_string())
+            .to_ascii_lowercase();
+        let color_rgb = json_get_str(&s, "color")
+            .and_then(|c| parse_rgb_hex_or_csv(&c))
+            .unwrap_or([56, 189, 248]);
+        let alpha = json_get_f32(&s, "alpha")
+            .map(|a| {
+                if a <= 1.0 {
+                    (a.clamp(0.0, 1.0) * 255.0) as u8
+                } else {
+                    a.clamp(0.0, 255.0) as u8
+                }
+            })
+            .unwrap_or(230);
+        match kind.as_str() {
+            "line" => shapes.push(CanvasShape::Line {
+                x1: json_get_f32(&s, "x1").unwrap_or(0.0),
+                y1: json_get_f32(&s, "y1").unwrap_or(0.0),
+                x2: json_get_f32(&s, "x2").unwrap_or(10.0),
+                y2: json_get_f32(&s, "y2").unwrap_or(10.0),
+                color_rgb,
+                width: json_get_f32(&s, "width").unwrap_or(1.5).clamp(0.5, 12.0),
+            }),
+            "circle" => shapes.push(CanvasShape::Circle {
+                x: json_get_f32(&s, "x").unwrap_or(0.0),
+                y: json_get_f32(&s, "y").unwrap_or(0.0),
+                r: json_get_f32(&s, "r").unwrap_or(4.0).clamp(0.5, 200.0),
+                color_rgb,
+                alpha,
+                filled: json_get_bool(&s, "filled").unwrap_or(true),
+            }),
+            "text" => {
+                let text = json_get_str(&s, "text").unwrap_or_default();
+                if !text.is_empty() {
+                    shapes.push(CanvasShape::Text {
+                        x: json_get_f32(&s, "x").unwrap_or(4.0),
+                        y: json_get_f32(&s, "y").unwrap_or(4.0),
+                        text,
+                        color_rgb,
+                        size: json_get_f32(&s, "size").unwrap_or(10.0).clamp(7.0, 28.0),
+                    });
+                }
+            }
+            _ => shapes.push(CanvasShape::Rect {
+                x: json_get_f32(&s, "x").unwrap_or(0.0),
+                y: json_get_f32(&s, "y").unwrap_or(0.0),
+                w: json_get_f32(&s, "w").unwrap_or(10.0).max(1.0),
+                h: json_get_f32(&s, "h").unwrap_or(10.0).max(1.0),
+                color_rgb,
+                alpha,
+                filled: json_get_bool(&s, "filled").unwrap_or(true),
+            }),
+        }
+    }
+    shapes
+}
+
+fn parse_widget_rows_json(body: &str) -> Option<Vec<WidgetRow>> {
+    let objs = json_get_array_objects(body, "rows")?;
+    let mut rows = Vec::new();
+    for obj in objs {
+        let kind = json_get_str(&obj, "kind")
+            .unwrap_or_else(|| "kv".to_string())
+            .to_ascii_lowercase();
+        let color_rgb = json_get_str(&obj, "color").and_then(|c| parse_rgb_hex_or_csv(&c));
+        match kind.as_str() {
+            "progress" | "bar" => {
+                rows.push(WidgetRow::Progress {
+                    label: json_get_str(&obj, "label").unwrap_or_default(),
+                    percent: json_get_f32(&obj, "percent").unwrap_or(0.0).clamp(0.0, 100.0),
+                    detail: json_get_str(&obj, "detail").unwrap_or_default(),
+                    color_rgb,
+                });
+            }
+            "text" | "note" => {
+                let text = json_get_str(&obj, "text")
+                    .or_else(|| json_get_str(&obj, "value"))
+                    .unwrap_or_default();
+                let muted = json_get_bool(&obj, "muted").unwrap_or(false);
+                if !text.is_empty() {
+                    rows.push(WidgetRow::Text { text, muted });
+                }
+            }
+            "sparkline" | "chart" => {
+                rows.push(WidgetRow::Sparkline {
+                    label: json_get_str(&obj, "label").unwrap_or_default(),
+                    values: json_get_f32_array(&obj, "values").unwrap_or_default(),
+                    color_rgb,
+                    detail: json_get_str(&obj, "detail").unwrap_or_default(),
+                });
+            }
+            "badges" | "pills" => {
+                let label = json_get_str(&obj, "label").unwrap_or_default();
+                let default_rgb = color_rgb.unwrap_or([56, 189, 248]);
+                let mut items = Vec::new();
+                if let Some(badge_objs) = json_get_array_objects(&obj, "items") {
+                    for bo in badge_objs {
+                        if let Some(txt) = json_get_str(&bo, "text").or_else(|| json_get_str(&bo, "label")) {
+                            let c = json_get_str(&bo, "color")
+                                .and_then(|s| parse_rgb_hex_or_csv(&s))
+                                .unwrap_or(default_rgb);
+                            items.push((txt, c));
+                        }
+                    }
+                }
+                if items.is_empty() {
+                    if let Some(strs) = json_get_str_array(&obj, "items") {
+                        for s in strs {
+                            if let Some((txt, col)) = s.split_once('|') {
+                                items.push((
+                                    txt.trim().to_string(),
+                                    parse_rgb_hex_or_csv(col).unwrap_or(default_rgb),
+                                ));
+                            } else {
+                                items.push((s, default_rgb));
+                            }
+                        }
+                    }
+                }
+                rows.push(WidgetRow::Badges { label, items });
+            }
+            "canvas" => {
+                rows.push(WidgetRow::Canvas {
+                    width: json_get_f32(&obj, "width").unwrap_or(220.0).clamp(60.0, 480.0),
+                    height: json_get_f32(&obj, "height").unwrap_or(110.0).clamp(40.0, 360.0),
+                    bg_rgb: json_get_str(&obj, "bg")
+                        .and_then(|c| parse_rgb_hex_or_csv(&c))
+                        .unwrap_or([8, 13, 24]),
+                    shapes: parse_canvas_shapes_json(&obj),
+                });
+            }
+            "toggle" | "checkbox" | "switch" => {
+                let label = json_get_str(&obj, "label").unwrap_or_else(|| "Toggle".to_string());
+                let key = json_get_str(&obj, "key")
+                    .map(|s| sanitize_widget_id(&s))
+                    .unwrap_or_else(|| sanitize_widget_id(&label));
+                let value = json_get_bool(&obj, "value").unwrap_or(false);
+                rows.push(WidgetRow::Toggle { key, label, value });
+            }
+            "slider" | "range" => {
+                let label = json_get_str(&obj, "label").unwrap_or_else(|| "Slider".to_string());
+                let key = json_get_str(&obj, "key")
+                    .map(|s| sanitize_widget_id(&s))
+                    .unwrap_or_else(|| sanitize_widget_id(&label));
+                let min = json_get_f32(&obj, "min").unwrap_or(0.0);
+                let max = json_get_f32(&obj, "max").unwrap_or(100.0).max(min + 0.01);
+                let step = json_get_f32(&obj, "step").unwrap_or(1.0).max(0.01);
+                let value = json_get_f32(&obj, "value").unwrap_or(min).clamp(min, max);
+                let unit = json_get_str(&obj, "unit").unwrap_or_default();
+                rows.push(WidgetRow::Slider {
+                    key,
+                    label,
+                    value,
+                    min,
+                    max,
+                    step,
+                    unit,
+                });
+            }
+            "select" | "dropdown" => {
+                let label = json_get_str(&obj, "label").unwrap_or_else(|| "Select".to_string());
+                let key = json_get_str(&obj, "key")
+                    .map(|s| sanitize_widget_id(&s))
+                    .unwrap_or_else(|| sanitize_widget_id(&label));
+                let options = json_get_str_array(&obj, "options").unwrap_or_default();
+                let value = json_get_str(&obj, "value")
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| options.first().cloned())
+                    .unwrap_or_default();
+                rows.push(WidgetRow::Select {
+                    key,
+                    label,
+                    value,
+                    options,
+                });
+            }
+            "input" | "text_input" => {
+                let label = json_get_str(&obj, "label").unwrap_or_else(|| "Input".to_string());
+                let key = json_get_str(&obj, "key")
+                    .map(|s| sanitize_widget_id(&s))
+                    .unwrap_or_else(|| sanitize_widget_id(&label));
+                let value = json_get_str(&obj, "value").unwrap_or_default();
+                let placeholder = json_get_str(&obj, "placeholder").unwrap_or_default();
+                rows.push(WidgetRow::Input {
+                    key,
+                    label,
+                    value,
+                    placeholder,
+                });
+            }
+            "color" | "rgb" => {
+                let label = json_get_str(&obj, "label").unwrap_or_else(|| "Color".to_string());
+                let key = json_get_str(&obj, "key")
+                    .map(|s| sanitize_widget_id(&s))
+                    .unwrap_or_else(|| sanitize_widget_id(&label));
+                let rgb = json_get_str(&obj, "value")
+                    .or_else(|| json_get_str(&obj, "color"))
+                    .and_then(|c| parse_rgb_hex_or_csv(&c))
+                    .unwrap_or([56, 189, 248]);
+                rows.push(WidgetRow::Color { key, label, rgb });
+            }
+            _ => {
+                let label = json_get_str(&obj, "label").unwrap_or_default();
+                let value = json_get_str(&obj, "value").unwrap_or_default();
+                if !label.is_empty() || !value.is_empty() {
+                    rows.push(WidgetRow::KeyValue {
+                        label,
+                        value,
+                        color_rgb,
+                    });
+                }
+            }
+        }
+    }
+    Some(rows)
+}
+
+fn parse_backdrop_patch_json(obj: &str) -> BackdropHookPatch {
+    BackdropHookPatch {
+        mode: json_get_str(obj, "mode").map(|m| BackdropMode::from_str(&m)),
+        grid_visible: json_get_bool(obj, "grid_visible"),
+        grid_color: json_get_str(obj, "grid_color").and_then(|c| parse_rgb_hex_or_csv(&c)),
+        grid_opacity: json_get_f32(obj, "grid_opacity"),
+        grid_spacing: json_get_f32(obj, "grid_spacing"),
+        grid_thickness: json_get_f32(obj, "grid_thickness"),
+        bg_color: json_get_str(obj, "bg_color").and_then(|c| parse_rgb_hex_or_csv(&c)),
+        wallpaper_path: json_get_str(obj, "wallpaper_path"),
+        wallpaper_fit: json_get_str(obj, "wallpaper_fit").map(|f| WallpaperFit::from_str(&f)),
+        wallpaper_dim: json_get_f32(obj, "wallpaper_dim"),
+        wallpaper_grid_overlay: json_get_bool(obj, "wallpaper_grid_overlay"),
+        wallpaper_parallax: json_get_bool(obj, "wallpaper_parallax"),
+    }
+}
+
+fn parse_widget_overlay_json(obj: &str) -> WidgetOverlay {
+    WidgetOverlay {
+        title: json_get_str(obj, "title").unwrap_or_else(|| "Widget Overlay".to_string()),
+        anchor: json_get_str(obj, "anchor")
+            .map(|s| WidgetOverlayAnchor::from_str(&s))
+            .unwrap_or(WidgetOverlayAnchor::TopRight),
+        movable: json_get_bool(obj, "movable").unwrap_or(true),
+        custom_pos: None,
+        width: json_get_f32(obj, "width").unwrap_or(240.0).clamp(140.0, 520.0),
+        rows: parse_widget_rows_json(obj).unwrap_or_default(),
+        visible: json_get_bool(obj, "visible").unwrap_or(true),
+    }
+}
+
+fn parse_widget_actions_json(body: &str) -> Option<Vec<WidgetAction>> {
+    let objs = json_get_array_objects(body, "actions")?;
+    let mut actions = Vec::new();
+    for obj in objs {
+        let kind = json_get_str(&obj, "kind")
+            .unwrap_or_else(|| "command".to_string())
+            .to_ascii_lowercase();
+        let label = json_get_str(&obj, "label").unwrap_or_else(|| "Run".to_string());
+        match kind.as_str() {
+            "focus" | "focus_path" => {
+                if let Some(path) = json_get_str(&obj, "path") {
+                    actions.push(WidgetAction::FocusPath { label, path });
+                }
+            }
+            "url" | "open_url" => {
+                if let Some(url) = json_get_str(&obj, "url") {
+                    actions.push(WidgetAction::OpenUrl { label, url });
+                }
+            }
+            "copy" | "copy_text" => {
+                if let Some(text) = json_get_str(&obj, "text") {
+                    actions.push(WidgetAction::CopyText { label, text });
+                }
+            }
+            "view" | "overlay" | "set_overlay" | "set_view" => {
+                let mode = json_get_str(&obj, "mode")
+                    .or_else(|| json_get_str(&obj, "value"))
+                    .unwrap_or_else(|| "standard".to_string());
+                actions.push(WidgetAction::SetOverlay { label, mode });
+            }
+            "backdrop" | "set_backdrop" => {
+                actions.push(WidgetAction::SetBackdrop {
+                    label,
+                    patch: parse_backdrop_patch_json(&obj),
+                });
+            }
+            "toast" | "notify" => {
+                let message = json_get_str(&obj, "message")
+                    .or_else(|| json_get_str(&obj, "text"))
+                    .unwrap_or_else(|| label.clone());
+                let is_alert = json_get_bool(&obj, "is_alert").unwrap_or(false);
+                actions.push(WidgetAction::Toast {
+                    label,
+                    message,
+                    is_alert,
+                });
+            }
+            "emit" | "event" | "callback" => {
+                let event_name = json_get_str(&obj, "event")
+                    .or_else(|| json_get_str(&obj, "event_name"))
+                    .unwrap_or_else(|| sanitize_widget_id(&label));
+                let payload = json_get_str(&obj, "payload").unwrap_or_default();
+                actions.push(WidgetAction::EmitEvent {
+                    label,
+                    event_name,
+                    payload,
+                });
+            }
+            _ => {
+                if let Some(command) =
+                    json_get_str(&obj, "command").or_else(|| json_get_str(&obj, "cmd"))
+                {
+                    actions.push(WidgetAction::RunCommand { label, command });
+                }
+            }
+        }
+    }
+    Some(actions)
 }
 
 /* ---------------- Loopback HTTP Server ---------------- */
@@ -699,11 +1340,13 @@ pub fn spawn_agent_bridge(os_name: &'static str, config_dir: PathBuf) -> AgentBr
     }
     let live_agents = Arc::new(Mutex::new(agent_map));
 
+    let sse_active = Arc::new(AtomicUsize::new(0));
     if let Some(listener) = listener_opt {
         let state_ref = Arc::clone(&shared_state);
         let cfg_clone = config_dir.clone();
         let tx_clone = tx.clone();
         let agents_ref = Arc::clone(&live_agents);
+        let sse_ref = Arc::clone(&sse_active);
         thread::spawn(move || {
             for stream in listener.incoming().flatten() {
                 handle_client(
@@ -713,6 +1356,8 @@ pub fn spawn_agent_bridge(os_name: &'static str, config_dir: PathBuf) -> AgentBr
                     &cfg_clone,
                     &agents_ref,
                     bound_port,
+                    None,
+                    &sse_ref,
                     None,
                 );
             }
@@ -797,6 +1442,7 @@ impl AgentBridgeHandle {
         let tx_clone = self.tx.clone();
         let agents_ref = Arc::clone(&self.live_agents);
 
+        let sse_ref = Arc::new(AtomicUsize::new(0));
         thread::spawn(move || {
             while !stop_ref.load(Ordering::Relaxed) {
                 match listener.accept() {
@@ -811,6 +1457,8 @@ impl AgentBridgeHandle {
                             &agents_ref,
                             bound_port,
                             Some(req_tok.as_str()),
+                            &sse_ref,
+                            Some(&stop_ref),
                         );
                     }
                     Err(ref e) if e.kind() == ErrorKind::WouldBlock => {
@@ -832,9 +1480,47 @@ impl AgentBridgeHandle {
     }
 }
 
+const MAX_CONCURRENT_SSE: usize = 16;
+
+struct SseSlotGuard(Arc<AtomicUsize>);
+impl Drop for SseSlotGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+fn is_allowed_loopback_host(host: &str) -> bool {
+    let h = host.trim().to_ascii_lowercase();
+    if h.is_empty() {
+        return true;
+    }
+    if h == "localhost"
+        || h.starts_with("localhost:")
+        || h == "127.0.0.1"
+        || h.starts_with("127.0.0.1:")
+        || h == "[::1]"
+        || h.starts_with("[::1]:")
+    {
+        return true;
+    }
+    false
+}
+
+fn is_allowed_loopback_origin(origin: &str) -> bool {
+    let o = origin.trim();
+    let rest = o
+        .strip_prefix("http://")
+        .or_else(|| o.strip_prefix("https://"));
+    let Some(authority) = rest else {
+        return false;
+    };
+    let host_port = authority.split('/').next().unwrap_or("");
+    !host_port.is_empty() && is_allowed_loopback_host(host_port)
+}
+
 fn send_http_json(stream: &mut TcpStream, status: &str, body: &str) {
     let resp = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     );
     let _ = stream.write_all(resp.as_bytes());
@@ -843,7 +1529,7 @@ fn send_http_json(stream: &mut TcpStream, status: &str, body: &str) {
 
 fn send_http_markdown(stream: &mut TcpStream, status: &str, body: &str) {
     let resp = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: text/markdown; charset=utf-8\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        "HTTP/1.1 {status}\r\nContent-Type: text/markdown; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     );
     let _ = stream.write_all(resp.as_bytes());
@@ -913,6 +1599,8 @@ fn handle_client(
     live_agents_arc: &Arc<Mutex<HashMap<String, RegisteredAgent>>>,
     port: u16,
     required_bearer_token: Option<&str>,
+    sse_active: &Arc<AtomicUsize>,
+    stop_flag: Option<&Arc<AtomicBool>>,
 ) {
     let _ = stream.set_read_timeout(Some(Duration::from_millis(1200)));
     let _ = stream.set_write_timeout(Some(Duration::from_millis(1200)));
@@ -924,6 +1612,8 @@ fn handle_client(
     let mut content_len: usize = 0;
     let mut sent_continue = false;
     let mut auth_header: Option<String> = None;
+    let mut origin_header: Option<String> = None;
+    let mut host_header: Option<String> = None;
 
     while raw.len() < 65536 {
         let Ok(n) = stream.read(&mut tmp) else {
@@ -947,6 +1637,10 @@ fn handle_client(
                             content_len = vl.parse::<usize>().unwrap_or(0).min(60000);
                         } else if kl == "authorization" {
                             auth_header = Some(vl.to_string());
+                        } else if kl == "origin" {
+                            origin_header = Some(vl.to_string());
+                        } else if kl == "host" {
+                            host_header = Some(vl.to_string());
                         } else if kl == "expect" && vl.eq_ignore_ascii_case("100-continue") && !sent_continue {
                             let _ = stream.write_all(b"HTTP/1.1 100 Continue\r\n\r\n");
                             let _ = stream.flush();
@@ -976,8 +1670,39 @@ fn handle_client(
     let body = String::from_utf8_lossy(&raw[hend..body_end]).trim().to_string();
     let body = body.as_str();
 
+    // Prevent browser CSRF and DNS-rebinding attacks against the unauthenticated loopback bridge
+    if required_bearer_token.is_none() {
+        if let Some(ref host) = host_header {
+            if !is_allowed_loopback_host(host) {
+                send_http_json(
+                    &mut stream,
+                    "403 Forbidden",
+                    "{\"error\":\"Forbidden Host header for loopback bridge\"}",
+                );
+                return;
+            }
+        }
+        if let Some(ref origin) = origin_header {
+            if !is_allowed_loopback_origin(origin) {
+                send_http_json(
+                    &mut stream,
+                    "403 Forbidden",
+                    "{\"error\":\"Cross-origin browser requests are blocked on the loopback bridge\"}",
+                );
+                return;
+            }
+        }
+    }
+
     if method == "OPTIONS" {
-        let resp = "HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, Authorization\r\nConnection: close\r\n\r\n";
+        let acao = origin_header
+            .as_deref()
+            .filter(|o| is_allowed_loopback_origin(o))
+            .map(|o| format!("Access-Control-Allow-Origin: {o}\r\nVary: Origin\r\n"))
+            .unwrap_or_default();
+        let resp = format!(
+            "HTTP/1.1 204 No Content\r\n{acao}Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, Authorization\r\nConnection: close\r\n\r\n"
+        );
         let _ = stream.write_all(resp.as_bytes());
         return;
     }
@@ -998,12 +1723,6 @@ fn handle_client(
         }
     }
 
-    let Ok(mut live_agents_guard) = live_agents_arc.lock() else {
-        send_http_json(&mut stream, "500 Internal Server Error", "{\"error\":\"Agent lock error\"}");
-        return;
-    };
-    let live_agents = &mut *live_agents_guard;
-
     let (route_path, query_str) = match path.split_once('?') {
         Some((p, q)) => (p, q),
         None => (path, ""),
@@ -1013,7 +1732,7 @@ fn handle_client(
         ("GET", "/") | ("GET", "/health") => {
             let st = shared_state.lock().map(|g| g.clone()).unwrap_or_default();
             let body = format!(
-                "{{\"app\":\"VEXPL\",\"version\":\"{}\",\"machine\":\"{}\",\"os\":\"{}\",\"bridge\":\"active\",\"port\":{port},\"base_url\":\"http://127.0.0.1:{port}\",\"onboarding_url\":\"http://127.0.0.1:{port}/onboarding\",\"bridge_file\":\"{}\",\"endpoints\":[\"GET /onboarding\",\"GET /onboarding.json\",\"GET /status\",\"GET /map\",\"GET /search\",\"POST /search\",\"POST /search/symbols\",\"POST /register\",\"POST /unregister\",\"POST /event\",\"POST /focus\"]}}",
+                "{{\"app\":\"VEXPL\",\"version\":\"{}\",\"machine\":\"{}\",\"os\":\"{}\",\"bridge\":\"active\",\"port\":{port},\"base_url\":\"http://127.0.0.1:{port}\",\"onboarding_url\":\"http://127.0.0.1:{port}/onboarding\",\"bridge_file\":\"{}\",\"endpoints\":[\"GET /onboarding\",\"GET /onboarding.json\",\"GET /status\",\"GET /map\",\"GET /search\",\"POST /search\",\"POST /search/symbols\",\"POST /register\",\"POST /unregister\",\"POST /event\",\"POST /focus\",\"GET /widgets\",\"POST /widgets/register\",\"GET /widgets/<id>/state\",\"POST /widgets/<id>/state\",\"POST /widgets/<id>/overlay\",\"DELETE /widgets/<id>/overlay\",\"DELETE /widgets/<id>\",\"GET /v1/context\",\"GET /v1/events\",\"GET /v1/stream\",\"POST /v1/hooks/toast\",\"POST /v1/hooks/view\",\"POST /v1/hooks/backdrop\",\"POST /v1/hooks/voxel-badge\",\"DELETE /v1/hooks/voxel-badge/<id>\"]}}",
                 json_escape(&st.version),
                 json_escape(&st.machine_name),
                 json_escape(&st.os_name),
@@ -1160,7 +1879,9 @@ fn handle_client(
             let res = run_search_sync(&tree, &req, &ext_ctx, &cancel);
             let matched_folders: Vec<NodeId> = res.folder_hit_counts.keys().copied().take(48).collect();
             let primary_path = res.hits.first().map(|h| h.full_path.clone());
-            let _ = ensure_agent_registered(&agent_name, live_agents, config_dir, tx);
+            if let Ok(mut live_agents) = live_agents_arc.lock() {
+                let _ = ensure_agent_registered(&agent_name, &mut live_agents, config_dir, tx);
+            }
             let _ = tx.send(AgentBridgeEvent::Search {
                 agent: agent_name,
                 query: req.query.clone(),
@@ -1198,9 +1919,11 @@ fn handle_client(
                 last_seen_ms: now_ms(),
                 connected_live: true,
             };
-            live_agents.insert(id.clone(), agent.clone());
-            let list: Vec<RegisteredAgent> = live_agents.values().cloned().collect();
-            let _ = save_registered_agents(config_dir, &list);
+            if let Ok(mut live_agents) = live_agents_arc.lock() {
+                live_agents.insert(id.clone(), agent.clone());
+                let list: Vec<RegisteredAgent> = live_agents.values().cloned().collect();
+                let _ = save_registered_agents(config_dir, &list);
+            }
             let _ = tx.send(AgentBridgeEvent::Registered(agent));
             send_http_json(
                 &mut stream,
@@ -1213,9 +1936,11 @@ fn handle_client(
                 send_http_json(&mut stream, "400 Bad Request", "{\"error\":\"Missing id\"}");
                 return;
             };
-            live_agents.remove(&id);
-            let list: Vec<RegisteredAgent> = live_agents.values().cloned().collect();
-            let _ = save_registered_agents(config_dir, &list);
+            if let Ok(mut live_agents) = live_agents_arc.lock() {
+                live_agents.remove(&id);
+                let list: Vec<RegisteredAgent> = live_agents.values().cloned().collect();
+                let _ = save_registered_agents(config_dir, &list);
+            }
             let _ = tx.send(AgentBridgeEvent::Unregistered(id.clone()));
             send_http_json(&mut stream, "200 OK", "{\"status\":\"unregistered\"}");
         }
@@ -1262,7 +1987,12 @@ fn handle_client(
             } else {
                 format!("{agent} ({action})")
             };
-            let reg_info = ensure_agent_registered(&agent, live_agents, config_dir, tx);
+            let reg_info = live_agents_arc
+                .lock()
+                .ok()
+                .and_then(|mut live_agents| {
+                    ensure_agent_registered(&agent, &mut live_agents, config_dir, tx)
+                });
             let _ = tx.send(AgentBridgeEvent::Activity {
                 path: pb,
                 kind,
@@ -1289,6 +2019,512 @@ fn handle_client(
             };
             let _ = tx.send(AgentBridgeEvent::FocusPath(PathBuf::from(target_path)));
             send_http_json(&mut stream, "200 OK", "{\"status\":\"focusing\"}");
+        }
+        ("GET", "/widgets") => {
+            let st = shared_state.lock().map(|g| g.clone()).unwrap_or_default();
+            let mut arr = String::from("[");
+            for (i, (wid, wname)) in st.active_widgets.iter().enumerate() {
+                if i > 0 {
+                    arr.push(',');
+                }
+                arr.push_str(&format!(
+                    "{{\"id\":\"{}\",\"name\":\"{}\"}}",
+                    json_escape(wid),
+                    json_escape(wname)
+                ));
+            }
+            arr.push(']');
+            send_http_json(&mut stream, "200 OK", &format!("{{\"widgets\":{arr}}}"));
+        }
+        ("POST", "/widgets/register") => {
+            let raw_name = json_get_str(body, "name")
+                .or_else(|| json_get_str(body, "id"))
+                .unwrap_or_default();
+            if raw_name.trim().is_empty() {
+                send_http_json(&mut stream, "400 Bad Request", "{\"error\":\"Missing name or id\"}");
+                return;
+            }
+            let id = sanitize_widget_id(
+                &json_get_str(body, "id").unwrap_or_else(|| raw_name.clone()),
+            );
+            let accent_rgb = json_get_str(body, "accent")
+                .and_then(|c| parse_rgb_hex_or_csv(&c))
+                .unwrap_or([56, 189, 248]);
+            let overlay = json_get_object(body, "overlay").map(|o| parse_widget_overlay_json(&o));
+            let def = CustomWidgetDef {
+                id: id.clone(),
+                name: raw_name,
+                version: json_get_str(body, "version").unwrap_or_else(|| "1.0.0".to_string()),
+                author: json_get_str(body, "author").unwrap_or_else(|| "Live API".to_string()),
+                description: json_get_str(body, "description").unwrap_or_default(),
+                accent_rgb,
+                status_badge: json_get_str(body, "status_badge")
+                    .or_else(|| json_get_str(body, "badge"))
+                    .filter(|s| !s.is_empty()),
+                script: None,
+                rows: parse_widget_rows_json(body).unwrap_or_default(),
+                actions: parse_widget_actions_json(body).unwrap_or_default(),
+                state_values: HashMap::new(),
+                overlay,
+                source: CustomWidgetSource::LiveApi,
+                visible: true,
+                last_updated_ms: now_ms(),
+            };
+            let _ = tx.send(AgentBridgeEvent::WidgetRegister(Box::new(def)));
+            send_http_json(
+                &mut stream,
+                "200 OK",
+                &format!("{{\"status\":\"widget_registered\",\"id\":\"{}\"}}", json_escape(&id)),
+            );
+        }
+        ("POST", "/widgets/remove") => {
+            let Some(id) = json_get_str(body, "id").filter(|s| !s.trim().is_empty()) else {
+                send_http_json(&mut stream, "400 Bad Request", "{\"error\":\"Missing id\"}");
+                return;
+            };
+            let id = sanitize_widget_id(&id);
+            let _ = tx.send(AgentBridgeEvent::WidgetRemove(id.clone()));
+            send_http_json(
+                &mut stream,
+                "200 OK",
+                &format!("{{\"status\":\"widget_removed\",\"id\":\"{}\"}}", json_escape(&id)),
+            );
+        }
+        ("GET", p) if p.starts_with("/widgets/") && p.ends_with("/state") => {
+            let Some(mid) = p.strip_prefix("/widgets/").and_then(|s| s.strip_suffix("/state")) else {
+                send_http_json(&mut stream, "400 Bad Request", "{\"error\":\"Invalid widget id\"}");
+                return;
+            };
+            if mid.is_empty() || mid.contains('/') {
+                send_http_json(&mut stream, "400 Bad Request", "{\"error\":\"Invalid widget id\"}");
+                return;
+            }
+            let id = sanitize_widget_id(mid);
+            let st = shared_state.lock().map(|g| g.clone()).unwrap_or_default();
+            let mut kv_json = String::from("{");
+            if let Some(map) = st.widget_states.get(&id) {
+                let mut keys: Vec<&String> = map.keys().collect();
+                keys.sort();
+                for (i, k) in keys.iter().enumerate() {
+                    if i > 0 {
+                        kv_json.push(',');
+                    }
+                    kv_json.push_str(&format!(
+                        "\"{}\":\"{}\"",
+                        json_escape(k),
+                        json_escape(&map[*k])
+                    ));
+                }
+            }
+            kv_json.push('}');
+            let mut interactions = String::from("[");
+            let mut count = 0usize;
+            for (seq, et, payload) in st.event_log.iter().rev() {
+                if et == "widget_interaction" && payload.contains(&format!("\"widget_id\":\"{}\"", json_escape(&id))) {
+                    if count > 0 {
+                        interactions.push(',');
+                    }
+                    interactions.push_str(&format!("{{\"seq\":{seq},\"data\":{payload}}}"));
+                    count += 1;
+                    if count >= 20 {
+                        break;
+                    }
+                }
+            }
+            interactions.push(']');
+            send_http_json(
+                &mut stream,
+                "200 OK",
+                &format!(
+                    "{{\"id\":\"{}\",\"state\":{kv_json},\"interactions\":{interactions}}}",
+                    json_escape(&id)
+                ),
+            );
+        }
+        ("POST", p) if p.starts_with("/widgets/") && p.ends_with("/state") => {
+            let Some(mid) = p.strip_prefix("/widgets/").and_then(|s| s.strip_suffix("/state")) else {
+                send_http_json(&mut stream, "400 Bad Request", "{\"error\":\"Invalid widget id\"}");
+                return;
+            };
+            if mid.is_empty() || mid.contains('/') {
+                send_http_json(&mut stream, "400 Bad Request", "{\"error\":\"Invalid widget id\"}");
+                return;
+            }
+            let id = sanitize_widget_id(mid);
+            if id.is_empty() {
+                send_http_json(&mut stream, "400 Bad Request", "{\"error\":\"Invalid widget id\"}");
+                return;
+            }
+            let status_badge = json_get_str(body, "status_badge")
+                .or_else(|| json_get_str(body, "badge"));
+            let rows = parse_widget_rows_json(body);
+            let actions = parse_widget_actions_json(body);
+            let overlay = json_get_object(body, "overlay").map(|o| Some(parse_widget_overlay_json(&o)));
+            let _ = tx.send(AgentBridgeEvent::WidgetState {
+                id: id.clone(),
+                status_badge,
+                rows,
+                actions,
+                overlay,
+            });
+            send_http_json(
+                &mut stream,
+                "200 OK",
+                &format!("{{\"status\":\"widget_updated\",\"id\":\"{}\"}}", json_escape(&id)),
+            );
+        }
+        ("POST", p) if p.starts_with("/widgets/") && p.ends_with("/overlay") => {
+            let Some(mid) = p.strip_prefix("/widgets/").and_then(|s| s.strip_suffix("/overlay")) else {
+                send_http_json(&mut stream, "400 Bad Request", "{\"error\":\"Invalid widget id\"}");
+                return;
+            };
+            if mid.is_empty() || mid.contains('/') {
+                send_http_json(&mut stream, "400 Bad Request", "{\"error\":\"Invalid widget id\"}");
+                return;
+            }
+            let id = sanitize_widget_id(mid);
+            if id.is_empty() {
+                send_http_json(&mut stream, "400 Bad Request", "{\"error\":\"Invalid widget id\"}");
+                return;
+            }
+            let ov = parse_widget_overlay_json(body);
+            let _ = tx.send(AgentBridgeEvent::WidgetState {
+                id: id.clone(),
+                status_badge: None,
+                rows: None,
+                actions: None,
+                overlay: Some(Some(ov)),
+            });
+            send_http_json(
+                &mut stream,
+                "200 OK",
+                &format!("{{\"status\":\"overlay_updated\",\"id\":\"{}\"}}", json_escape(&id)),
+            );
+        }
+        ("DELETE", p) if p.starts_with("/widgets/") && p.ends_with("/overlay") => {
+            let Some(mid) = p.strip_prefix("/widgets/").and_then(|s| s.strip_suffix("/overlay")) else {
+                send_http_json(&mut stream, "400 Bad Request", "{\"error\":\"Invalid widget id\"}");
+                return;
+            };
+            if mid.is_empty() || mid.contains('/') {
+                send_http_json(&mut stream, "400 Bad Request", "{\"error\":\"Invalid widget id\"}");
+                return;
+            }
+            let id = sanitize_widget_id(mid);
+            let _ = tx.send(AgentBridgeEvent::WidgetState {
+                id: id.clone(),
+                status_badge: None,
+                rows: None,
+                actions: None,
+                overlay: Some(None),
+            });
+            send_http_json(
+                &mut stream,
+                "200 OK",
+                &format!("{{\"status\":\"overlay_removed\",\"id\":\"{}\"}}", json_escape(&id)),
+            );
+        }
+        ("DELETE", p) if p.starts_with("/widgets/") => {
+            let raw_id = p.strip_prefix("/widgets/").unwrap_or("");
+            if raw_id.is_empty() || raw_id.contains('/') {
+                send_http_json(&mut stream, "400 Bad Request", "{\"error\":\"Invalid widget id\"}");
+                return;
+            }
+            let id = sanitize_widget_id(raw_id);
+            if id.is_empty() {
+                send_http_json(&mut stream, "400 Bad Request", "{\"error\":\"Invalid widget id\"}");
+                return;
+            }
+            let _ = tx.send(AgentBridgeEvent::WidgetRemove(id.clone()));
+            send_http_json(
+                &mut stream,
+                "200 OK",
+                &format!("{{\"status\":\"widget_removed\",\"id\":\"{}\"}}", json_escape(&id)),
+            );
+        }
+        ("GET", "/v1/context") => {
+            let st = shared_state.lock().map(|g| g.clone()).unwrap_or_default();
+            let (total_files, total_bytes, top_folders_json) = if let Some(ref tree) = st.tree {
+                let root = tree.root();
+                let active = tree.nodes.get(st.active_node_id).unwrap_or(root);
+                let mut kids: Vec<_> = active
+                    .children
+                    .iter()
+                    .filter_map(|&cid| tree.nodes.get(cid))
+                    .collect();
+                kids.sort_by(|a, b| b.total_bytes.cmp(&a.total_bytes));
+                let mut arr = String::from("[");
+                for (i, n) in kids.into_iter().take(8).enumerate() {
+                    if i > 0 {
+                        arr.push(',');
+                    }
+                    arr.push_str(&format!(
+                        "{{\"name\":\"{}\",\"path\":\"{}\",\"files\":{},\"bytes\":{},\"depth\":{}}}",
+                        json_escape(&n.name),
+                        json_escape(&n.full_path.to_string_lossy()),
+                        n.total_file_count,
+                        n.total_bytes,
+                        n.max_sub_depth
+                    ));
+                }
+                arr.push(']');
+                (root.total_file_count, root.total_bytes, arr)
+            } else {
+                (0, 0, "[]".to_string())
+            };
+            let dirty_json: String = {
+                let mut s = String::from("[");
+                for (i, f) in st.git_dirty_files.iter().take(30).enumerate() {
+                    if i > 0 {
+                        s.push(',');
+                    }
+                    s.push_str(&format!("\"{}\"", json_escape(f)));
+                }
+                s.push(']');
+                s
+            };
+            let agents_json: String = {
+                let mut s = String::from("[");
+                for (i, a) in st.registered_agent_names.iter().enumerate() {
+                    if i > 0 {
+                        s.push(',');
+                    }
+                    s.push_str(&format!("\"{}\"", json_escape(a)));
+                }
+                s.push(']');
+                s
+            };
+            let recent_json: String = {
+                let mut s = String::from("[");
+                for (i, (k, cs, act, file, is_al)) in st.recent_telemetry.iter().take(12).enumerate() {
+                    if i > 0 {
+                        s.push(',');
+                    }
+                    s.push_str(&format!(
+                        "{{\"kind\":\"{}\",\"callsign\":\"{}\",\"actor\":\"{}\",\"file\":\"{}\",\"is_alert\":{}}}",
+                        json_escape(k),
+                        json_escape(cs),
+                        json_escape(act),
+                        json_escape(file),
+                        is_al
+                    ));
+                }
+                s.push(']');
+                s
+            };
+            let widgets_json: String = {
+                let mut s = String::from("[");
+                for (i, (wid, wname)) in st.active_widgets.iter().enumerate() {
+                    if i > 0 {
+                        s.push(',');
+                    }
+                    s.push_str(&format!(
+                        "{{\"id\":\"{}\",\"name\":\"{}\"}}",
+                        json_escape(wid),
+                        json_escape(wname)
+                    ));
+                }
+                s.push(']');
+                s
+            };
+            let payload = format!(
+                "{{\"app\":\"VEXPL\",\"api_version\":2,\"version\":\"{}\",\"machine\":\"{}\",\"os\":\"{}\",\"port\":{},\"workspace\":{{\"root_path\":\"{}\",\"active_folder\":\"{}\",\"active_name\":\"{}\",\"active_node_id\":{},\"total_files\":{},\"total_bytes\":{},\"top_folders\":{top_folders_json}}},\"view\":{{\"overlay_mode\":\"{}\",\"backdrop_mode\":\"{}\",\"grid_visible\":{},\"labyrinth_active\":{}}},\"git\":{{\"branch\":\"{}\",\"head_commit\":\"{}\",\"dirty_count\":{},\"dirty_files\":{dirty_json}}},\"telemetry\":{{\"created\":{},\"modified\":{},\"removed\":{},\"reads\":{},\"searches\":{},\"alerts\":{},\"recent\":{recent_json}}},\"watchdog\":{{\"unacknowledged\":{},\"alerts\":{}}},\"agents\":{{\"count\":{},\"names\":{agents_json}}},\"widgets\":{widgets_json},\"event_seq\":{}}}",
+                json_escape(&st.version),
+                json_escape(&st.machine_name),
+                json_escape(&st.os_name),
+                st.port,
+                json_escape(&st.root_path.to_string_lossy()),
+                json_escape(&st.active_folder.to_string_lossy()),
+                json_escape(&st.active_name),
+                st.active_node_id,
+                total_files,
+                total_bytes,
+                json_escape(if st.overlay_mode_name.is_empty() { "standard" } else { &st.overlay_mode_name }),
+                json_escape(if st.backdrop_mode_name.is_empty() { "grid" } else { &st.backdrop_mode_name }),
+                st.grid_visible,
+                st.labyrinth_active,
+                json_escape(&st.git_branch),
+                json_escape(&st.git_head_commit),
+                st.git_dirty_files.len(),
+                st.telemetry_counts[0],
+                st.telemetry_counts[1],
+                st.telemetry_counts[2],
+                st.telemetry_counts[3],
+                st.telemetry_counts[4],
+                st.telemetry_counts[5],
+                st.watchdog_unack,
+                st.telemetry_counts[5],
+                st.agent_count,
+                st.event_seq,
+            );
+            send_http_json(&mut stream, "200 OK", &payload);
+        }
+        ("GET", "/v1/events") => {
+            let qparams = parse_query_params(query_str);
+            let since: u64 = qparams
+                .get("since")
+                .and_then(|s| s.parse::<u64>().ok())
+                .unwrap_or(0);
+            let st = shared_state.lock().map(|g| g.clone()).unwrap_or_default();
+            let mut arr = String::from("[");
+            let mut first = true;
+            for (seq, et, payload) in &st.event_log {
+                if *seq > since {
+                    if !first {
+                        arr.push(',');
+                    }
+                    first = false;
+                    arr.push_str(&format!(
+                        "{{\"seq\":{seq},\"type\":\"{}\",\"data\":{payload}}}",
+                        json_escape(et)
+                    ));
+                }
+            }
+            arr.push(']');
+            send_http_json(
+                &mut stream,
+                "200 OK",
+                &format!("{{\"seq\":{},\"events\":{arr}}}", st.event_seq),
+            );
+        }
+        ("GET", "/v1/stream") => {
+            let prev = sse_active.fetch_add(1, Ordering::Relaxed);
+            if prev >= MAX_CONCURRENT_SSE {
+                sse_active.fetch_sub(1, Ordering::Relaxed);
+                send_http_json(
+                    &mut stream,
+                    "503 Service Unavailable",
+                    "{\"error\":\"Too many concurrent SSE stream clients\"}",
+                );
+                return;
+            }
+            let guard = SseSlotGuard(Arc::clone(sse_active));
+            let qparams = parse_query_params(query_str);
+            let mut last_seq: u64 = qparams
+                .get("since")
+                .and_then(|s| s.parse::<u64>().ok())
+                .unwrap_or_else(|| {
+                    shared_state
+                        .lock()
+                        .map(|g| g.event_seq)
+                        .unwrap_or(0)
+                });
+            let state_ref = Arc::clone(shared_state);
+            let stop_ref = stop_flag.cloned();
+            // Spawn dedicated thread so long-lived SSE streams never stall the HTTP accept loop
+            thread::spawn(move || {
+                let _slot = guard;
+                let hdr = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: keep-alive\r\n\r\n: connected\n\n";
+                if stream.write_all(hdr.as_bytes()).is_err() || stream.flush().is_err() {
+                    return;
+                }
+                let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+                // Stream live VEXPL events for up to ~300s (clients reconnect automatically via EventSource)
+                for tick in 0..1200u32 {
+                    if let Some(ref sf) = stop_ref {
+                        if sf.load(Ordering::Relaxed) {
+                            return;
+                        }
+                    }
+                    let batch: Vec<(u64, String, String)> = state_ref
+                        .lock()
+                        .map(|g| {
+                            g.event_log
+                                .iter()
+                                .filter(|(seq, _, _)| *seq > last_seq)
+                                .cloned()
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    for (seq, et, payload) in batch {
+                        last_seq = seq;
+                        let safe_et: String = et
+                            .chars()
+                            .filter(|c| !matches!(c, '\r' | '\n'))
+                            .collect();
+                        let safe_payload = payload.replace(['\r', '\n'], " ");
+                        let chunk = format!("id: {seq}\nevent: {safe_et}\ndata: {safe_payload}\n\n");
+                        if stream.write_all(chunk.as_bytes()).is_err() {
+                            return;
+                        }
+                    }
+                    if tick % 40 == 39 && stream.write_all(b": keepalive\n\n").is_err() {
+                        return;
+                    }
+                    let _ = stream.flush();
+                    thread::sleep(Duration::from_millis(250));
+                }
+            });
+        }
+        ("POST", "/v1/hooks/toast") => {
+            let message = json_get_str(body, "message")
+                .or_else(|| json_get_str(body, "text"))
+                .unwrap_or_default();
+            if message.trim().is_empty() {
+                send_http_json(&mut stream, "400 Bad Request", "{\"error\":\"Missing message\"}");
+                return;
+            }
+            let is_alert = json_get_bool(body, "is_alert").unwrap_or(false);
+            let _ = tx.send(AgentBridgeEvent::HookToast { message, is_alert });
+            send_http_json(&mut stream, "200 OK", "{\"status\":\"toast_sent\"}");
+        }
+        ("POST", "/v1/hooks/view") => {
+            let mode = json_get_str(body, "mode")
+                .or_else(|| json_get_str(body, "view"))
+                .unwrap_or_else(|| "standard".to_string());
+            let _ = tx.send(AgentBridgeEvent::HookSetView(mode.clone()));
+            send_http_json(
+                &mut stream,
+                "200 OK",
+                &format!("{{\"status\":\"view_updated\",\"mode\":\"{}\"}}", json_escape(&mode)),
+            );
+        }
+        ("POST", "/v1/hooks/backdrop") => {
+            let patch = parse_backdrop_patch_json(body);
+            let _ = tx.send(AgentBridgeEvent::HookSetBackdrop(patch));
+            send_http_json(&mut stream, "200 OK", "{\"status\":\"backdrop_updated\"}");
+        }
+        ("POST", "/v1/hooks/voxel-badge") => {
+            let path = json_get_str(body, "path").unwrap_or_default();
+            let label = json_get_str(body, "label")
+                .or_else(|| json_get_str(body, "text"))
+                .unwrap_or_default();
+            if path.trim().is_empty() || label.trim().is_empty() {
+                send_http_json(
+                    &mut stream,
+                    "400 Bad Request",
+                    "{\"error\":\"Missing path or label\"}",
+                );
+                return;
+            }
+            let id = sanitize_widget_id(
+                &json_get_str(body, "id").unwrap_or_else(|| format!("badge-{label}")),
+            );
+            let rgb = json_get_str(body, "color")
+                .and_then(|c| parse_rgb_hex_or_csv(&c))
+                .unwrap_or([56, 189, 248]);
+            let ttl_secs = json_get_f32(body, "ttl_secs").map(|t| t.clamp(1.0, 3600.0) as f64);
+            let _ = tx.send(AgentBridgeEvent::HookUpsertVoxelBadge(CustomVoxelBadge {
+                id: id.clone(),
+                path,
+                label,
+                rgb,
+                expires_at: ttl_secs, // converted to `now + ttl` in render_hud_system!
+            }));
+            send_http_json(
+                &mut stream,
+                "200 OK",
+                &format!("{{\"status\":\"badge_pinned\",\"id\":\"{}\"}}", json_escape(&id)),
+            );
+        }
+        ("DELETE", p) if p.starts_with("/v1/hooks/voxel-badge/") => {
+            let id = sanitize_widget_id(&p["/v1/hooks/voxel-badge/".len()..]);
+            let _ = tx.send(AgentBridgeEvent::HookRemoveVoxelBadge(id.clone()));
+            send_http_json(
+                &mut stream,
+                "200 OK",
+                &format!("{{\"status\":\"badge_removed\",\"id\":\"{}\"}}", json_escape(&id)),
+            );
         }
         _ => {
             send_http_json(&mut stream, "404 Not Found", "{\"error\":\"Unknown endpoint\"}");
@@ -1679,8 +2915,19 @@ if [ -n "$3" ]; then
   AGENT="$1"; ACTION="$2"; TARGET="$3"
   [ "$ACTION" = "read" ] && [ "$ALLOW_READS" = "0" ] && echo '{{}}' && exit 0
   if [ "$ALLOW_WRITES" = "0" ] && [ "$ACTION" != "read" ] && [ "$ACTION" != "agent" ]; then echo '{{}}'; exit 0; fi
-  curl -s -m 1 -X POST "$BASE/event" -H "Content-Type: application/json" \
-    -d "{{\"agent\":\"$AGENT\",\"action\":\"$ACTION\",\"path\":\"$TARGET\"}}" >/dev/null 2>&1 || true
+  if command -v python3 >/dev/null 2>&1; then
+    VEXPL_BASE="$BASE" VEXPL_AGENT="$AGENT" VEXPL_ACTION="$ACTION" VEXPL_TARGET="$TARGET" python3 - <<'PY' >/dev/null 2>&1 || true
+import json, os, urllib.request
+body = json.dumps({{'agent': os.environ['VEXPL_AGENT'], 'action': os.environ['VEXPL_ACTION'], 'path': os.environ['VEXPL_TARGET']}}).encode()
+req = urllib.request.Request(os.environ['VEXPL_BASE'] + '/event', data=body, headers={{'Content-Type': 'application/json'}})
+urllib.request.urlopen(req, timeout=1).read()
+PY
+  else
+    jesc() {{ printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g' | tr '\r\n\t' '   '; }}
+    J_AG="$(jesc "$AGENT")"; J_AC="$(jesc "$ACTION")"; J_TG="$(jesc "$TARGET")"
+    curl -s -m 1 -X POST "$BASE/event" -H "Content-Type: application/json" \
+      -d "{{\"agent\":\"$J_AG\",\"action\":\"$J_AC\",\"path\":\"$J_TG\"}}" >/dev/null 2>&1 || true
+  fi
   echo '{{}}'
   exit 0
 fi
@@ -2000,6 +3247,140 @@ mod tests {
         // Disable cleanly
         assert_eq!(handle.set_lan_bridge(false, &token).expect("disable LAN"), None);
         assert!(handle.lan_port().is_none());
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn widget_bridge_api_register_state_and_remove() {
+        let tmp = std::env::temp_dir().join(format!(
+            "vexpl_widget_api_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).expect("create tmp dir");
+
+        let handle = spawn_agent_bridge("TestOS", tmp.clone());
+        let port = handle.port;
+
+        let send = |method: &str, path: &str, body: &str| -> String {
+            let mut s = TcpStream::connect(("127.0.0.1", port)).expect("connect bridge");
+            let req = format!(
+                "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            s.write_all(req.as_bytes()).expect("write req");
+            let mut resp = String::new();
+            let _ = s.read_to_string(&mut resp);
+            resp
+        };
+
+        let reg_body = r##"{"id":"ci-watch","name":"CI Watch","author":"Dev","accent":"#7fe3b5","status_badge":"PASS","rows":[{"kind":"kv","label":"Branch","value":"main"},{"kind":"progress","label":"Tests","percent":100,"detail":"17/17"}],"actions":[{"kind":"copy","label":"Copy","text":"ok"}]}"##;
+        let r1 = send("POST", "/widgets/register", reg_body);
+        assert!(r1.starts_with("HTTP/1.1 200"));
+        assert!(r1.contains("widget_registered"));
+
+        let st_body = r#"{"status_badge":"RUNNING","rows":[{"kind":"progress","label":"Build","percent":50,"detail":"50%"}]}"#;
+        let r2 = send("POST", "/widgets/ci-watch/state", st_body);
+        assert!(r2.starts_with("HTTP/1.1 200"));
+        assert!(r2.contains("widget_updated"));
+
+        let r3 = send("DELETE", "/widgets/ci-watch", "");
+        assert!(r3.starts_with("HTTP/1.1 200"));
+        assert!(r3.contains("widget_removed"));
+
+        let mut evs = Vec::new();
+        if let Ok(rx) = handle.rx.lock() {
+            while let Ok(ev) = rx.try_recv() {
+                evs.push(ev);
+            }
+        }
+        assert!(matches!(evs.first(), Some(AgentBridgeEvent::WidgetRegister(w)) if w.id == "ci-watch" && w.rows.len() == 2 && w.actions.len() == 1));
+        assert!(matches!(evs.get(1), Some(AgentBridgeEvent::WidgetState { id, status_badge: Some(b), rows: Some(rs), .. }) if id == "ci-watch" && b == "RUNNING" && rs.len() == 1));
+        assert!(matches!(evs.get(2), Some(AgentBridgeEvent::WidgetRemove(id)) if id == "ci-watch"));
+
+        // Widget API v2: /v1/context, /v1/events, /widgets/<id>/state, /widgets/<id>/overlay, /v1/hooks/*
+        handle.push_live_event("widget_interaction", r#"{"widget_id":"ci-watch","key":"auto","value":"true"}"#.to_string());
+        let ctx_r = send("GET", "/v1/context", "");
+        assert!(ctx_r.starts_with("HTTP/1.1 200"));
+        assert!(ctx_r.contains("\"api_version\":2"));
+
+        let ev_r = send("GET", "/v1/events?since=0", "");
+        assert!(ev_r.starts_with("HTTP/1.1 200"));
+        assert!(ev_r.contains("widget_interaction"));
+
+        let wst_r = send("GET", "/widgets/ci-watch/state", "");
+        assert!(wst_r.starts_with("HTTP/1.1 200"));
+        assert!(wst_r.contains("interactions"));
+
+        let ov_r = send("POST", "/widgets/ci-watch/overlay", r##"{"title":"HUD","anchor":"top_right","rows":[{"kind":"sparkline","label":"CPU","values":[10,50,90]}]}"##);
+        assert!(ov_r.starts_with("HTTP/1.1 200"));
+        assert!(ov_r.contains("overlay_updated"));
+
+        let t_r = send("POST", "/v1/hooks/toast", r#"{"message":"Build Green"}"#);
+        assert!(t_r.starts_with("HTTP/1.1 200"));
+        let v_r = send("POST", "/v1/hooks/view", r#"{"mode":"heat"}"#);
+        assert!(v_r.starts_with("HTTP/1.1 200"));
+        let b_r = send("POST", "/v1/hooks/backdrop", r##"{"mode":"grid","grid_color":"#7fe3b5"}"##);
+        assert!(b_r.starts_with("HTTP/1.1 200"));
+        let vb_r = send("POST", "/v1/hooks/voxel-badge", r##"{"id":"hot-1","path":"/tmp","label":"HOT","color":"#f87171","ttl_secs":30}"##);
+        assert!(vb_r.starts_with("HTTP/1.1 200"));
+        let vbd_r = send("DELETE", "/v1/hooks/voxel-badge/hot-1", "");
+        assert!(vbd_r.starts_with("HTTP/1.1 200"));
+
+        // Regression P0-1: short paths `/widgets/state` and `/widgets/overlay` return 400 (never panic)
+        let bad_st = send("GET", "/widgets/state", "");
+        assert!(bad_st.starts_with("HTTP/1.1 400"));
+        let bad_st2 = send("POST", "/widgets/state", "{}");
+        assert!(bad_st2.starts_with("HTTP/1.1 400"));
+        let bad_ov = send("POST", "/widgets/overlay", "{}");
+        assert!(bad_ov.starts_with("HTTP/1.1 400"));
+        let bad_ov2 = send("DELETE", "/widgets/overlay", "");
+        assert!(bad_ov2.starts_with("HTTP/1.1 400"));
+
+        // Regression P0-5: cross-origin browser requests and non-loopback Host headers are blocked
+        assert!(!ctx_r.contains("Access-Control-Allow-Origin: *"));
+        {
+            let mut s = TcpStream::connect(("127.0.0.1", port)).expect("connect bridge");
+            let req = format!(
+                "GET /v1/context HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: https://evil.example\r\nConnection: close\r\n\r\n"
+            );
+            s.write_all(req.as_bytes()).expect("write csrf req");
+            let mut resp = String::new();
+            let _ = s.read_to_string(&mut resp);
+            assert!(resp.starts_with("HTTP/1.1 403"));
+        }
+        {
+            let mut s = TcpStream::connect(("127.0.0.1", port)).expect("connect bridge");
+            let req = "GET /v1/context HTTP/1.1\r\nHost: rebind.evil.example\r\nConnection: close\r\n\r\n";
+            s.write_all(req.as_bytes()).expect("write rebind req");
+            let mut resp = String::new();
+            let _ = s.read_to_string(&mut resp);
+            assert!(resp.starts_with("HTTP/1.1 403"));
+        }
+
+        // Regression P0-2: open SSE stream on /v1/stream does NOT stall subsequent /health requests
+        let mut sse_stream = TcpStream::connect(("127.0.0.1", port)).expect("connect sse");
+        let _ = sse_stream.set_read_timeout(Some(Duration::from_millis(800)));
+        let sse_req = format!(
+            "GET /v1/stream?since=0 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"
+        );
+        sse_stream.write_all(sse_req.as_bytes()).expect("write sse req");
+        let mut sse_buf = [0u8; 256];
+        let n = sse_stream.read(&mut sse_buf).expect("read sse header");
+        assert!(String::from_utf8_lossy(&sse_buf[..n]).starts_with("HTTP/1.1 200"));
+        let health_while_sse = send("GET", "/health", "");
+        assert!(health_while_sse.starts_with("HTTP/1.1 200"));
+        drop(sse_stream);
+
+        // Regression P1-7: depth-1 JSON parsing, UTF-8 string arrays, and RFC-8259 control escaping
+        let nested = r#"{"overlay":{"rows":[{"kind":"text","text":"inner"}]},"rows":[{"kind":"kv","label":"Top","value":"OK"}]}"#;
+        let top_rows = parse_widget_rows_json(nested).expect("top rows");
+        assert_eq!(top_rows.len(), 1);
+        assert!(matches!(&top_rows[0], WidgetRow::KeyValue { label, .. } if label == "Top"));
+        let utf8_arr = json_get_str_array(r#"{"options":["日本語","café","🚀"]}"#, "options").expect("utf8 options");
+        assert_eq!(utf8_arr, vec!["日本語", "café", "🚀"]);
+        assert_eq!(json_escape("a\r\n\t\x01\"\\"), r#"a\r\n\t\u0001\"\\"#);
 
         let _ = fs::remove_dir_all(&tmp);
     }

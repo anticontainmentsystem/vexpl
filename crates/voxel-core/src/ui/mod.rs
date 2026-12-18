@@ -10,6 +10,7 @@ mod state;
 mod syntax;
 mod telemetry;
 mod terminal_panel;
+mod widget_library;
 
 pub use state::*;
 use actions::{apply_new_root, execute_action, render_toasts_and_notices, request_set_root};
@@ -27,6 +28,11 @@ use search_panel::{
 use syntax::{highlight_code_job_with_search_and_diff, CodeLang};
 use telemetry::render_callouts_and_telemetry_console;
 use terminal_panel::render_terminal_drawer_tab;
+use widget_library::{
+    apply_overlay_mode_by_name, poll_widget_pickers,
+    render_custom_widget_overlays_and_voxel_badges, render_installed_optional_and_custom_widgets,
+    render_widget_library_modal,
+};
 
 use crate::agent_bridge::{
     bridge_info_file_path, detect_lan_ipv4, generate_lan_token, has_vexpl_agents_md_block,
@@ -165,6 +171,7 @@ pub fn render_hud_system(
         execute_action(
             action,
             &platform,
+            &agent_bridge,
             &mut state,
             &mut ui,
             &mut tex_cache,
@@ -241,6 +248,7 @@ pub fn render_hud_system(
     }
     // Poll Built-In Embedded Terminal streaming output
     ui.terminal.poll();
+    poll_widget_pickers(&platform, &mut ui);
     if ui.terminal.is_running() {
         ctx.request_repaint_after(std::time::Duration::from_millis(80));
     }
@@ -346,6 +354,48 @@ pub fn render_hud_system(
                     state.navigate_to(nid);
                 }
             }
+            AgentBridgeEvent::WidgetRegister(def) => {
+                let def = *def;
+                let name = def.name.clone();
+                ui.widgets.upsert_live_widget(def, &platform.0.config_dir());
+                ui.right_panel_open = true;
+                let msg = format!("Live custom widget registered: {name}");
+                ui.push_notification(msg.clone(), false);
+                state.status_toast = Some((msg, now, false));
+            }
+            AgentBridgeEvent::WidgetState {
+                id,
+                status_badge,
+                rows,
+                actions,
+                overlay,
+            } => {
+                ui.widgets
+                    .update_live_widget_state(&id, status_badge, rows, actions, overlay);
+            }
+            AgentBridgeEvent::WidgetRemove(id) => {
+                let _ = ui.widgets.remove_custom_widget(&id, &platform.0.config_dir());
+            }
+            AgentBridgeEvent::HookToast { message, is_alert } => {
+                ui.push_notification(message.clone(), is_alert);
+                state.status_toast = Some((message, now, is_alert));
+            }
+            AgentBridgeEvent::HookSetView(mode) => {
+                apply_overlay_mode_by_name(&mut state, &mode);
+            }
+            AgentBridgeEvent::HookSetBackdrop(patch) => {
+                ui.widgets
+                    .apply_backdrop_patch(&patch, &platform.0.config_dir());
+            }
+            AgentBridgeEvent::HookUpsertVoxelBadge(mut badge) => {
+                if let Some(ttl) = badge.expires_at {
+                    badge.expires_at = Some(now + ttl);
+                }
+                ui.widgets.upsert_voxel_badge(badge);
+            }
+            AgentBridgeEvent::HookRemoveVoxelBadge(id) => {
+                ui.widgets.remove_voxel_badge(&id);
+            }
         }
     }
 
@@ -371,14 +421,94 @@ pub fn render_hud_system(
         let prev_active = shared.active_folder.clone();
         let prev_agent_count = shared.agent_count;
         shared.agent_count = ui.registered_agents.len();
-        if shared.registered_agent_names.len() != ui.registered_agents.len() {
-            shared.registered_agent_names = ui
-                .registered_agents
-                .iter()
-                .map(|a| a.name.clone())
-                .collect();
+        let cur_agent_names: Vec<String> = ui
+            .registered_agents
+            .iter()
+            .map(|a| a.name.clone())
+            .collect();
+        if shared.registered_agent_names != cur_agent_names {
+            shared.registered_agent_names = cur_agent_names;
         }
         shared.active_node_id = state.active_id;
+        shared.active_widgets = ui
+            .widgets
+            .custom_widgets
+            .iter()
+            .map(|w| (w.id.clone(), w.name.clone()))
+            .collect();
+        shared.widget_states = ui
+            .widgets
+            .custom_widgets
+            .iter()
+            .map(|w| (w.id.clone(), w.state_values.clone()))
+            .collect();
+        let next_view = match state.overlay_mode {
+            crate::scene::VoxelOverlayMode::Standard => "standard",
+            crate::scene::VoxelOverlayMode::Git => "git",
+            crate::scene::VoxelOverlayMode::Size => "size",
+            crate::scene::VoxelOverlayMode::Heat => "heat",
+        };
+        if !shared.overlay_mode_name.is_empty() && shared.overlay_mode_name != next_view {
+            shared.event_seq = shared.event_seq.wrapping_add(1).max(1);
+            let seq = shared.event_seq;
+            shared.event_log.push((
+                seq,
+                "view_changed".to_string(),
+                format!("{{\"mode\":\"{next_view}\"}}"),
+            ));
+        }
+        shared.overlay_mode_name = next_view.to_string();
+        shared.backdrop_mode_name = ui.widgets.backdrop.mode.as_str().to_string();
+        shared.grid_visible = ui.widgets.backdrop.effective_grid_visible();
+        shared.labyrinth_active = false;
+        let tc = &state.telemetry_counters;
+        let prev_tel_sum: u64 = shared.telemetry_counts.iter().sum();
+        let cur_tel_sum = tc.created + tc.modified + tc.removed + tc.reads + tc.searches + tc.alerts;
+        shared.telemetry_counts = [
+            tc.created,
+            tc.modified,
+            tc.removed,
+            tc.reads,
+            tc.searches,
+            tc.alerts,
+        ];
+        shared.watchdog_unack = state.watchdog.unacknowledged_count();
+        shared.recent_telemetry = state
+            .telemetry_lines
+            .iter()
+            .take(12)
+            .map(|e| {
+                (
+                    format!("{:?}", e.kind),
+                    e.callsign.clone(),
+                    e.actor.clone(),
+                    e.file_label.clone(),
+                    e.is_alert,
+                )
+            })
+            .collect();
+        if cur_tel_sum > prev_tel_sum {
+            if let Some(ev) = state.telemetry_lines.front() {
+                shared.event_seq = shared.event_seq.wrapping_add(1).max(1);
+                let seq = shared.event_seq;
+                shared.event_log.push((
+                    seq,
+                    if ev.is_alert { "watchdog_alert" } else { "file_event" }.to_string(),
+                    format!(
+                        "{{\"kind\":\"{:?}\",\"callsign\":\"{}\",\"actor\":\"{}\",\"file\":\"{}\",\"is_alert\":{}}}",
+                        ev.kind,
+                        crate::agent_bridge::json_escape(&ev.callsign),
+                        crate::agent_bridge::json_escape(&ev.actor),
+                        crate::agent_bridge::json_escape(&ev.file_label),
+                        ev.is_alert
+                    ),
+                ));
+            }
+        }
+        if shared.event_log.len() > 120 {
+            let drop_n = shared.event_log.len() - 120;
+            shared.event_log.drain(0..drop_n);
+        }
         if ui.search_pin_for_agents {
             shared.active_search_query = ui.search_query.trim().to_string();
             shared.pinned_hits = ui
@@ -393,7 +523,14 @@ pub fn render_hud_system(
             shared.pinned_hits.clear();
         }
         if let Some(ref git) = ui.git_info {
-            if shared.dirty_paths.len() != git.changed_files.len() {
+            shared.git_branch = git.branch.clone();
+            shared.git_head_commit = git
+                .recent_commits
+                .first()
+                .map(|c| c.short_hash.clone())
+                .unwrap_or_default();
+            if shared.git_dirty_files != git.changed_files {
+                shared.git_dirty_files = git.changed_files.clone();
                 shared.dirty_paths = git
                     .changed_files
                     .iter()
@@ -406,6 +543,11 @@ pub fn render_hud_system(
                     })
                     .collect();
             }
+        } else {
+            shared.git_branch.clear();
+            shared.git_head_commit.clear();
+            shared.git_dirty_files.clear();
+            shared.dirty_paths.clear();
         }
         if let Some(ref t) = state.tree {
             shared.root_path = t.root_path.clone();
@@ -679,6 +821,22 @@ pub fn render_hud_system(
             ui.browse_for_cache_dir = false;
             ui.browse_for_new_tab = false;
             ui.browse_for_tab_idx = None;
+            ui.browse_for_widget_folder = false;
+        } else if ui.browse_for_widget_folder {
+            ui.browse_for_widget_folder = false;
+            ui.widget_import_input = new_root.to_string_lossy().to_string();
+            let cfg_dir = platform.0.config_dir();
+            match crate::widgets::import_widget_from_path(&new_root, &cfg_dir) {
+                Ok(def) => {
+                    let perms = def.permission_summary();
+                    let name = def.name.clone();
+                    ui.widgets.reload_disk_widgets(&cfg_dir);
+                    let _ = ui.widgets.save_library_state(&cfg_dir);
+                    ui.right_panel_open = true;
+                    ui.push_notification(format!("Imported widget '{}' ({perms})", name), false);
+                }
+                Err(err) => ui.push_notification(format!("Widget import failed: {err}"), true),
+            }
         } else if ui.browse_for_cache_dir && ui.show_cache_manager {
             ui.browse_for_cache_dir = false;
             ui.cache_dir_input = new_root.to_string_lossy().to_string();
@@ -843,7 +1001,8 @@ pub fn render_hud_system(
         || ui.show_about_modal
         || ui.show_factory_reset_modal
         || ui.show_startup_recovery_modal
-        || ui.show_update_modal;
+        || ui.show_update_modal
+        || ui.show_widget_library;
     state.ui_wants_pointer = ctx.is_pointer_over_area() || ctx.wants_pointer_input();
     state.ui_blocks_pan = modal_open || ctx.wants_pointer_input() || ctx.is_using_pointer();
     state.ui_wants_keyboard = ctx.wants_keyboard_input();
@@ -1457,6 +1616,15 @@ pub fn render_hud_system(
                         .clicked()
                     {
                         pending_actions.push(Action::OpenWatchdogManager);
+                        m.close_menu();
+                    }
+                    if m.button(format!(
+                        "Widget Library & Custom Widgets… ({})",
+                        ui.widgets.total_installed_count()
+                    ))
+                    .clicked()
+                    {
+                        ui.show_widget_library = true;
                         m.close_menu();
                     }
                     m.separator();
@@ -2512,11 +2680,10 @@ pub fn render_hud_system(
                                             state.scan_recent_items.iter().enumerate().skip(start)
                                         {
                                             let is_latest = i + 1 == count;
-                                            let prefix = if *is_dir { "" } else { "" };
                                             let text = if is_latest {
-                                                format!("▸ {prefix} {}", truncate_str(item, 58))
+                                                format!("▸ {}", truncate_str(item, 58))
                                             } else {
-                                                format!("  {prefix} {}", truncate_str(item, 58))
+                                                format!("  {}", truncate_str(item, 58))
                                             };
                                             let col = if is_latest {
                                                 if *is_dir { mint } else { c32(239, 247, 255, 255) }
@@ -2540,6 +2707,7 @@ pub fn render_hud_system(
             execute_action(
                 act,
                 &platform,
+                &agent_bridge,
                 &mut state,
                 &mut ui,
                 &mut tex_cache,
@@ -3071,15 +3239,12 @@ pub fn render_hud_system(
                         }
                     }
 
-                    let unack_wd = state.watchdog.unacknowledged_count();
                     let ai_live_cnt = ui
                         .registered_agents
                         .iter()
                         .filter(|a| a.connected_live)
                         .count();
-                    let ai_label = if unack_wd > 0 {
-                        format!("AI · [!]{unack_wd}")
-                    } else if ai_live_cnt > 0 {
+                    let ai_label = if ai_live_cnt > 0 {
                         format!("AI ({ai_live_cnt})")
                     } else {
                         "AI".to_string()
@@ -3087,15 +3252,9 @@ pub fn render_hud_system(
                     let ai_btn = egui::Button::new(
                         egui::RichText::new(ai_label)
                             .strong()
-                            .color(if unack_wd > 0 {
-                                c32(254, 226, 226, 255)
-                            } else {
-                                c32(233, 213, 255, 255)
-                            }),
+                            .color(c32(233, 213, 255, 255)),
                     )
-                    .fill(if unack_wd > 0 {
-                        c32(185, 28, 28, 165)
-                    } else if ui.drawer_open
+                    .fill(if ui.drawer_open
                         && matches!(
                             ui.drawer_tab,
                             DrawerTab::AiHub | DrawerTab::Markdown | DrawerTab::Vault
@@ -3105,14 +3264,7 @@ pub fn render_hud_system(
                     } else {
                         c32(192, 132, 252, 30)
                     })
-                    .stroke(egui::Stroke::new(
-                        1.0_f32,
-                        if unack_wd > 0 {
-                            c32(248, 113, 113, 215)
-                        } else {
-                            c32(192, 132, 252, 160)
-                        },
-                    ));
+                    .stroke(egui::Stroke::new(1.0_f32, c32(192, 132, 252, 160)));
                     if right
                         .add(ai_btn)
                         .on_hover_text("Open Left Ops → AI & MCP, Markdown Scanner & Secrets Vault")
@@ -3280,6 +3432,7 @@ pub fn render_hud_system(
     let pointer_in_right_drawer = render_right_widgets_panel(
         ctx,
         &platform,
+        &agent_bridge,
         &mut state,
         &mut ui,
         &mut tex_cache,
@@ -3288,6 +3441,7 @@ pub fn render_hud_system(
         &tree,
         active_node,
         minimap_inline_right,
+        now,
     );
     /* ---------------- 3. COLLAPSIBLE LEFT OPERATIONS PANEL (Files & Edit, Create, Tree & Anchor, RustyFiles) ---------------- */
     let mut trigger_rescan = false;
@@ -6763,9 +6917,8 @@ pub fn render_hud_system(
                                                     })
                                                     .map(|n| n.id);
                                                 card.horizontal(|r| {
-                                                    let tag = if in_tree.is_some() { "" } else { "" };
                                                     if r.button(format!(
-                                                        "{tag} {}: {}",
+                                                        "{}: {}",
                                                         truncate_str(&app_label, 14),
                                                         truncate_str(&p_str, 24)
                                                     ))
@@ -6832,11 +6985,7 @@ pub fn render_hud_system(
                                                     })
                                                     .map(|n| n.id);
                                                 card.horizontal(|r| {
-                                                    let tag = if in_tree.is_some() { "" } else { "" };
-                                                    if r.button(format!(
-                                                        "{tag} {}",
-                                                        truncate_str(&p_str, 34)
-                                                    ))
+                                                    if r.button(truncate_str(&p_str, 34))
                                                     .on_hover_text(&p_str)
                                                     .clicked()
                                                     {
@@ -9706,12 +9855,40 @@ pub fn render_hud_system(
             pending_set_root = Some(new_root);
         }
     }
+    // Sync custom 3D voxel badges for scene projection
+    state.active_custom_voxel_badges.clear();
+    for b in &ui.widgets.voxel_badges {
+        let p = PathBuf::from(&b.path);
+        let norm = normalize_path_cmp(&p);
+        if let Some(nid) = tree
+            .nodes
+            .iter()
+            .find(|n| normalize_path_cmp(&n.full_path) == norm)
+            .map(|n| n.id)
+        {
+            state
+                .active_custom_voxel_badges
+                .push((nid, b.id.clone(), b.label.clone(), b.rgb));
+        }
+    }
+    render_widget_library_modal(ctx, &platform, &agent_bridge, &mut ui);
+    render_custom_widget_overlays_and_voxel_badges(
+        ctx,
+        &platform,
+        &agent_bridge,
+        &state,
+        &mut ui,
+        &tree,
+        active_node,
+        now,
+    );
 
     // Apply deferred actions cleanly
     for act in pending_actions {
         execute_action(
             act,
             &platform,
+            &agent_bridge,
             &mut state,
             &mut ui,
             &mut tex_cache,

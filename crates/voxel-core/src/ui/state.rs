@@ -440,6 +440,24 @@ pub struct UiState {
     pub image_preview_error: Option<String>,
     pub image_preview_zoom: f32,
     pub preview_filter: String,
+    // Community Custom Widgets, Optional Widget Library & Backdrop Customizer state
+    pub widgets: crate::widgets::WidgetRegistry,
+    pub show_widget_library: bool,
+    pub widget_library_tab: u8, // 0 = Library (Optional), 1 = Installed, 2 = Create & Import
+    pub widget_tpl_name: String,
+    pub widget_tpl_author: String,
+    pub widget_tpl_accent_idx: usize,
+    pub widget_import_input: String,
+    pub widget_wallpaper_input: String,
+    pub widget_picker_tx: Sender<PathBuf>,
+    pub widget_picker_rx: Mutex<Receiver<PathBuf>>,
+    pub wallpaper_picker_tx: Sender<PathBuf>,
+    pub wallpaper_picker_rx: Mutex<Receiver<PathBuf>>,
+    pub browse_for_widget_folder: bool,
+    pub show_quick_cmd_form: bool,
+    pub quick_cmd_label_input: String,
+    pub quick_cmd_input: String,
+    pub quick_cmd_workspace_only: bool,
 }
 
 impl UiState {
@@ -465,8 +483,17 @@ impl UiState {
         let (update_dl_tx, update_dl_rx) = mpsc::channel();
         let (watchdog_scan_tx, watchdog_scan_rx) = mpsc::channel();
         let (git_remote_tx, git_remote_rx) = mpsc::channel();
+        let (widget_picker_tx, widget_picker_rx) = mpsc::channel();
+        let (wallpaper_picker_tx, wallpaper_picker_rx) = mpsc::channel();
         let def_root = platform.default_root();
         let cfg_dir = platform.config_dir();
+        let widgets = crate::widgets::WidgetRegistry::load_all(&cfg_dir);
+        let widget_wallpaper_input = widgets
+            .backdrop
+            .wallpaper_path
+            .as_ref()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_default();
         // Kick off a non-blocking background check of WinFsp/mcpmount/MCPFS/IDEs/MCP configs
         {
             let tx = ai_scan_tx.clone();
@@ -793,6 +820,23 @@ impl UiState {
             image_preview_error: None,
             image_preview_zoom: 0.0,
             preview_filter: String::new(),
+            widgets,
+            show_widget_library: false,
+            widget_library_tab: 0,
+            widget_tpl_name: "My Custom Widget".to_string(),
+            widget_tpl_author: String::new(),
+            widget_tpl_accent_idx: 0,
+            widget_import_input: String::new(),
+            widget_wallpaper_input,
+            widget_picker_tx,
+            widget_picker_rx: Mutex::new(widget_picker_rx),
+            wallpaper_picker_tx,
+            wallpaper_picker_rx: Mutex::new(wallpaper_picker_rx),
+            browse_for_widget_folder: false,
+            show_quick_cmd_form: false,
+            quick_cmd_label_input: String::new(),
+            quick_cmd_input: String::new(),
+            quick_cmd_workspace_only: true,
         }
     }
 

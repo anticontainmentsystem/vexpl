@@ -111,10 +111,11 @@ pub(super) fn render_terminal_drawer_tab(
         );
         panel.add_space(2.0);
         let cmds = ui.terminal.detected_commands.clone();
-        let mut launch_cmd: Option<String> = None;
+        let mut launch_cmd: Option<(String, PathBuf)> = None;
         panel.horizontal_wrapped(|row| {
             row.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
             for dc in &cmds {
+                let target_cwd = dc.cwd.clone().unwrap_or_else(|| cwd.clone());
                 let chip = egui::Button::new(
                     egui::RichText::new(format!("[{}] {}", dc.badge, dc.label))
                         .monospace()
@@ -128,15 +129,15 @@ pub(super) fn render_terminal_drawer_tab(
                 ));
                 if row
                     .add(chip)
-                    .on_hover_text(format!("Run `{}` in {}", dc.command, cwd.display()))
+                    .on_hover_text(format!("Run `{}` in {}", dc.command, target_cwd.display()))
                     .clicked()
                 {
-                    launch_cmd = Some(dc.command.clone());
+                    launch_cmd = Some((dc.command.clone(), target_cwd));
                 }
             }
         });
-        if let Some(c) = launch_cmd {
-            ui.terminal.run_command(&c, &cwd);
+        if let Some((c, dir)) = launch_cmd {
+            ui.terminal.run_command(&c, &dir);
         }
         panel.add_space(5.0);
     }

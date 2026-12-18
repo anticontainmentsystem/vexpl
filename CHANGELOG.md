@@ -2,6 +2,19 @@
 
 All notable changes to VEXPL are documented here.
 
+## `v0.9.10-beta.1` — Optional Widget Library, Full Widget API v2 & Deep Security Audit
+
+- **Optional Widget Library & Background Grid / Wallpaper Customizer**:
+  - Added an opt-in Widget Library (`View → Widget Library…` or Right Panel `+ Library`; all optional widgets start uninstalled): **Background Grid & Wallpaper** (grid visibility/presets/color/opacity/spacing/thickness, solid studio color, or local wallpaper with aspect-ratio/resolution checks, dismissible warnings, `Cover`/`Contain`/`Fill` fitting, dim overlay, and pan parallax), **Workspace Storage Meter**, **Quick-Run Scripts** (cached per-folder ecosystem & script detection plus Global/Workspace pinned commands), and **Live Session Pulse** (24-slot activity sparkline, structured counters, clickable agent callsigns, and Git status).
+- **Full Custom Widget API v2 & Starter Scaffolding**:
+  - Expanded `widget.toml` and the local HTTP bridge with sparklines, colored badge strips, 2D vector canvases (`rect`, `line`, `circle`, `text`), persisted interactive controls (`toggle`, `slider`, `select`, `input`, `color` saved in `<widget-id>/state.conf`), draggable floating 3D viewport HUD overlays (`[overlay]`), custom 3D voxel badges (`POST /v1/hooks/voxel-badge`), live context (`GET /v1/context`), incremental event polling (`GET /v1/events`), non-blocking Server-Sent Events (`GET /v1/stream`), VEXPL visual/toast hooks (`POST /v1/hooks/toast|view|backdrop`), and an opt-in companion script launcher (`vexpl_widget.py`).
+- **VEXPL-Wide Security, Reliability & Audit Fixes**:
+  - **Bridge Security & Concurrency**: Fixed slice-underflow panics on `/widgets/state` and `/widgets/overlay`; moved `GET /v1/stream` SSE onto bounded background threads (up to 16 concurrent clients) and scoped `live_agents` locking so SSE never stalls HTTP requests; removed wildcard `Access-Control-Allow-Origin: *` and enforced loopback `Host`/`Origin` validation to block browser CSRF and DNS-rebinding; upgraded JSON parser to depth-1 object scanning, UTF-8 string-array decoding, and full RFC-8259 control-character escaping; safely escaped `vexpl-notify.sh` CLI arguments.
+  - **Widget, Shell & Vault Hardening**: Added pre-extraction Zip-Slip path validation, same-folder import guards, and RAII temp cleanup in `import_widget_from_path`; enforced canonical widget-folder containment and OS-native shell quoting on companion scripts; restricted `OpenUrl` actions to `http://`/`https://`; blocked UNC/network wallpaper paths; switched Windows terminal launchers to `-EncodedCommand` / `-WorkingDirectory` and quoted all auto-detected Quick-Run scripts; hardened Linux Secrets Vault creation with atomic `0600` mode and proper `.env` escaping.
+  - **Recovery & UI Fixes**: Synced live LAN bridge stop/start on Factory Reset and 1-Step Rollback and wiped `widgets/` cleanly on Factory Reset; fixed `apply_overlay_mode_by_name` (`Size`/`Heat` recomputation), per-node 3D custom badge stacking, wallpaper reload error surfacing, terminal `run_id` race + Linux process-group kill, `Esc` modal handling across all modals, and zero-warning Clippy cleanliness.
+
+---
+
 ## `v0.7.1-beta` — Viewport Pan & Context Menu, Editor Change Highlighting & Streamlined AI Bridge
 
 - **Viewport Pan Fix, Configurable Pan Controls & Auto-Swapping 3D Context Menu**:

@@ -795,6 +795,10 @@ pub struct VoxelWorldState {
     pub search_highlights_dirty: bool,
     /// Projected on-screen 3D search hit badges: (node_id, hit_count, screen_pos, rgb)
     pub projected_search_badges: Vec<(NodeId, usize, Vec2, [u8; 3])>,
+    /// Custom 3D voxel badges pinned by Widget API v2: (node_id, badge_id, label, rgb)
+    pub active_custom_voxel_badges: Vec<(NodeId, String, String, [u8; 3])>,
+    /// Projected on-screen Widget API v2 voxel badges: (badge_id, label, screen_pos, rgb)
+    pub projected_custom_badges: Vec<(String, String, Vec2, [u8; 3])>,
     /// Active 3D visual overlay mode (Standard / Git Dirty / Disk Size Heatmap / Live Activity Heatmap)
     pub overlay_mode: VoxelOverlayMode,
     pub overlay_dirty: bool,
@@ -815,6 +819,8 @@ pub struct VoxelWorldState {
     /// Clicked Above-Root Parent stub below the root voxel -> ui.rs invokes request_set_root (with drive-root safety check!)
     pub pending_above_root_jump: Option<PathBuf>,
     pub watchdog: crate::watchdog::WatchdogEngine,
+    /// True while NINETENTWO's 3D Third-Person Voxel Labyrinth occupies the 3D viewport.
+    pub labyrinth_3d_active: bool,
 }
 
 impl Default for VoxelWorldState {
@@ -897,6 +903,8 @@ impl Default for VoxelWorldState {
             search_highlight_rgb: [34, 211, 238],
             search_highlights_dirty: false,
             projected_search_badges: Vec::new(),
+            active_custom_voxel_badges: Vec::new(),
+            projected_custom_badges: Vec::new(),
             overlay_mode: VoxelOverlayMode::Standard,
             overlay_dirty: false,
             git_node_status: HashMap::new(),
@@ -908,6 +916,7 @@ impl Default for VoxelWorldState {
             recent_agent_searches: VecDeque::new(),
             pending_above_root_jump: None,
             watchdog: crate::watchdog::WatchdogEngine::default(),
+            labyrinth_3d_active: false,
         }
     }
 }
@@ -1796,7 +1805,7 @@ pub fn rebuild_voxel_scene_system(
     old_roots: Query<Entity, With<SceneRootEntity>>,
     mut cam_q: Query<&mut Transform, With<MainCamera>>,
 ) {
-    if !state.needs_rebuild {
+    if state.labyrinth_3d_active || !state.needs_rebuild {
         return;
     }
     let Some(tree) = state.tree.clone() else {
@@ -3057,6 +3066,9 @@ pub fn pointer_pick_and_click_system(
     edges: Query<&VoxelEdgeVisual>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
+    if state.labyrinth_3d_active {
+        return;
+    }
     let Ok(window) = windows.get_single() else {
         return;
     };
@@ -3350,6 +3362,9 @@ pub fn animate_voxel_and_pipe_travel_system(
     pipes: Query<&PipeVisual>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
+    if state.labyrinth_3d_active {
+        return;
+    }
     let dt = time.delta_secs();
 
     // Smooth Z-only zoom & XY straight-ahead pan
@@ -4586,6 +4601,36 @@ pub fn animate_live_pipe_flow_system(
                 }
             }
             state.projected_search_badges = badges;
+        }
+    }
+
+    // 5c. Project custom 3D voxel badges pinned via Widget API v2 (`POST /v1/hooks/voxel-badge`)
+    state.projected_custom_badges.clear();
+    if !state.active_custom_voxel_badges.is_empty() && !state.labyrinth_3d_active {
+        if let Ok((camera, cam_gtf)) = cam_q.get_single() {
+            let vp_size = camera
+                .logical_viewport_size()
+                .unwrap_or(Vec2::new(1280.0, 720.0));
+            let mut out = Vec::with_capacity(state.active_custom_voxel_badges.len());
+            let mut per_node_stack: HashMap<NodeId, usize> = HashMap::new();
+            for (nid, bid, lbl, rgb) in &state.active_custom_voxel_badges {
+                if let Some(mn) = state.minimap_nodes.iter().find(|m| m.node_id == *nid) {
+                    let world_pt = Vec3::new(mn.pos.x, mn.pos.y + mn.size * 0.68, 0.0);
+                    if let Ok(mut sp) = camera.world_to_viewport(cam_gtf, world_pt) {
+                        let stack_idx = per_node_stack.entry(*nid).or_insert(0);
+                        sp.y -= (*stack_idx as f32) * 22.0;
+                        *stack_idx += 1;
+                        if sp.x >= 40.0
+                            && sp.x <= vp_size.x - 40.0
+                            && sp.y >= 64.0
+                            && sp.y <= vp_size.y - 72.0
+                        {
+                            out.push((bid.clone(), lbl.clone(), sp, *rgb));
+                        }
+                    }
+                }
+            }
+            state.projected_custom_badges = out;
         }
     }
 }

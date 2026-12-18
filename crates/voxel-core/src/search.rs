@@ -1096,11 +1096,7 @@ pub fn run_search_sync(
         return res;
     }
 
-    let scope = if parsed.focused_only {
-        req.scope_node
-    } else {
-        req.scope_node
-    };
+    let scope = req.scope_node;
 
     let compiled_terms: Vec<Option<MiniRegex>> = parsed
         .terms

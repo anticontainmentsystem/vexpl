@@ -275,7 +275,7 @@ impl WatchdogAlertKind {
             WatchdogAlertKind::PermissionChange => [249, 115, 22], // vivid orange
             WatchdogAlertKind::AgentCollision => [251, 113, 133],  // rose red
             WatchdogAlertKind::HotspotLoop => [251, 191, 36],      // amber warning
-            WatchdogAlertKind::ProtectedFolder => [239, 68, 68],   // red shield
+            WatchdogAlertKind::ProtectedFolder => [245, 158, 11],  // warm amber shield
         }
     }
 }

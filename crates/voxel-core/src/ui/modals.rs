@@ -4166,6 +4166,7 @@ pub(super) fn render_modals(
                                     ("3D VIEW: Std / Git / Size / Heat", "Switch straight-on 3D face & clear glass-pipe modes: categories, Git circuits, aqua liquid tanks, or FLIR thermal"),
                                     ("Pin / Places (Top Bar)", "Pin favorite folders and switch recent workspaces in 1 click"),
                                     ("Drag ⋮⋮ or ↑ / ↓ on Right Cards", "Rearrange Right Panel widgets (Guide default top)"),
+                                    ("View → Widget Library… (+ Library)", "Install optional widgets (Backdrop Grid/Wallpaper, Storage Meter, Quick-Run Scripts, Live Pulse) or build/import Widget API v2 cards"),
                                     ("Ctrl+Shift+B / M / L", "Toggle Right Panel · Pin Minimap · Toggle Guide"),
                                 ],
                             ),
@@ -4289,9 +4290,9 @@ pub(super) fn render_modals(
                 );
                 w.add_space(4.0);
                 w.label(if cfg!(windows) {
-                    "6-sided 3D voxel file explorer and AI/agent workspace viewer: 90° pipe navigation, unified 3D & content search, active face & file highlights, Watchdog rules, Telemetry Console, loopback Agent Bridge, Windows MCP mounts (WinFsp / mcpmount), Markdown Studio, Encrypted Secrets Vault (DPAPI), and opt-in Cache Manager."
+                    "6-sided 3D voxel file explorer and AI/agent workspace viewer: 90° pipe navigation, 3D Visual Views, unified 3D & content search, active face & file highlights, Watchdog rules, Telemetry Console, loopback Agent & Widget API v2 Bridge, Optional Widget Library, Windows MCP mounts (WinFsp / mcpmount), Markdown Studio, Encrypted Secrets Vault (DPAPI), and opt-in Cache Manager."
                 } else {
-                    "6-sided 3D voxel file explorer and AI/agent workspace viewer: 90° pipe navigation, unified 3D & content search, active face & file highlights, Watchdog rules, Telemetry Console, loopback Agent Bridge, Linux virtual folders & MCPFS (FUSE / virtio-fs), Markdown Studio, Encrypted Secrets Vault (OpenSSL AES-256), and opt-in Cache Manager."
+                    "6-sided 3D voxel file explorer and AI/agent workspace viewer: 90° pipe navigation, 3D Visual Views, unified 3D & content search, active face & file highlights, Watchdog rules, Telemetry Console, loopback Agent & Widget API v2 Bridge, Optional Widget Library, Linux virtual folders & MCPFS (FUSE / virtio-fs), Markdown Studio, Encrypted Secrets Vault (OpenSSL AES-256), and opt-in Cache Manager."
                 });
                 w.add_space(8.0);
                 w.label(
@@ -4423,7 +4424,15 @@ pub(super) fn render_modals(
             });
         if do_reset {
             let wipe_vault = ui.factory_reset_wipe_vault;
-            actions::perform_factory_reset_live(platform, state, ui, hotkeys, wipe_vault, now);
+            actions::perform_factory_reset_live(
+                platform,
+                agent_bridge,
+                state,
+                ui,
+                hotkeys,
+                wipe_vault,
+                now,
+            );
         } else if !open || cancel_reset {
             ui.show_factory_reset_modal = false;
             ui.factory_reset_wipe_vault = false;
@@ -4487,7 +4496,7 @@ pub(super) fn render_modals(
             });
         if action_revert {
             ui.show_startup_recovery_modal = false;
-            actions::revert_settings_live(platform, state, ui, fs_cmd, now);
+            actions::revert_settings_live(platform, agent_bridge, state, ui, fs_cmd, now);
         } else if action_factory {
             ui.show_startup_recovery_modal = false;
             ui.factory_reset_wipe_vault = false;

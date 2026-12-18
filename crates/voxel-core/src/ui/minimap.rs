@@ -145,7 +145,7 @@ pub(super) fn render_pan_minimap(
 
                     hdr_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |r| {
                         let pin_btn = egui::Button::new(
-                            egui::RichText::new(if ui.minimap_pinned { "Pin" } else { "Pin" })
+                            egui::RichText::new(if ui.minimap_pinned { "Pinned" } else { "Pin" })
                                 .size(11.0),
                         )
                         .fill(if ui.minimap_pinned {

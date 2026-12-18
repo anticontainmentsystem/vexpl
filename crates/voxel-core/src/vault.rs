@@ -283,6 +283,7 @@ fn ensure_linux_vault_key(config_dir: &Path) -> Result<PathBuf, String> {
     let _ = fs::set_permissions(&vdir, fs::Permissions::from_mode(0o700));
     let key_path = vdir.join(".vault.key");
     if !key_path.is_file() {
+        use std::os::unix::fs::OpenOptionsExt;
         let out = Command::new("openssl")
             .args(["rand", "-hex", "32"])
             .output()
@@ -290,7 +291,13 @@ fn ensure_linux_vault_key(config_dir: &Path) -> Result<PathBuf, String> {
         if !out.status.success() {
             return Err("OpenSSL failed generating vault key".to_string());
         }
-        fs::write(&key_path, &out.stdout)
+        let mut f = fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(&key_path)
+            .map_err(|e| format!("Could not create vault key with 0600 permissions: {e}"))?;
+        f.write_all(&out.stdout)
             .map_err(|e| format!("Could not write vault key: {e}"))?;
         let _ = fs::set_permissions(&key_path, fs::Permissions::from_mode(0o600));
     }
@@ -302,6 +309,15 @@ fn encrypt_and_write(config_dir: &Path, plaintext: &str) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
     let key_path = ensure_linux_vault_key(config_dir)?;
     let vfile = vault_file_path(config_dir);
+    // Pre-create encrypted vault file with mode 0600 before OpenSSL writes to prevent 0644 window
+    if !vfile.exists() {
+        use std::os::unix::fs::OpenOptionsExt;
+        let _ = fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .mode(0o600)
+            .open(&vfile);
+    }
     let mut child = Command::new("openssl")
         .args([
             "enc",
@@ -565,8 +581,18 @@ pub fn export_vault_to_dotenv(
     let mut lines: Vec<String> = existing.lines().map(|s| s.to_string()).collect();
 
     for s in selected {
-        let formatted_val = if s.value.contains(' ') || s.value.contains('#') {
-            format!("\"{}\"", s.value.replace('"', "\\\""))
+        let needs_quote = s.value.chars().any(|c| {
+            c.is_whitespace() || matches!(c, '#' | '$' | '\'' | '"' | '\\' | '\n' | '\r')
+        });
+        let formatted_val = if needs_quote {
+            let escaped = s
+                .value
+                .replace('\\', "\\\\")
+                .replace('"', "\\\"")
+                .replace('$', "\\$")
+                .replace('\r', "")
+                .replace('\n', "\\n");
+            format!("\"{escaped}\"")
         } else {
             s.value.clone()
         };

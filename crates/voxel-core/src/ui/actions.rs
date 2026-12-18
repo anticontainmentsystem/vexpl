@@ -4,6 +4,7 @@ use super::*;
 pub(super) fn execute_action(
     action: Action,
     platform: &PlatformHandle,
+    agent_bridge: &crate::AgentBridgeResource,
     state: &mut VoxelWorldState,
     ui: &mut UiState,
     tex_cache: &mut VoxelTextureCache,
@@ -478,7 +479,7 @@ pub(super) fn execute_action(
             ui.right_panel_open = !ui.right_panel_open;
         }
         Action::RevertLastGoodSettings => {
-            revert_settings_live(platform, state, ui, fs_cmd, now);
+            revert_settings_live(platform, agent_bridge, state, ui, fs_cmd, now);
         }
         Action::FactoryResetVexpl => {
             ui.factory_reset_wipe_vault = false;
@@ -498,6 +499,7 @@ pub(super) fn execute_action(
 /// Restores the single-slot previous settings (`vexpl.conf.prev`) and applies them live in-app.
 pub(super) fn revert_settings_live(
     platform: &PlatformHandle,
+    agent_bridge: &crate::AgentBridgeResource,
     state: &mut VoxelWorldState,
     ui: &mut UiState,
     fs_cmd: &FsCommandSender,
@@ -548,9 +550,44 @@ pub(super) fn revert_settings_live(
             ui.active_workspace_tab = 0;
             ui.lan_bridge_enabled = restored.lan_bridge_enabled;
             ui.lan_bridge_token = restored.lan_bridge_token;
+            // Sync live LAN TCP listener immediately to match reverted settings!
+            if ui.lan_bridge_enabled && !ui.lan_bridge_token.trim().is_empty() {
+                if let Err(err) = agent_bridge
+                    .0
+                    .set_lan_bridge(true, &ui.lan_bridge_token)
+                {
+                    ui.lan_bridge_enabled = false;
+                    ui.push_notification(format!("LAN bridge restore warning: {err}"), true);
+                }
+            } else {
+                let _ = agent_bridge.0.set_lan_bridge(false, "");
+            }
             ui.cache_enabled = restored.cache_enabled;
             ui.cache_dir = restored.cache_dir;
             ui.cache_exit_policy = restored.cache_exit_policy;
+
+            // Also reload reverted backdrop & optional widget library state live (preserving LiveApi widgets)
+            let live_api_widgets: Vec<_> = ui
+                .widgets
+                .custom_widgets
+                .iter()
+                .filter(|w| matches!(w.source, crate::widgets::CustomWidgetSource::LiveApi))
+                .cloned()
+                .collect();
+            let prev_rev = ui.widgets.backdrop.revision;
+            ui.widgets = crate::widgets::WidgetRegistry::load_all(&cfg_dir);
+            ui.widgets.backdrop.revision = prev_rev.wrapping_add(1).max(1);
+            for lw in live_api_widgets {
+                ui.widgets.upsert_live_widget(lw, &cfg_dir);
+            }
+            ui.widget_wallpaper_input = ui
+                .widgets
+                .backdrop
+                .wallpaper_path
+                .as_ref()
+                .map(|p| p.to_string_lossy().to_string())
+                .unwrap_or_default();
+
             ui.last_persisted_layout = ui.current_layout_with_world(state);
             ui.layout_dirty_since = None;
 
@@ -574,6 +611,7 @@ pub(super) fn revert_settings_live(
 /// Executes Factory Reset cleanly on disk + resets live in-memory state back to clean defaults.
 pub(super) fn perform_factory_reset_live(
     platform: &PlatformHandle,
+    agent_bridge: &crate::AgentBridgeResource,
     state: &mut VoxelWorldState,
     ui: &mut UiState,
     hotkeys: &mut HotkeyStore,
@@ -623,8 +661,19 @@ pub(super) fn perform_factory_reset_live(
             ui.active_workspace_tab = 0;
             ui.lan_bridge_enabled = false;
             ui.lan_bridge_token.clear();
+            let _ = agent_bridge.0.set_lan_bridge(false, "");
             ui.registered_agents.clear();
             ui.custom_ext_rules.clear();
+            ui.widgets.installed_optional.clear();
+            ui.widgets.hidden_optional.clear();
+            ui.widgets.custom_widgets.clear();
+            ui.widgets.voxel_badges.clear();
+            ui.widgets.pinned_commands.clear();
+            ui.widgets.backdrop.reset_to_default();
+            ui.widgets.wallpaper_validation = None;
+            ui.widget_wallpaper_input.clear();
+            state.active_custom_voxel_badges.clear();
+            state.projected_custom_badges.clear();
             if also_wipe_vault {
                 ui.vault_entries.clear();
             }

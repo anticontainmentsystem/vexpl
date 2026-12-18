@@ -15,6 +15,7 @@ pub mod ui;
 pub mod updater;
 pub mod vault;
 pub mod watchdog;
+pub mod widgets;
 
 use bevy::app::AppExit;
 use bevy::core_pipeline::bloom::Bloom;
@@ -33,7 +34,7 @@ use scene::{
     DEFAULT_CAMERA_Z, MAX_CAMERA_Z, MIN_CAMERA_Z,
 };
 use settings::{AppSettings, CacheExitPolicy};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 use textures::{FaceKind, VoxelTextureCache};
@@ -54,6 +55,27 @@ pub struct ScanCancelHandle(pub Arc<std::sync::atomic::AtomicBool>);
 
 #[derive(Resource)]
 struct FsUpdateReceiver(Mutex<Receiver<FsUpdate>>);
+
+#[derive(Component)]
+pub(crate) struct BackdropGridLine {
+    is_horizontal: bool,
+    index: i32,
+}
+
+#[derive(Component)]
+pub(crate) struct BackdropWallpaperQuad;
+
+#[derive(Resource, Default)]
+struct BackdropSceneState {
+    applied_revision: u64,
+    grid_mat: Option<Handle<StandardMaterial>>,
+    wallpaper_entity: Option<Entity>,
+    wallpaper_mat: Option<Handle<StandardMaterial>>,
+    wallpaper_dims: Option<(u32, u32)>,
+    loaded_wallpaper_path: Option<PathBuf>,
+    loaded_wallpaper_revision: u64,
+    last_wallpaper_error: Option<String>,
+}
 
 #[derive(Default)]
 struct CliBootOptions {
@@ -246,6 +268,7 @@ pub fn run_app(platform: Arc<dyn PlatformAdapter>) {
         .insert_resource(ui_state)
         .insert_resource(hotkey_store)
         .init_resource::<InitialWindowLayoutState>()
+        .init_resource::<BackdropSceneState>()
         .add_event::<AppActionEvent>()
         .add_plugins(DefaultPlugins.set(WindowPlugin {
             primary_window: Some(Window {
@@ -274,6 +297,7 @@ pub fn run_app(platform: Arc<dyn PlatformAdapter>) {
                 onboarding_hero_system,
                 rebuild_voxel_scene_system,
                 render_hud_system,
+                sync_backdrop_studio_system,
             )
                 .chain(),
         )
@@ -474,6 +498,7 @@ fn setup_camera_and_studio(
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut images: ResMut<Assets<Image>>,
     mut tex_cache: ResMut<VoxelTextureCache>,
+    mut backdrop_state: ResMut<BackdropSceneState>,
 ) {
     // Pre-warm the permanent dark architectural grid bare-voxel core material on frame 0
     // so even during single-frame GPU texture uploads, no voxel ever blinks solid grey.
@@ -532,28 +557,265 @@ fn setup_camera_and_studio(
         Transform::from_xyz(-6.0, 14.0, 6.0).looking_at(Vec3::ZERO, Vec3::Y),
     ));
 
-    // Subtle deep architectural backdrop grid lines on z = -4.5
+    // Subtle deep architectural backdrop grid lines on z = -4.5 (dynamically customizable via Backdrop Studio)
     let grid_mat = materials.add(StandardMaterial {
         base_color: Color::srgba(0.16, 0.23, 0.36, 0.25),
         unlit: true,
         alpha_mode: AlphaMode::Blend,
         ..default()
     });
-    let h_line = meshes.add(Cuboid::new(140.0, 0.018, 0.01));
-    let v_line = meshes.add(Cuboid::new(0.018, 96.0, 0.01));
+    backdrop_state.grid_mat = Some(grid_mat.clone());
+    let h_line = meshes.add(Cuboid::new(180.0, 0.018, 0.01));
+    let v_line = meshes.add(Cuboid::new(0.018, 120.0, 0.01));
     for i in -24..=24 {
         commands.spawn((
+            BackdropGridLine {
+                is_horizontal: true,
+                index: i,
+            },
             Mesh3d(h_line.clone()),
             MeshMaterial3d(grid_mat.clone()),
             Transform::from_xyz(0.0, i as f32 * 1.8, -4.5),
+            Visibility::Inherited,
         ));
     }
     for i in -36..=36 {
         commands.spawn((
+            BackdropGridLine {
+                is_horizontal: false,
+                index: i,
+            },
             Mesh3d(v_line.clone()),
             MeshMaterial3d(grid_mat.clone()),
             Transform::from_xyz(i as f32 * 1.8, 0.0, -4.5),
+            Visibility::Inherited,
         ));
+    }
+
+    // Hidden backdrop wallpaper quad (activated live when Background Grid & Wallpaper Customizer enters Wallpaper mode)
+    let wp_mesh = meshes.add(Rectangle::new(1.0, 1.0));
+    let wp_mat = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.58, 0.58, 0.58),
+        unlit: true,
+        alpha_mode: AlphaMode::Opaque,
+        cull_mode: None,
+        ..default()
+    });
+    let wp_ent = commands
+        .spawn((
+            BackdropWallpaperQuad,
+            Mesh3d(wp_mesh),
+            MeshMaterial3d(wp_mat.clone()),
+            Transform::from_xyz(0.0, 0.0, -110.0),
+            Visibility::Hidden,
+        ))
+        .id();
+    backdrop_state.wallpaper_entity = Some(wp_ent);
+    backdrop_state.wallpaper_mat = Some(wp_mat);
+    backdrop_state.applied_revision = 0;
+}
+
+fn load_wallpaper_texture(path: &Path) -> Result<(Image, u32, u32), String> {
+    let dyn_img = image::open(path).map_err(|e| format!("Failed to decode image: {e}"))?;
+    let (ow, oh) = (dyn_img.width(), dyn_img.height());
+    // Cap huge textures to 3840px wide to keep GPU upload snappy and VRAM modest
+    let rgba = if ow > 3840 || oh > 2160 {
+        dyn_img
+            .resize(3840, 2160, image::imageops::FilterType::Triangle)
+            .to_rgba8()
+    } else {
+        dyn_img.to_rgba8()
+    };
+    let (w, h) = rgba.dimensions();
+    let img = Image::new(
+        bevy::render::render_resource::Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 1,
+        },
+        bevy::render::render_resource::TextureDimension::D2,
+        rgba.into_raw(),
+        bevy::render::render_resource::TextureFormat::Rgba8UnormSrgb,
+        bevy::render::render_asset::RenderAssetUsages::default(),
+    );
+    Ok((img, ow, oh))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sync_backdrop_studio_system(
+    mut ui: ResMut<UiState>,
+    state: Res<VoxelWorldState>,
+    mut clear_color: ResMut<ClearColor>,
+    mut backdrop_state: ResMut<BackdropSceneState>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut images: ResMut<Assets<Image>>,
+    windows: Query<&Window, With<PrimaryWindow>>,
+    cam_q: Query<(&Transform, &Projection), With<MainCamera>>,
+    mut grid_q: Query<
+        (&BackdropGridLine, &mut Transform, &mut Visibility),
+        (Without<MainCamera>, Without<BackdropWallpaperQuad>),
+    >,
+    mut wp_q: Query<
+        (&mut Transform, &mut Visibility),
+        (With<BackdropWallpaperQuad>, Without<MainCamera>, Without<BackdropGridLine>),
+    >,
+) {
+    if state.labyrinth_3d_active {
+        return;
+    }
+    let cfg = ui.widgets.backdrop.clone();
+    let needs_apply = backdrop_state.applied_revision != cfg.revision;
+
+    if needs_apply {
+        backdrop_state.applied_revision = cfg.revision;
+
+        // 1. Update background ClearColor
+        clear_color.0 = Color::srgb(
+            cfg.bg_color[0] as f32 / 255.0,
+            cfg.bg_color[1] as f32 / 255.0,
+            cfg.bg_color[2] as f32 / 255.0,
+        );
+
+        // 2. Update architectural grid color, opacity, spacing, thickness & visibility
+        if let Some(ref gmat_h) = backdrop_state.grid_mat {
+            if let Some(mat) = materials.get_mut(gmat_h) {
+                mat.base_color = Color::srgba(
+                    cfg.grid_color[0] as f32 / 255.0,
+                    cfg.grid_color[1] as f32 / 255.0,
+                    cfg.grid_color[2] as f32 / 255.0,
+                    cfg.grid_opacity.clamp(0.02, 1.0),
+                );
+            }
+        }
+        let show_grid = cfg.effective_grid_visible();
+        let spacing = cfg.grid_spacing.clamp(0.8, 4.0);
+        let thick_scale = (cfg.grid_thickness / 0.018).clamp(0.4, 3.5);
+        for (line, mut tf, mut vis) in &mut grid_q {
+            *vis = if show_grid {
+                Visibility::Inherited
+            } else {
+                Visibility::Hidden
+            };
+            if line.is_horizontal {
+                tf.translation.y = line.index as f32 * spacing;
+                tf.scale = Vec3::new(1.0, thick_scale, 1.0);
+            } else {
+                tf.translation.x = line.index as f32 * spacing;
+                tf.scale = Vec3::new(thick_scale, 1.0, 1.0);
+            }
+        }
+
+        // 3. Load or clear wallpaper texture when path/revision changes
+        if cfg.mode == crate::widgets::BackdropMode::Wallpaper {
+            if backdrop_state.loaded_wallpaper_path != cfg.wallpaper_path
+                || (backdrop_state.wallpaper_dims.is_none()
+                    && backdrop_state.loaded_wallpaper_revision != cfg.revision)
+            {
+                backdrop_state.loaded_wallpaper_path = cfg.wallpaper_path.clone();
+                backdrop_state.loaded_wallpaper_revision = cfg.revision;
+                backdrop_state.last_wallpaper_error = None;
+                backdrop_state.wallpaper_dims = None;
+                if let Some(ref wp_path) = cfg.wallpaper_path {
+                    match load_wallpaper_texture(wp_path) {
+                        Ok((img, w, h)) => {
+                            let tex_handle = images.add(img);
+                            if let Some(ref wp_mat_h) = backdrop_state.wallpaper_mat {
+                                if let Some(mat) = materials.get_mut(wp_mat_h) {
+                                    mat.base_color_texture = Some(tex_handle);
+                                }
+                            }
+                            backdrop_state.wallpaper_dims = Some((w, h));
+                        }
+                        Err(err) => {
+                            ui.widgets.wallpaper_validation = Some(Err(err.clone()));
+                            backdrop_state.last_wallpaper_error = Some(err);
+                            if let Some(ref wp_mat_h) = backdrop_state.wallpaper_mat {
+                                if let Some(mat) = materials.get_mut(wp_mat_h) {
+                                    mat.base_color_texture = None;
+                                }
+                            }
+                        }
+                    }
+                } else if let Some(ref wp_mat_h) = backdrop_state.wallpaper_mat {
+                    if let Some(mat) = materials.get_mut(wp_mat_h) {
+                        mat.base_color_texture = None;
+                    }
+                }
+            }
+            if let Some(ref wp_mat_h) = backdrop_state.wallpaper_mat {
+                if let Some(mat) = materials.get_mut(wp_mat_h) {
+                    let brightness = (1.0 - cfg.wallpaper_dim.clamp(0.0, 0.85)).clamp(0.15, 1.0);
+                    mat.base_color = Color::srgb(brightness, brightness, brightness);
+                }
+            }
+        }
+    }
+
+    // 4. Keep Wallpaper quad framed seamlessly behind MainCamera (tracks window aspect, zoom, and optional subtle parallax)
+    if let Ok((mut wp_tf, mut wp_vis)) = wp_q.get_single_mut() {
+        let wallpaper_active = cfg.mode == crate::widgets::BackdropMode::Wallpaper
+            && backdrop_state.wallpaper_dims.is_some();
+        if !wallpaper_active {
+            *wp_vis = Visibility::Hidden;
+            return;
+        }
+        *wp_vis = Visibility::Inherited;
+
+        let Ok((cam_tf, cam_proj)) = cam_q.get_single() else {
+            return;
+        };
+        let (win_w, win_h) = windows
+            .get_single()
+            .map(|w| (w.width().max(1.0), w.height().max(1.0)))
+            .unwrap_or((1280.0, 720.0));
+        let view_aspect = win_w / win_h;
+        let fov = match cam_proj {
+            Projection::Perspective(p) => p.fov,
+            _ => 42.0_f32.to_radians(),
+        };
+        let dist = 120.0_f32;
+        let frustum_h = 2.0 * dist * (fov * 0.5).tan();
+        let frustum_w = frustum_h * view_aspect;
+        let (iw, ih) = backdrop_state.wallpaper_dims.unwrap_or((16, 9));
+        let img_aspect = (iw as f32) / (ih.max(1) as f32);
+
+        let (mut qw, mut qh) = match cfg.wallpaper_fit {
+            crate::widgets::WallpaperFit::Fill => (frustum_w, frustum_h),
+            crate::widgets::WallpaperFit::Cover => {
+                if img_aspect > view_aspect {
+                    (frustum_h * img_aspect, frustum_h)
+                } else {
+                    (frustum_w, frustum_w / img_aspect)
+                }
+            }
+            crate::widgets::WallpaperFit::Contain => {
+                if img_aspect > view_aspect {
+                    (frustum_w, frustum_w / img_aspect)
+                } else {
+                    (frustum_h * img_aspect, frustum_h)
+                }
+            }
+        };
+
+        let (px, py) = if cfg.wallpaper_parallax && cfg.wallpaper_fit == crate::widgets::WallpaperFit::Cover {
+            qw *= 1.08;
+            qh *= 1.08;
+            let max_dx = qw * 0.036;
+            let max_dy = qh * 0.036;
+            (
+                (-cam_tf.translation.x * 0.14).clamp(-max_dx, max_dx),
+                (-cam_tf.translation.y * 0.14).clamp(-max_dy, max_dy),
+            )
+        } else {
+            (0.0, 0.0)
+        };
+
+        wp_tf.translation = Vec3::new(
+            cam_tf.translation.x + px,
+            cam_tf.translation.y + py,
+            cam_tf.translation.z - dist,
+        );
+        wp_tf.scale = Vec3::new(qw, qh, 1.0);
     }
 }
 
@@ -764,7 +1026,15 @@ fn keyboard_and_zoom_system(
     mut hotkeys: ResMut<HotkeyStore>,
     mut action_writer: EventWriter<AppActionEvent>,
 ) {
-    let egui_ctx = contexts.ctx_mut();
+    let Some(egui_ctx) = contexts.try_ctx_mut() else {
+        return;
+    };
+    if state.labyrinth_3d_active {
+        // Consume wheel/motion events cleanly while 3D Labyrinth owns the viewport
+        for _ in motion_ev.read() {}
+        for _ in wheel_ev.read() {}
+        return;
+    }
     let pointer_over_ui = state.ui_wants_pointer
         || egui_ctx.is_pointer_over_area()
         || egui_ctx.wants_pointer_input()
@@ -894,6 +1164,21 @@ fn keyboard_and_zoom_system(
             state.viewport_context_menu = None;
         } else if ui.pending_warn_root.is_some() {
             ui.pending_warn_root = None;
+        } else if ui.show_exit_cache_prompt {
+            ui.show_exit_cache_prompt = false;
+        } else if ui.show_factory_reset_modal {
+            ui.show_factory_reset_modal = false;
+            ui.factory_reset_wipe_vault = false;
+        } else if ui.show_update_modal {
+            ui.show_update_modal = false;
+        } else if ui.show_widget_library {
+            ui.show_widget_library = false;
+        } else if ui.show_cache_manager {
+            ui.show_cache_manager = false;
+        } else if ui.show_watchdog_manager {
+            ui.show_watchdog_manager = false;
+        } else if ui.show_ide_editor {
+            ui.show_ide_editor = false;
         } else if ui.show_virtual_folders_modal {
             ui.show_virtual_folders_modal = false;
         } else if ui.show_hotkey_station {

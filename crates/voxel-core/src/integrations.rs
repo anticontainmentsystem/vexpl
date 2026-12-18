@@ -310,9 +310,7 @@ pub fn inspect_git_repo(dir: &Path) -> Option<GitRepoInfo> {
                 if staged {
                     staged_count += 1;
                 }
-                if unstaged {
-                    modified_count += 1;
-                } else if staged {
+                if unstaged || staged {
                     modified_count += 1;
                 }
             }

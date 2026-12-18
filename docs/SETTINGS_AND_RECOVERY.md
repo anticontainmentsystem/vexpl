@@ -29,6 +29,10 @@ Other files in the same config directory:
 - `registered-agents.tsv` — Registered AI agents
 - `bridge.json` — Live bridge port, machine hostname, executable path, and active workspace discovery file
 - `saved-searches.tsv` — Pinned / saved search queries
+- `widgets/installed-library.conf` (+ `.prev`) — Installed/hidden optional and custom widget visibility
+- `widgets/backdrop.conf` (+ `.prev`) — Background Grid & Wallpaper customizer settings
+- `widgets/quick-scripts.conf` (+ `.prev`) — User-pinned Quick-Run commands
+- `widgets/<widget-id>/widget.toml` & `state.conf` — Installed custom widgets and persisted control values
 - `.vexpl_software_gpu` — Created on Linux if a hardware OpenGL driver crashes during startup (cleared by `--hardware-gpu` or Factory Reset)
 - `crash.log` — Panic log written if VEXPL crashes
 - `vault/secrets.vexplvault` — Encrypted Secrets Vault (Windows DPAPI / Linux OpenSSL AES-256)
@@ -41,7 +45,7 @@ Whenever a changed setting is written to `vexpl.conf`, the previous `vexpl.conf`
 
 - Only one previous snapshot is kept.
 - Unchanged saves do not overwrite `vexpl.conf.prev`.
-- How to revert (applies immediately without restart):
+- How to revert (applies immediately without restart, restoring `vexpl.conf.prev`, widget library/backdrop/quick-scripts `.prev` snapshots, and syncing the live LAN bridge listener):
   - Menu: `File → Revert to Last Good Settings`
   - Hotkey: `Ctrl+Alt+Shift+Z` (rebindable in `Ctrl+K`)
   - CLI: `vexpl --revert-settings` (Windows) or `vexpl-linux --revert-settings` (Linux)
@@ -53,7 +57,7 @@ Whenever a changed setting is written to `vexpl.conf`, the previous `vexpl.conf`
 To reset VEXPL configuration to defaults:
 - Menu: `File → Factory Reset VEXPL…`
 - Hotkey: `Ctrl+Alt+Shift+Backspace` (rebindable in `Ctrl+K`)
-- Removes `vexpl.conf`, `vexpl.conf.prev`, `.vexpl_software_gpu`, `hotkeys.conf`, `custom_rules.conf`, `watchdog.conf`, `registered-agents.tsv`, `saved-searches.tsv`, `agent-events.jsonl`, `bridge.json`, and default cache snapshots, then returns to the workspace initializer.
+- Removes `vexpl.conf`, `vexpl.conf.prev`, `.vexpl_software_gpu`, `hotkeys.conf`, `custom_rules.conf`, `watchdog.conf`, `registered-agents.tsv`, `saved-searches.tsv`, `agent-events.jsonl`, `bridge.json`, the entire `widgets/` folder (optional library state, backdrop config, pinned scripts, and custom widgets), and default cache snapshots, stops any active LAN bridge listener, and returns to the workspace initializer.
 - The `vault/` folder (Encrypted Secrets Vault) is kept intact by default unless you check *"Also permanently wipe Encrypted Secrets Vault (irreversible)"* in the confirmation dialog.
 
 ---
