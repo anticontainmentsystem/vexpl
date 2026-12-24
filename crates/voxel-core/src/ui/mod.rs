@@ -31,7 +31,7 @@ use terminal_panel::render_terminal_drawer_tab;
 use widget_library::{
     apply_overlay_mode_by_name, poll_widget_pickers,
     render_custom_widget_overlays_and_voxel_badges, render_installed_optional_and_custom_widgets,
-    render_labyrinth_3d_hud_overlay, render_widget_library_modal, sync_labyrinth_live_events,
+    render_widget_library_modal,
 };
 
 use crate::agent_bridge::{
@@ -249,7 +249,6 @@ pub fn render_hud_system(
     // Poll Built-In Embedded Terminal streaming output
     ui.terminal.poll();
     poll_widget_pickers(&platform, &mut ui);
-    sync_labyrinth_live_events(&platform, &state, &mut ui, now);
     if ui.terminal.is_running() {
         ctx.request_repaint_after(std::time::Duration::from_millis(80));
     }
@@ -461,7 +460,7 @@ pub fn render_hud_system(
         shared.overlay_mode_name = next_view.to_string();
         shared.backdrop_mode_name = ui.widgets.backdrop.mode.as_str().to_string();
         shared.grid_visible = ui.widgets.backdrop.effective_grid_visible();
-        shared.labyrinth_active = ui.labyrinth.active_3d_mode;
+        shared.labyrinth_active = false;
         let tc = &state.telemetry_counters;
         let prev_tel_sum: u64 = shared.telemetry_counts.iter().sum();
         let cur_tel_sum = tc.created + tc.modified + tc.removed + tc.reads + tc.searches + tc.alerts;
@@ -9351,7 +9350,6 @@ pub fn render_hud_system(
     }
 
     /* ---------------- 4. BOTTOM FLOATING PIPE-NAV & FLIP DOCK ---------------- */
-    if !ui.labyrinth.active_3d_mode {
     let sibs = tree.siblings(active_id);
     let my_idx = active_node.sibling_index;
     let prev_sib = my_idx.checked_sub(1).and_then(|i| sibs.get(i)).copied();
@@ -9466,7 +9464,6 @@ pub fn render_hud_system(
                     });
                 });
         });
-    }
 
     /* ---------------- 5. STATUS TOAST & PERSISTENT DISMISSIBLE NOTICE BANNER ---------------- */
     render_toasts_and_notices(ctx, &mut state, &mut ui, now);
@@ -9885,7 +9882,6 @@ pub fn render_hud_system(
         active_node,
         now,
     );
-    render_labyrinth_3d_hud_overlay(ctx, &platform, &mut state, &mut ui, &tree, now);
 
     // Apply deferred actions cleanly
     for act in pending_actions {

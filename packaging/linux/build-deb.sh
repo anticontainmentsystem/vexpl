@@ -2,10 +2,11 @@
 set -euo pipefail
 
 # Build a Debian/Ubuntu .deb package for VEXPL Linux
-# Usage: ./packaging/linux/build-deb.sh <version> <binary_path> [out_dir]
-VERSION="${1:-0.4.0-beta}"
+# Usage: ./packaging/linux/build-deb.sh <version> <binary_path> [out_dir] [file_prefix]
+VERSION="${1:-0.1.0-beta}"
 BIN_PATH="${2:-target/release/vexpl-linux}"
 OUT_DIR="${3:-dist}"
+FILE_PREFIX="${4:-vexpl}"
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 DEB_VER="${VERSION//-/\~}"
@@ -41,8 +42,8 @@ Section: utils
 Priority: optional
 Architecture: amd64
 Installed-Size: ${INSTALLED_KB}
-Depends: libc6, libgcc-s1 | libgcc1, openssl
-Recommends: fuse3, fonts-dejavu-core, curl
+Depends: libc6, libgcc-s1 | libgcc1, openssl, libx11-6, libxcursor1, libxi6, libxrandr2, libwayland-client0, libxkbcommon0, libasound2t64 | libasound2, libudev1, libvulkan1
+Recommends: mesa-vulkan-drivers, fuse3, fonts-dejavu-core, curl
 Maintainer: VEXPL Contributors <https://github.com/anticontainmentsystem/vexpl>
 Homepage: https://github.com/anticontainmentsystem/vexpl
 Description: 3D Voxel File Explorer & AI Workspace Viewer
@@ -51,6 +52,6 @@ Description: 3D Voxel File Explorer & AI Workspace Viewer
  MCPFS FUSE/virtio-fs mounting, Markdown Studio, and encrypted Secrets Vault.
 EOF
 
-OUT_DEB="$OUT_DIR/vexpl_${VERSION}_amd64.deb"
+OUT_DEB="$OUT_DIR/${FILE_PREFIX}_${VERSION}_amd64.deb"
 dpkg-deb -Zxz --build --root-owner-group "$STAGE" "$OUT_DEB"
 echo "Built Debian package: $OUT_DEB"

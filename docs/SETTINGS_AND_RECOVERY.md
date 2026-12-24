@@ -32,7 +32,6 @@ Other files in the same config directory:
 - `widgets/installed-library.conf` (+ `.prev`) — Installed/hidden optional and custom widget visibility
 - `widgets/backdrop.conf` (+ `.prev`) — Background Grid & Wallpaper customizer settings
 - `widgets/quick-scripts.conf` (+ `.prev`) — User-pinned Quick-Run commands
-- `widgets/labyrinth.conf` — NINETENTWO's Voxel Labyrinth high scores and pace mode
 - `widgets/<widget-id>/widget.toml` & `state.conf` — Installed custom widgets and persisted control values
 - `.vexpl_software_gpu` — Created on Linux if a hardware OpenGL driver crashes during startup (cleared by `--hardware-gpu` or Factory Reset)
 - `crash.log` — Panic log written if VEXPL crashes
@@ -58,7 +57,7 @@ Whenever a changed setting is written to `vexpl.conf`, the previous `vexpl.conf`
 To reset VEXPL configuration to defaults:
 - Menu: `File → Factory Reset VEXPL…`
 - Hotkey: `Ctrl+Alt+Shift+Backspace` (rebindable in `Ctrl+K`)
-- Removes `vexpl.conf`, `vexpl.conf.prev`, `.vexpl_software_gpu`, `hotkeys.conf`, `custom_rules.conf`, `watchdog.conf`, `registered-agents.tsv`, `saved-searches.tsv`, `agent-events.jsonl`, `bridge.json`, the entire `widgets/` folder (optional library state, backdrop config, pinned scripts, Labyrinth scores, and custom widgets), and default cache snapshots, stops any active LAN bridge listener, and returns to the workspace initializer.
+- Removes `vexpl.conf`, `vexpl.conf.prev`, `.vexpl_software_gpu`, `hotkeys.conf`, `custom_rules.conf`, `watchdog.conf`, `registered-agents.tsv`, `saved-searches.tsv`, `agent-events.jsonl`, `bridge.json`, the entire `widgets/` folder (optional library state, backdrop config, pinned scripts, and custom widgets), and default cache snapshots, stops any active LAN bridge listener, and returns to the workspace initializer.
 - The `vault/` folder (Encrypted Secrets Vault) is kept intact by default unless you check *"Also permanently wipe Encrypted Secrets Vault (irreversible)"* in the confirmation dialog.
 
 ---

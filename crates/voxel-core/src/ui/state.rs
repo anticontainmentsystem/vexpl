@@ -458,8 +458,6 @@ pub struct UiState {
     pub quick_cmd_label_input: String,
     pub quick_cmd_input: String,
     pub quick_cmd_workspace_only: bool,
-    pub labyrinth: crate::labyrinth::LabyrinthState,
-    pub show_labyrinth_popout: bool,
 }
 
 impl UiState {
@@ -490,7 +488,6 @@ impl UiState {
         let def_root = platform.default_root();
         let cfg_dir = platform.config_dir();
         let widgets = crate::widgets::WidgetRegistry::load_all(&cfg_dir);
-        let labyrinth = crate::labyrinth::LabyrinthState::load(&cfg_dir);
         let widget_wallpaper_input = widgets
             .backdrop
             .wallpaper_path
@@ -840,8 +837,6 @@ impl UiState {
             quick_cmd_label_input: String::new(),
             quick_cmd_input: String::new(),
             quick_cmd_workspace_only: true,
-            labyrinth,
-            show_labyrinth_popout: false,
         }
     }
 

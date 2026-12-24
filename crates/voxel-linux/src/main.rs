@@ -556,6 +556,29 @@ impl PlatformAdapter for LinuxPlatform {
 }
 
 fn main() {
+    let cli_args: Vec<String> = std::env::args().collect();
+    if cli_args.iter().any(|a| a == "--version" || a == "-V") {
+        println!("VEXPL {}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
+    if cli_args.iter().any(|a| a == "--help" || a == "-h") {
+        println!(
+            "VEXPL {} — 3D Voxel File Explorer & AI Workspace Viewer\n\n\
+             Usage:\n\
+               vexpl [path] [OPTIONS]\n\n\
+             Options:\n\
+               -V, --version          Print version and exit\n\
+               -h, --help             Print this help message and exit\n\
+               --safe-mode            Launch with safe recovery defaults and software rendering\n\
+               --software-render      Force Mesa software rendering (LIBGL_ALWAYS_SOFTWARE=1)\n\
+               --hardware-gpu         Clear saved software-render fallback and use hardware GPU\n\
+               --revert-settings      Revert to previous saved settings snapshot\n\
+               --factory-reset        Reset settings to defaults (preserves Secrets Vault)",
+            env!("CARGO_PKG_VERSION")
+        );
+        return;
+    }
+
     // Under WSLg multi-monitor X11, mismatched XRandR physical sizes (e.g. 0mm vs 355x200mm)
     // cause winit X11 to apply a ~1.417x scale transition on startup and shrink the 1596x890 window
     // down to 1127x628. Pinning WINIT_X11_SCALE_FACTOR=1 (and preferring X11 over Wayland under WSLg)
@@ -578,7 +601,6 @@ fn main() {
     let cfg_dir = platform.config_dir();
     let sw_marker = cfg_dir.join(".vexpl_software_gpu");
     let boot_sentinel = voxel_core::settings::AppSettings::boot_sentinel_path(&cfg_dir);
-    let cli_args: Vec<String> = std::env::args().collect();
     let force_hw = cli_args.iter().any(|a| a == "--hardware-gpu");
     let force_sw = cli_args
         .iter()

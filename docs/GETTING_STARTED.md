@@ -4,29 +4,43 @@ VEXPL is a native Rust 3D file explorer and AI/agent workspace viewer for Window
 
 ---
 
-## 1. Installation
+## 1. Installation (`v0.1.0-beta`)
 
 ### Windows
-- **Setup installer**: Download `VEXPL-<version>-Windows-x64-Setup.exe` from [GitHub Releases](https://github.com/anticontainmentsystem/vexpl/releases). Installs per-user (no admin required) with Start Menu shortcuts including **VEXPL (Safe Mode Recovery)**.
-- **Portable**: Download `VEXPL-<version>-Windows-x64-Portable.zip`, extract it, and run `vexpl.exe`.
+- **1-Click Setup Installer**: Download **[VEXPL-0.1.0-beta-Windows-x64-Setup.exe](https://github.com/anticontainmentsystem/vexpl/releases/download/v0.1.0-beta/VEXPL-0.1.0-beta-Windows-x64-Setup.exe)** (per-user, no admin required, includes Start Menu shortcuts and Safe Mode Recovery).
+- **1-Command PowerShell**: `irm https://raw.githubusercontent.com/anticontainmentsystem/vexpl/main/install.ps1 | iex`
+- **Portable**: Download **[VEXPL-0.1.0-beta-Windows-x64-Portable.zip](https://github.com/anticontainmentsystem/vexpl/releases/download/v0.1.0-beta/VEXPL-0.1.0-beta-Windows-x64-Portable.zip)**, extract, and run `vexpl.exe`.
 
-### Linux
-- **Debian / Ubuntu (`.deb`)**:
+### Ubuntu / Linux
+- **1-Command Installer (Recommended)**:
   ```bash
-  sudo apt install -y ./vexpl_<version>_amd64.deb
+  curl -fsSL https://raw.githubusercontent.com/anticontainmentsystem/vexpl/main/install.sh | bash
   vexpl
   ```
-  (The package installs `/usr/bin/vexpl-linux` and symlinks `/usr/bin/vexpl` to it. Built on Ubuntu 20.04 / glibc 2.31.)
-- **AppImage**:
+- **Manual Debian / Ubuntu (`.deb`)**:
+  Download **[vexpl_0.1.0-beta_amd64.deb](https://github.com/anticontainmentsystem/vexpl/releases/download/v0.1.0-beta/vexpl_0.1.0-beta_amd64.deb)**, then run:
   ```bash
-  chmod +x VEXPL-<version>-x86_64.AppImage
-  ./VEXPL-<version>-x86_64.AppImage
+  sudo apt-get update && sudo apt-get install -y ./vexpl_0.1.0-beta_amd64.deb
+  vexpl
   ```
+  (Installs `/usr/bin/vexpl-linux`, `/usr/bin/vexpl`, desktop launcher, and all required X11/Wayland/Vulkan/ALSA runtime libraries.)
+- **Universal AppImage**:
+  Download **[VEXPL-0.1.0-beta-x86_64.AppImage](https://github.com/anticontainmentsystem/vexpl/releases/download/v0.1.0-beta/VEXPL-0.1.0-beta-x86_64.AppImage)**, then run:
+  ```bash
+  chmod +x VEXPL-0.1.0-beta-x86_64.AppImage
+  ./VEXPL-0.1.0-beta-x86_64.AppImage
+  ```
+- **With-Widget Edition (Fork)**: Pass `--with-widget` to `install.sh` (or `-WithWidget` to `install.ps1`), or download the separate `VEXPL-WithWidget-0.1.0-beta-*` packages from [GitHub Releases](https://github.com/anticontainmentsystem/vexpl/releases/latest).
 - **WSL 2 (WSLg)**: VEXPL sets `WINIT_X11_SCALE_FACTOR=1` automatically when running under WSLg.
 - **Older OpenGL 3.3 Linux GPUs**: If hardware OpenGL fails during startup, VEXPL detects the startup crash on the next launch and switches to Mesa software rendering (`LIBGL_ALWAYS_SOFTWARE=1`). You can also pass `--software-render` or `--hardware-gpu`.
 
 ### Build From Source
 ```bash
+# Ubuntu / Debian build dependencies
+sudo apt-get update && sudo apt-get install -y build-essential pkg-config \
+  libasound2-dev libudev-dev libx11-dev libxcursor-dev libxi-dev \
+  libxrandr-dev libwayland-dev libxkbcommon-dev
+
 git clone https://github.com/anticontainmentsystem/vexpl.git
 cd vexpl
 cargo run --release -p voxel-windows   # Windows
@@ -63,7 +77,7 @@ On first run, VEXPL opens the workspace initializer:
 | Git & Branch Panel | Click `git:<branch> (N)` in the top bar or the `Git` tab to stage, diff, switch/create branches, `Fetch`/`Pull`/`Push`, manage `Stashes`, and commit |
 | Pin favorite folders & switch recent roots | `Pin` / `Places` buttons in the top breadcrumb bar, or `Go → Pinned Folders` / `File → Recent Workspaces` |
 | Toggle Left Operations / Right Widgets panels | `I` (Left Panel) · `Ctrl+Shift+B` (Right Panel) |
-| Widget Library & Optional Widgets | `View → Widget Library…` or `+ Library` in the Right Panel (Background Grid & Wallpaper, Storage Meter, Quick-Run Scripts, Live Session Pulse, NINETENTWO's Voxel Labyrinth, and Custom Widget API v2 — see [docs/CUSTOM_WIDGETS.md](CUSTOM_WIDGETS.md)) |
+| Widget Library & Optional Widgets | `View → Widget Library…` or `+ Library` in the Right Panel (Background Grid & Wallpaper, Storage Meter, Quick-Run Scripts, Live Session Pulse, and Custom Widget API v2 — see [docs/CUSTOM_WIDGETS.md](CUSTOM_WIDGETS.md)) |
 | Reorder Right Panel widgets | Drag `⋮⋮` vertically or use `↑`/`↓` arrows on each card (`Guide` is top by default) |
 | Rebind shortcuts (68 actions) | `Ctrl+K` |
 | In-App Quick Reference | `F1` |

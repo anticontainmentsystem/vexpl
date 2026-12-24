@@ -672,8 +672,6 @@ pub(super) fn perform_factory_reset_live(
             ui.widgets.backdrop.reset_to_default();
             ui.widgets.wallpaper_validation = None;
             ui.widget_wallpaper_input.clear();
-            ui.labyrinth = crate::labyrinth::LabyrinthState::default();
-            state.labyrinth_3d_active = false;
             state.active_custom_voxel_badges.clear();
             state.projected_custom_badges.clear();
             if also_wipe_vault {

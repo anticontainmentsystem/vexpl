@@ -2,13 +2,19 @@
 
 All notable changes to VEXPL are documented here.
 
-## `v0.9.10-beta.2` — NINETENTWO's Voxel Labyrinth (3D Optional Mini-Game)
+## `v0.1.0-beta` — Split Core & With-Widget Installers, 1-Click Downloads & Ubuntu Install Fixes
 
-- **NINETENTWO's Voxel Labyrinth (`View → Widget Library…` → Optional Library)**:
-  - Added an opt-in 3D third-person beveled copper-and-glass voxel labyrinth mini-game (uninstalled by default; strictly one-way read-only VEXPL → Labyrinth sync).
-  - **Live VEXPL World Mirroring**: Real VEXPL subfolders shape 4 quadrant **Folder Biomes** (`CODE`: +1 EMP range, `DOCS`: 2× barrier decay, `CONFIG`: fast capacitor, `VAULT/MEDIA`: 2× shard score, `BLOAT`: cleanup bounty); real workspace files spawn as glowing 3D File Shards (+1 earned Breach Ammo); hollow holographic copper walls display live workspace telemetry cards with rising copper sparks; overhead glass pipes mirror VEXPL's active `3D VIEW` and fire live event orbs.
-  - **7 Live VEXPL Workspace Annoyance Enemies**: Hollow copper square Sentinels embody real workspace conditions (`DirtyDrift`, 2-HP `BloatHog`, `WatchdogCollide`, `AiThrash`, `DuplicateClone`, wall-phasing `BrokenSymlink`, and 1-hit `StaleJunk`) with destructible purges and `x2`–`x4` combo multipliers.
-  - **Controls & HUD**: Smooth 3rd-person orbit camera (Mouse Drag / `Q`/`E` / Scroll / `R`), turn-in-place aim (`Shift+WASD` or `Z`/`X`) with cyan 90° forward pointer, explicit `WAIT [F]` step button & projected `BARRIER · N STEPS` countdowns (5-step auto-decay with guaranteed 6-step post-clear cooldown and anti-trap rules), freely draggable bottom-left Tactical Radar with `↺` snap-back, and top-layered `? Guide` (`H`).
+- **Core vs. With-Widget Split**:
+  - `main` now ships **Core VEXPL (`v0.1.0-beta`)** cleanly without the Labyrinth widget.
+  - The **With-Widget Edition** (including NINETENTWO's Voxel Labyrinth) is now maintained on its own forked branch (`with-widget`) with separate Windows (`.exe`) and Linux (`.deb` / `.AppImage`) installers published alongside Core VEXPL.
+- **1-Click README Downloads & Automated Installers**:
+  - Moved **Download & Install** to the top of `README.md` with direct 1-click download links for Windows Setup (`.exe`), Windows Portable (`.zip`), Ubuntu/Debian (`.deb`), Linux AppImage, and the separate With-Widget Edition installers.
+  - Added `install.sh` (1-command Ubuntu/Debian/Linux installer with SHA-256 verification, automatic `apt-get` runtime library installation, and `--with-widget` / `--appimage` flags) and `install.ps1` (1-command Windows PowerShell installer).
+  - Published as a **GitHub Latest** release so `/releases/latest/download/...` links resolve cleanly.
+- **Ubuntu / Linux Packaging Fixes**:
+  - Updated `.deb` dependencies (`packaging/linux/build-deb.sh`) to automatically pull required X11, Wayland, Vulkan, ALSA, and udev runtime libraries on fresh Ubuntu installations.
+  - Added `--version` (`-V`) and `--help` (`-h`) flags to `vexpl-linux` so CLI verification exits cleanly without launching a GUI window.
+  - Documented Ubuntu/Debian `apt-get` build dependencies in `README.md` and `docs/GETTING_STARTED.md`.
 
 ---
 

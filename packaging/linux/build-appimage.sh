@@ -2,10 +2,11 @@
 set -euo pipefail
 
 # Build a portable Linux x86_64 AppImage for VEXPL
-# Usage: ./packaging/linux/build-appimage.sh <version> <binary_path> [out_dir]
-VERSION="${1:-0.4.0-beta}"
+# Usage: ./packaging/linux/build-appimage.sh <version> <binary_path> [out_dir] [file_prefix]
+VERSION="${1:-0.1.0-beta}"
 BIN_PATH="${2:-target/release/vexpl-linux}"
 OUT_DIR="${3:-dist}"
+FILE_PREFIX="${4:-VEXPL}"
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 APPDIR="$(mktemp -d)/VEXPL.AppDir"
@@ -38,7 +39,7 @@ if [ -z "$APPIMAGETOOL" ]; then
   chmod +x "$APPIMAGETOOL"
 fi
 
-OUT_FILE="$OUT_DIR/VEXPL-${VERSION}-x86_64.AppImage"
+OUT_FILE="$OUT_DIR/${FILE_PREFIX}-${VERSION}-x86_64.AppImage"
 ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "$APPIMAGETOOL" --no-appstream "$APPDIR" "$OUT_FILE"
 chmod +x "$OUT_FILE"
 echo "Built AppImage: $OUT_FILE"

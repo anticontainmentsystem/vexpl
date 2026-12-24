@@ -363,7 +363,6 @@ pub enum OptionalWidgetKind {
     StorageMeter,
     QuickScripts,
     SessionPulse,
-    VoxelLabyrinth,
 }
 
 pub const ALL_OPTIONAL_WIDGETS: &[OptionalWidgetKind] = &[
@@ -371,7 +370,6 @@ pub const ALL_OPTIONAL_WIDGETS: &[OptionalWidgetKind] = &[
     OptionalWidgetKind::StorageMeter,
     OptionalWidgetKind::QuickScripts,
     OptionalWidgetKind::SessionPulse,
-    OptionalWidgetKind::VoxelLabyrinth,
 ];
 
 impl OptionalWidgetKind {
@@ -381,7 +379,6 @@ impl OptionalWidgetKind {
             Self::StorageMeter => "storage-meter",
             Self::QuickScripts => "quick-scripts",
             Self::SessionPulse => "session-pulse",
-            Self::VoxelLabyrinth => "ninetentwo-labyrinth",
         }
     }
 
@@ -391,7 +388,6 @@ impl OptionalWidgetKind {
             "storage-meter" => Some(Self::StorageMeter),
             "quick-scripts" => Some(Self::QuickScripts),
             "session-pulse" => Some(Self::SessionPulse),
-            "ninetentwo-labyrinth" | "voxel-labyrinth" => Some(Self::VoxelLabyrinth),
             _ => None,
         }
     }
@@ -402,7 +398,6 @@ impl OptionalWidgetKind {
             Self::StorageMeter => "Workspace Storage Meter",
             Self::QuickScripts => "Quick-Run Scripts",
             Self::SessionPulse => "Live Session Pulse",
-            Self::VoxelLabyrinth => "NINETENTWO's Voxel Labyrinth",
         }
     }
 
@@ -412,7 +407,6 @@ impl OptionalWidgetKind {
             Self::StorageMeter => "Workspace",
             Self::QuickScripts => "Developer",
             Self::SessionPulse => "Telemetry",
-            Self::VoxelLabyrinth => "Mini-Game",
         }
     }
 
@@ -430,9 +424,6 @@ impl OptionalWidgetKind {
             Self::SessionPulse => {
                 "Live telemetry pulse card with a 24-slot activity sparkline, event counters, clickable active AI agent badges, and Git status."
             }
-            Self::VoxelLabyrinth => {
-                "Copper-on-dark procedural voxel labyrinth mini-game by NINETENTWO. Live VEXPL AI activity moves enemy Sentinel voxels; scavenge Amber shards for finite Breach ammo to shatter barriers, melt copper walls, and EMP-stun Sentinels."
-            }
         }
     }
 
@@ -442,7 +433,6 @@ impl OptionalWidgetKind {
             Self::StorageMeter => [127, 227, 181],       // Emerald
             Self::QuickScripts => [251, 191, 36],        // Amber
             Self::SessionPulse => [192, 132, 252],       // Violet
-            Self::VoxelLabyrinth => [214, 138, 84],      // Burnished Copper
         }
     }
 }

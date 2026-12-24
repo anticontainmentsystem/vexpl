@@ -1,7 +1,4 @@
-use super::*;
-use crate::labyrinth::{
-    Cell as LabCell, LabyrinthPaceMode, CAPACITOR_STEPS, LAB_H, LAB_W, MAX_AMMO,
-};
+﻿use super::*;
 use crate::widgets::{
     create_custom_widget_template, expand_widget_vars, expand_widget_vars_full, format_rgb_hex,
     import_widget_from_path, spawn_file_picker_async, validate_wallpaper_image, widgets_root_dir,
@@ -96,6 +93,22 @@ pub(super) fn apply_wallpaper_path(ui: &mut UiState, cfg_dir: &Path, path: PathB
     ui.widgets.wallpaper_validation = Some(val);
 }
 
+fn format_short_bytes(bytes: u64) -> String {
+    const KB: f64 = 1024.0;
+    const MB: f64 = KB * 1024.0;
+    const GB: f64 = MB * 1024.0;
+    let b = bytes as f64;
+    if b >= GB {
+        format!("{:.1} GB", b / GB)
+    } else if b >= MB {
+        format!("{:.1} MB", b / MB)
+    } else if b >= KB {
+        format!("{:.1} KB", b / KB)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
 fn build_widget_tpl_ctx<'a>(
     state: &VoxelWorldState,
     ui: &'a UiState,
@@ -103,7 +116,7 @@ fn build_widget_tpl_ctx<'a>(
     active_node: &'a crate::scanner::FolderNode,
     total_size_buf: &'a mut String,
 ) -> WidgetTemplateContext<'a> {
-    *total_size_buf = crate::labyrinth::format_short_bytes(tree.root().total_bytes);
+    *total_size_buf = format_short_bytes(tree.root().total_bytes);
     let view = match state.overlay_mode {
         crate::scene::VoxelOverlayMode::Standard => "standard",
         crate::scene::VoxelOverlayMode::Git => "git",
@@ -575,14 +588,14 @@ pub(super) fn render_installed_optional_and_custom_widgets(
 
                 card.horizontal(|h| {
                     h.label(
-                        egui::RichText::new(format!("■ {}", kind.name().to_ascii_uppercase()))
+                        egui::RichText::new(format!("â–  {}", kind.name().to_ascii_uppercase()))
                             .monospace()
                             .size(10.0)
                             .strong()
                             .color(accent),
                     );
                     h.with_layout(egui::Layout::right_to_left(egui::Align::Center), |r| {
-                        if r.small_button("×")
+                        if r.small_button("Ã—")
                             .on_hover_text("Hide widget card (stays installed in Widget Library)")
                             .clicked()
                         {
@@ -610,17 +623,6 @@ pub(super) fn render_installed_optional_and_custom_widgets(
                     }
                     OptionalWidgetKind::SessionPulse => {
                         render_session_pulse_body(card, state, ui, active_node, now_secs);
-                    }
-                    OptionalWidgetKind::VoxelLabyrinth => {
-                        render_voxel_labyrinth_card(
-                            ctx,
-                            card,
-                            state,
-                            ui,
-                            tree,
-                            &cfg_dir,
-                            now_secs,
-                        );
                     }
                 }
             });
@@ -676,7 +678,7 @@ pub(super) fn render_installed_optional_and_custom_widgets(
 
                 card.horizontal(|h| {
                     h.label(
-                        egui::RichText::new(format!("■ {}", def.name.to_ascii_uppercase()))
+                        egui::RichText::new(format!("â–  {}", def.name.to_ascii_uppercase()))
                             .monospace()
                             .size(10.0)
                             .strong()
@@ -691,7 +693,7 @@ pub(super) fn render_installed_optional_and_custom_widgets(
                         );
                     }
                     h.with_layout(egui::Layout::right_to_left(egui::Align::Center), |r| {
-                        if r.small_button("×")
+                        if r.small_button("Ã—")
                             .on_hover_text("Hide widget card")
                             .clicked()
                         {
@@ -699,7 +701,7 @@ pub(super) fn render_installed_optional_and_custom_widgets(
                         }
                         if def.overlay.is_some() {
                             let ov_vis = def.overlay.as_ref().map(|o| o.visible).unwrap_or(false);
-                            if r.small_button(if ov_vis { "HUD ●" } else { "HUD ○" })
+                            if r.small_button(if ov_vis { "HUD â—" } else { "HUD â—‹" })
                                 .on_hover_text("Toggle this widget's floating 3D viewport overlay")
                                 .clicked()
                             {
@@ -755,7 +757,7 @@ pub(super) fn render_installed_optional_and_custom_widgets(
                             if act_row
                                 .add(
                                     egui::Button::new(
-                                        egui::RichText::new("▸ Script")
+                                        egui::RichText::new("â–¸ Script")
                                             .monospace()
                                             .strong()
                                             .size(9.5)
@@ -863,7 +865,7 @@ pub(super) fn render_installed_optional_and_custom_widgets(
                                     let exp =
                                         expand_widget_vars_full(command, &tpl_ctx, &def.state_values);
                                     if act_row
-                                        .small_button(format!("▸ {label}"))
+                                        .small_button(format!("â–¸ {label}"))
                                         .on_hover_text(format!("Run in Built-In Terminal: {exp}"))
                                         .clicked()
                                     {
@@ -1098,7 +1100,7 @@ pub(super) fn render_custom_widget_overlays_and_voxel_badges(
         .voxel_badges
         .retain(|b| b.expires_at.map(|exp| exp > now_secs).unwrap_or(true));
 
-    // 2. Custom Floating Viewport Overlays (`widget.overlay` — hidden while 3D Labyrinth owns the viewport!)
+    // 2. Custom Floating Viewport Overlays (`widget.overlay` â€” hidden while 3D Labyrinth owns the viewport!)
     if state.labyrinth_3d_active {
         return;
     }
@@ -1160,7 +1162,7 @@ pub(super) fn render_custom_widget_overlays_and_voxel_badges(
                     box_ui.set_width(ov.width);
                     box_ui.horizontal(|h| {
                         let title_txt = if ov.movable {
-                            format!("⋮⋮ {}", ov.title.to_ascii_uppercase())
+                            format!("â‹®â‹® {}", ov.title.to_ascii_uppercase())
                         } else {
                             ov.title.to_ascii_uppercase()
                         };
@@ -1187,10 +1189,10 @@ pub(super) fn render_custom_widget_overlays_and_voxel_badges(
                             }
                         }
                         h.with_layout(egui::Layout::right_to_left(egui::Align::Center), |r| {
-                            if r.small_button("×").clicked() {
+                            if r.small_button("Ã—").clicked() {
                                 hide_overlay_ids.push(def.id.clone());
                             }
-                            if ov.movable && ov.custom_pos.is_some() && r.small_button("↺").clicked() {
+                            if ov.movable && ov.custom_pos.is_some() && r.small_button("â†º").clicked() {
                                 reset_pos = true;
                             }
                         });
@@ -1351,7 +1353,7 @@ fn render_backdrop_customizer_body(
             );
             card.add_space(4.0);
             card.horizontal(|r| {
-                if r.small_button("Browse Image…").clicked() {
+                if r.small_button("Browse Imageâ€¦").clicked() {
                     let init_dir = ui
                         .widgets
                         .backdrop
@@ -1380,7 +1382,7 @@ fn render_backdrop_customizer_body(
                 let resp = r.add(
                     egui::TextEdit::singleline(&mut ui.widget_wallpaper_input)
                         .desired_width((r.available_width() - 56.0).max(90.0))
-                        .hint_text("Path to wallpaper image…"),
+                        .hint_text("Path to wallpaper imageâ€¦"),
                 );
                 let apply_enter = resp.lost_focus() && r.input(|i| i.key_pressed(egui::Key::Enter));
                 if r.small_button("Apply").clicked() || apply_enter {
@@ -1396,7 +1398,7 @@ fn render_backdrop_customizer_body(
                 match val_res {
                     Ok(v) if v.is_ideal() => {
                         card.label(
-                            egui::RichText::new(format!("✓ {} — Optimal landscape ratio", v.ratio_summary()))
+                            egui::RichText::new(format!("âœ“ {} â€” Optimal landscape ratio", v.ratio_summary()))
                                 .monospace()
                                 .size(9.5)
                                 .color(c32(127, 227, 181, 255)),
@@ -1430,7 +1432,7 @@ fn render_backdrop_customizer_body(
                                         h.with_layout(
                                             egui::Layout::right_to_left(egui::Align::Center),
                                             |r| {
-                                                if r.small_button("×")
+                                                if r.small_button("Ã—")
                                                     .on_hover_text("Dismiss warning for this wallpaper")
                                                     .clicked()
                                                 {
@@ -1583,7 +1585,7 @@ fn render_storage_meter_body(
     card.horizontal(|r| {
         r.label(
             egui::RichText::new(format!(
-                "{} · {} folders · {} files",
+                "{} Â· {} folders Â· {} files",
                 format_bytes(root.total_bytes),
                 format_number(tree.nodes.len() as u64),
                 format_number(root.total_file_count)
@@ -1757,7 +1759,7 @@ fn render_quick_scripts_body(
             card.horizontal(|r| {
                 if r.add(
                     egui::Button::new(
-                        egui::RichText::new(format!("▸ [{scope_tag}] {lbl}"))
+                        egui::RichText::new(format!("â–¸ [{scope_tag}] {lbl}"))
                             .monospace()
                             .size(9.5)
                             .color(c32(251, 191, 36, 255)),
@@ -1773,7 +1775,7 @@ fn render_quick_scripts_body(
                 }
                 r.with_layout(egui::Layout::right_to_left(egui::Align::Center), |rr| {
                     if rr
-                        .small_button("×")
+                        .small_button("Ã—")
                         .on_hover_text("Remove pinned command")
                         .clicked()
                     {
@@ -1784,7 +1786,7 @@ fn render_quick_scripts_body(
         }
     }
 
-    // 2. Auto-Detected Ecosystem & Folder Scripts (cached per folder — zero per-frame disk scans!)
+    // 2. Auto-Detected Ecosystem & Folder Scripts (cached per folder â€” zero per-frame disk scans!)
     ui.terminal
         .refresh_detected_commands(&active_node.full_path, &tree.root_path);
     let scripts = ui.terminal.detected_commands.clone();
@@ -1852,11 +1854,11 @@ fn render_session_pulse_body(
 
     // 1. Live Heartbeat Header + Uptime + Rate
     let (status_txt, status_col) = if has_alerts {
-        ("● NOTICE", c32(251, 191, 36, 255))
+        ("â— NOTICE", c32(251, 191, 36, 255))
     } else if active_pulses > 0 || !state.active_agent_nodes.is_empty() {
-        ("● ACTIVE", c32(127, 227, 181, 255))
+        ("â— ACTIVE", c32(127, 227, 181, 255))
     } else {
-        ("● READY", c32(56, 189, 248, 255))
+        ("â— READY", c32(56, 189, 248, 255))
     };
     let ev_per_min = if now_secs >= 10.0 {
         (total_events as f64 / (now_secs / 60.0)).min(999.9)
@@ -1880,7 +1882,7 @@ fn render_session_pulse_body(
         );
         r.with_layout(egui::Layout::right_to_left(egui::Align::Center), |rr| {
             rr.label(
-                egui::RichText::new(format!("{:.1}/min · {} ev", ev_per_min, total_events))
+                egui::RichText::new(format!("{:.1}/min Â· {} ev", ev_per_min, total_events))
                     .monospace()
                     .size(9.2)
                     .color(c32(148, 163, 184, 255)),
@@ -1890,7 +1892,7 @@ fn render_session_pulse_body(
 
     card.add_space(4.0);
 
-    // 2. Real 24-Slot Live Telemetry Activity Sparkline (sharp 90° bars colored by event kind)
+    // 2. Real 24-Slot Live Telemetry Activity Sparkline (sharp 90Â° bars colored by event kind)
     let bar_w = card.available_width().max(120.0);
     let (rect, _) = card.allocate_exact_size(egui::vec2(bar_w, 24.0), egui::Sense::hover());
     let painter = card.painter();
@@ -1960,7 +1962,7 @@ fn render_session_pulse_body(
                 .size(9.5)
                 .color(c32(251, 191, 36, 255)),
         )
-        .on_hover_text(format!("Created: {} · Modified: {}", c.created, c.modified));
+        .on_hover_text(format!("Created: {} Â· Modified: {}", c.created, c.modified));
         r.label(
             egui::RichText::new(format!("R:{}", c.reads))
                 .monospace()
@@ -2040,7 +2042,7 @@ fn render_session_pulse_body(
                     c32(rgb[0], rgb[1], rgb[2], if is_hot { 220 } else { 95 }),
                 ));
                 let tip = if is_hot {
-                    format!("{} (active now — click to jump to voxel)", ag.name)
+                    format!("{} (active now â€” click to jump to voxel)", ag.name)
                 } else {
                     format!("{} (connected)", ag.name)
                 };
@@ -2076,7 +2078,7 @@ fn render_session_pulse_body(
                     .size(9.2)
                     .color(c32(226, 232, 240, 255)),
             )
-            .on_hover_text(format!("{} · {} · {}", latest.time_str, latest.actor, latest.full_path.display()));
+            .on_hover_text(format!("{} Â· {} Â· {}", latest.time_str, latest.actor, latest.full_path.display()));
             r.with_layout(egui::Layout::right_to_left(egui::Align::Center), |rr| {
                 if let Some(nid) = latest.node_id {
                     if rr.small_button("Go").on_hover_text("Jump to last active voxel").clicked() {
@@ -2094,7 +2096,7 @@ fn render_session_pulse_body(
             let dirty = gi.changed_files.len();
             let mut gtxt = format!("git:{}", truncate_str(&gi.branch, 12));
             if gi.ahead > 0 || gi.behind > 0 {
-                gtxt.push_str(&format!(" ↑{}↓{}", gi.ahead, gi.behind));
+                gtxt.push_str(&format!(" â†‘{}â†“{}", gi.ahead, gi.behind));
             }
             if dirty > 0 {
                 gtxt.push_str(&format!(" ({dirty})"));
@@ -2134,1733 +2136,6 @@ fn render_session_pulse_body(
             }
         });
     });
-}
-
-/* ============================================================================
-   NINETENTWO'S VOXEL LABYRINTH (Optional Library Mini-Game)
-   Copper-on-dark 90-degree voxel maze driven live by VEXPL AI activity
-   ============================================================================ */
-
-fn current_agent_roster(ui: &UiState) -> Vec<(String, String, [u8; 3])> {
-    ui.registered_agents
-        .iter()
-        .map(|a| {
-            let (rgb, cs, _) = crate::scene::agent_identity_color_and_callsign(&a.name);
-            (cs, a.name.clone(), rgb)
-        })
-        .collect()
-}
-
-/// Syncs live VEXPL workspace context (sector name, Git branch/dirty/commits, 3D VIEW mode),
-/// telemetry events (AI / disk -> Sentinel moves + overhead glass pipe pulse orbs), and user
-/// workspace navigation -> Containment Capacitor charge (strictly one-way: VEXPL -> Game).
-pub(super) fn sync_labyrinth_live_events(
-    platform: &PlatformHandle,
-    state: &VoxelWorldState,
-    ui: &mut UiState,
-    now_secs: f64,
-) {
-    if !ui
-        .widgets
-        .is_optional_installed(OptionalWidgetKind::VoxelLabyrinth)
-    {
-        return;
-    }
-    let cfg_dir = platform.0.config_dir();
-
-    // 0. Mirror live VEXPL workspace sectors, real files, active 3D VIEW mode, Git & Watchdog (strictly read-only!)
-    ui.labyrinth.vexpl_overlay_tag = match state.overlay_mode {
-        crate::scene::VoxelOverlayMode::Standard => "Std",
-        crate::scene::VoxelOverlayMode::Git => "Git",
-        crate::scene::VoxelOverlayMode::Size => "Size",
-        crate::scene::VoxelOverlayMode::Heat => "Heat",
-    }
-    .to_string();
-    ui.labyrinth.vexpl_watchdog_alerts = state.telemetry_counters.alerts;
-    if let Some(ref gi) = ui.git_info {
-        ui.labyrinth.vexpl_git_branch = gi.branch.clone();
-        ui.labyrinth.vexpl_git_dirty = gi.changed_files.len();
-        if let Some(head) = gi.recent_commits.first() {
-            if !ui.labyrinth.last_seen_git_commit_hash.is_empty()
-                && ui.labyrinth.last_seen_git_commit_hash != head.short_hash
-            {
-                ui.labyrinth.on_real_git_commit(&head.short_hash);
-            }
-            ui.labyrinth.last_seen_git_commit_hash = head.short_hash.clone();
-        }
-    } else {
-        ui.labyrinth.vexpl_git_branch.clear();
-        ui.labyrinth.vexpl_git_dirty = 0;
-    }
-
-    if let Some(ref tree) = state.tree {
-        let root_node = tree.root();
-        let active_node = tree.nodes.get(state.active_id).unwrap_or(root_node);
-        ui.labyrinth.vexpl_sector_label = if active_node.name == root_node.name {
-            root_node.name.clone()
-        } else {
-            format!("{}/{}", root_node.name, active_node.name)
-        };
-
-        // Build 4 real VEXPL Workspace Sectors (quadrants NW, NE, SW, SE) from real subfolders
-        let mut child_ids = active_node.children.clone();
-        if child_ids.is_empty() {
-            child_ids = root_node.children.clone();
-        }
-        let dirty_paths: Vec<String> = ui
-            .git_info
-            .as_ref()
-            .map(|g| {
-                g.changed_files
-                    .iter()
-                    .map(|p| p.replace('\\', "/").to_ascii_lowercase())
-                    .collect()
-            })
-            .unwrap_or_default();
-        let mut max_mtime = 0_i64;
-        for &cid in &child_ids {
-            if let Some(cn) = tree.nodes.get(cid) {
-                if cn.latest_mtime_ms > max_mtime {
-                    max_mtime = cn.latest_mtime_ms;
-                }
-            }
-        }
-        let classify_folder_biome =
-            |name_lower: &str, bytes: u64, cat: Option<crate::scanner::Category>| -> crate::labyrinth::FolderBiome {
-                use crate::labyrinth::FolderBiome;
-                use crate::scanner::Category;
-                if matches!(
-                    name_lower,
-                    "target" | "node_modules" | "dist" | "build" | ".cache" | "out" | "bin" | "obj"
-                ) || bytes >= 500 * 1024 * 1024
-                {
-                    FolderBiome::Bloat
-                } else if name_lower.starts_with('.')
-                    || matches!(name_lower, "config" | "configs" | "scripts" | "ci" | "installer")
-                {
-                    FolderBiome::Config
-                } else if matches!(name_lower, "docs" | "doc" | "documentation" | "notes")
-                    || cat == Some(Category::Docs)
-                {
-                    FolderBiome::Docs
-                } else if matches!(
-                    cat,
-                    Some(
-                        Category::Images
-                            | Category::Media
-                            | Category::Models
-                            | Category::Cad3d
-                            | Category::Archives
-                    )
-                ) || matches!(name_lower, "assets" | "media" | "images" | "brand")
-                {
-                    FolderBiome::Media
-                } else {
-                    FolderBiome::Code
-                }
-            };
-
-        let mut scored_sectors: Vec<(usize, usize, i64, u64, String, u64, crate::labyrinth::FolderBiome, usize, u64)> =
-            Vec::new();
-        for &cid in &child_ids {
-            if let Some(cn) = tree.nodes.get(cid) {
-                let rel_low = cn.rel_path.replace('\\', "/").to_ascii_lowercase();
-                let git_cnt = if rel_low.is_empty() {
-                    0
-                } else {
-                    dirty_paths
-                        .iter()
-                        .filter(|p| p.starts_with(&rel_low) || p.contains(&format!("/{rel_low}/")))
-                        .count()
-                };
-                let biome = classify_folder_biome(
-                    &cn.name_lower,
-                    cn.total_bytes,
-                    cn.dominant_category.or(cn.dominant_by_bytes),
-                );
-                scored_sectors.push((
-                    cid,
-                    git_cnt,
-                    cn.latest_mtime_ms,
-                    cn.total_bytes,
-                    cn.name.clone(),
-                    cn.total_file_count,
-                    biome,
-                    cn.max_sub_depth,
-                    cn.direct_file_count,
-                ));
-            }
-        }
-        scored_sectors.sort_by(|a, b| {
-            b.1.cmp(&a.1)
-                .then_with(|| b.3.cmp(&a.3))
-                .then_with(|| b.2.cmp(&a.2))
-        });
-        let mut sectors: Vec<crate::labyrinth::WorkspaceSector> = Vec::new();
-        for (q, (_, git_cnt, mtime, bytes, name, fcnt, biome, depth, direct_f)) in
-            scored_sectors.into_iter().take(4).enumerate()
-        {
-            sectors.push(crate::labyrinth::WorkspaceSector {
-                quadrant: q,
-                name,
-                file_count: fcnt,
-                total_bytes: bytes,
-                git_dirty: git_cnt,
-                is_hot: max_mtime > 0 && mtime >= max_mtime - 600_000,
-                biome,
-                max_sub_depth: depth,
-                direct_files: direct_f,
-            });
-        }
-        if sectors.is_empty() {
-            sectors.push(crate::labyrinth::WorkspaceSector {
-                quadrant: 0,
-                name: active_node.name.clone(),
-                file_count: active_node.total_file_count,
-                total_bytes: active_node.total_bytes,
-                git_dirty: ui.labyrinth.vexpl_git_dirty,
-                is_hot: true,
-                biome: classify_folder_biome(
-                    &active_node.name_lower,
-                    active_node.total_bytes,
-                    active_node.dominant_category,
-                ),
-                max_sub_depth: active_node.max_sub_depth,
-                direct_files: active_node.direct_file_count,
-            });
-        }
-
-        // Scan REAL Live VEXPL Workspace Annoyances -> Distinct Enemies!
-        let mut annoyances: Vec<crate::labyrinth::WorkspaceAnnoyance> = Vec::new();
-        use crate::labyrinth::{format_short_bytes, AnnoyanceKind, WorkspaceAnnoyance};
-
-        // 1. [DIRTY] Uncommitted Git Drift (real uncommitted files!)
-        if let Some(ref gi) = ui.git_info {
-            if !gi.changed_files.is_empty() {
-                let sample = gi.changed_files[0]
-                    .replace('\\', "/")
-                    .rsplit('/')
-                    .next()
-                    .unwrap_or("changes")
-                    .to_string();
-                annoyances.push(WorkspaceAnnoyance {
-                    kind: AnnoyanceKind::DirtyDrift,
-                    callsign: "DIRTY".to_string(),
-                    name: "Uncommitted Drift".to_string(),
-                    detail: format!("{sample} ({} dirty)", gi.changed_files.len()),
-                    rgb: [251, 191, 36],
-                });
-            }
-        }
-
-        // 2. [BLOAT] Storage Hog (real heaviest build/cache folder or oversized folder!)
-        if let Some(hog) = tree
-            .nodes
-            .iter()
-            .filter(|n| n.id != tree.root_id && n.total_bytes >= 10 * 1024 * 1024)
-            .max_by_key(|n| {
-                let is_cache = matches!(
-                    n.name_lower.as_str(),
-                    "target" | "node_modules" | "dist" | "build" | ".cache"
-                );
-                (is_cache, n.total_bytes)
-            })
-        {
-            annoyances.push(WorkspaceAnnoyance {
-                kind: AnnoyanceKind::BloatHog,
-                callsign: "BLOAT".to_string(),
-                name: "Storage Hog".to_string(),
-                detail: format!("{}/ ({})", hog.name, format_short_bytes(hog.total_bytes)),
-                rgb: [249, 115, 22],
-            });
-        }
-
-        // 3. [WD] Watchdog Alert / Collision / Delete Spike
-        if let Some(ev) = state
-            .telemetry_lines
-            .iter()
-            .find(|e| e.is_alert || e.kind == ActivityKind::Removed)
-        {
-            let short_f: String = ev.file_label.chars().take(20).collect();
-            annoyances.push(WorkspaceAnnoyance {
-                kind: AnnoyanceKind::WatchdogCollide,
-                callsign: "WD".to_string(),
-                name: "Watchdog Alert".to_string(),
-                detail: short_f,
-                rgb: [248, 113, 113],
-            });
-        }
-
-        // 4. [AGY]/[CDX] Live AI Thrash / Active Agent
-        if let Some(ag) = ui.registered_agents.first() {
-            let (rgb, cs, _) = crate::scene::agent_identity_color_and_callsign(&ag.name);
-            let last_f = state
-                .telemetry_lines
-                .iter()
-                .find(|e| e.callsign == cs)
-                .map(|e| e.file_label.chars().take(20).collect::<String>())
-                .unwrap_or_else(|| "live agent".to_string());
-            annoyances.push(WorkspaceAnnoyance {
-                kind: AnnoyanceKind::AiThrash,
-                callsign: cs,
-                name: ag.name.clone(),
-                detail: last_f,
-                rgb,
-            });
-        }
-
-        // 5. [DUP] Real Duplicate Files (identical filename + non-zero size across folders)
-        {
-            let mut seen_dup: std::collections::HashMap<(&str, u64), usize> =
-                std::collections::HashMap::new();
-            let mut found_dup: Option<(String, u64)> = None;
-            for f in tree.file_index.iter().take(400) {
-                if f.size == 0 {
-                    continue;
-                }
-                let entry = seen_dup.entry((f.name_lower.as_str(), f.size)).or_insert(0);
-                *entry += 1;
-                if *entry == 2 {
-                    found_dup = Some((f.name.clone(), f.size));
-                    break;
-                }
-            }
-            if let Some((dname, dsz)) = found_dup {
-                annoyances.push(WorkspaceAnnoyance {
-                    kind: AnnoyanceKind::DuplicateClone,
-                    callsign: "DUP".to_string(),
-                    name: "Duplicate Clone".to_string(),
-                    detail: format!("{dname} ({})", format_short_bytes(dsz)),
-                    rgb: [167, 139, 250],
-                });
-            }
-        }
-
-        // 6. [JUNK] Real Temp / Lock / Log / Backup Clutter
-        if let Some(junk) = tree.file_index.iter().take(400).find(|f| {
-            f.name_lower.ends_with(".tmp")
-                || f.name_lower.ends_with(".bak")
-                || f.name_lower.ends_with(".log")
-                || f.name_lower.ends_with(".lock")
-                || f.name_lower.ends_with(".old")
-                || f.name_lower.ends_with('~')
-        }) {
-            annoyances.push(WorkspaceAnnoyance {
-                kind: AnnoyanceKind::StaleJunk,
-                callsign: "JUNK".to_string(),
-                name: "Temp Clutter".to_string(),
-                detail: junk.name.clone(),
-                rgb: [234, 179, 8],
-            });
-        }
-
-        // 7. [LINK] Skipped / Restricted / Deep Link Phantom
-        if let Some(sk) = tree
-            .nodes
-            .iter()
-            .find(|n| n.skipped_dirs > 0 || n.max_sub_depth >= 5)
-        {
-            annoyances.push(WorkspaceAnnoyance {
-                kind: AnnoyanceKind::BrokenSymlink,
-                callsign: "LINK".to_string(),
-                name: "Link Phantom".to_string(),
-                detail: format!("{}/ (phases walls)", sk.name),
-                rgb: [244, 114, 182],
-            });
-        }
-
-        // Gather real VEXPL workspace files for 3D File Shards (Git dirty -> Recent telemetry -> Active top files -> Tree index)
-        let mut files: Vec<(String, String, u64, String, [u8; 3])> = Vec::new();
-        let mut seen_names: std::collections::HashSet<String> = std::collections::HashSet::new();
-
-        if let Some(ref gi) = ui.git_info {
-            for rel in gi.changed_files.iter().take(6) {
-                let norm = rel.replace('\\', "/");
-                let fname = norm.rsplit('/').next().unwrap_or(&norm).to_string();
-                if fname.is_empty() || !seen_names.insert(fname.to_ascii_lowercase()) {
-                    continue;
-                }
-                let folder = norm
-                    .rsplit_once('/')
-                    .map(|(d, _)| d.to_string())
-                    .unwrap_or_else(|| root_node.name.clone());
-                let size_b = tree
-                    .file_index
-                    .iter()
-                    .find(|f| f.name.eq_ignore_ascii_case(&fname))
-                    .map(|f| f.size)
-                    .unwrap_or(0);
-                files.push((fname, folder, size_b, "GIT DIRTY".to_string(), [251, 191, 36]));
-            }
-        }
-        for ev in state.telemetry_lines.iter().take(5) {
-            let fname = ev
-                .file_label
-                .replace('\\', "/")
-                .rsplit('/')
-                .next()
-                .unwrap_or(&ev.file_label)
-                .trim()
-                .to_string();
-            if fname.is_empty() || !seen_names.insert(fname.to_ascii_lowercase()) {
-                continue;
-            }
-            let size_b = tree
-                .file_index
-                .iter()
-                .find(|f| f.name.eq_ignore_ascii_case(&fname))
-                .map(|f| f.size)
-                .unwrap_or(0);
-            files.push((
-                fname,
-                active_node.name.clone(),
-                size_b,
-                "HOT".to_string(),
-                [244, 114, 182],
-            ));
-        }
-        for fp in active_node.top_direct_files.iter().take(6) {
-            if !seen_names.insert(fp.name.to_ascii_lowercase()) {
-                continue;
-            }
-            let (tag, rgb) = if fp.size >= 64 * 1024 {
-                ("LARGE".to_string(), [56, 189, 248])
-            } else {
-                ("FILE".to_string(), [251, 191, 36])
-            };
-            files.push((fp.name.clone(), active_node.name.clone(), fp.size, tag, rgb));
-        }
-        if files.len() < 8 {
-            for idx_f in tree.file_index.iter().take(24) {
-                if files.len() >= 10 {
-                    break;
-                }
-                if !seen_names.insert(idx_f.name.to_ascii_lowercase()) {
-                    continue;
-                }
-                let (tag, rgb) = if idx_f.size >= 64 * 1024 {
-                    ("LARGE".to_string(), [56, 189, 248])
-                } else {
-                    ("FILE".to_string(), [251, 191, 36])
-                };
-                files.push((
-                    idx_f.name.clone(),
-                    idx_f.folder_rel.clone(),
-                    idx_f.size,
-                    tag,
-                    rgb,
-                ));
-            }
-        }
-        ui.labyrinth.update_workspace_mirror(sectors, files, annoyances);
-    }
-
-    // 1. User voxel navigation charges the Containment Capacitor (finite earned ammo!)
-    if ui.labyrinth.last_seen_active_id.is_none() {
-        ui.labyrinth.last_seen_active_id = Some(state.active_id);
-    } else if ui.labyrinth.last_seen_active_id != Some(state.active_id) {
-        ui.labyrinth.last_seen_active_id = Some(state.active_id);
-        ui.labyrinth.record_user_workspace_action();
-    }
-
-    // 2. Live VEXPL AI / Disk telemetry events drive enemy Sentinels + overhead glass pipe pulses!
-    let c = &state.telemetry_counters;
-    let total = c.created + c.modified + c.removed + c.reads + c.searches + c.perms + c.alerts;
-    if ui.labyrinth.last_seen_telemetry_total == 0 {
-        ui.labyrinth.last_seen_telemetry_total = total;
-        return;
-    }
-    if total > ui.labyrinth.last_seen_telemetry_total {
-        let delta = (total - ui.labyrinth.last_seen_telemetry_total).min(3) as usize;
-        ui.labyrinth.last_seen_telemetry_total = total;
-        for i in (0..delta).rev() {
-            if let Some(ev) = state.telemetry_lines.get(i) {
-                ui.labyrinth.on_live_vexpl_event(
-                    ev.kind,
-                    &ev.callsign,
-                    &ev.actor,
-                    &ev.file_label,
-                    ev.actor_rgb,
-                    ev.is_alert,
-                    now_secs,
-                    &cfg_dir,
-                );
-            }
-        }
-    }
-}
-
-/// Draws the signature NINETENTWO tall rectangular-frame + vertical-stem + crossbar glyph
-/// constructed out of beveled 3D burnished copper voxels.
-fn paint_ninetentwo_voxel_glyph(
-    painter: &egui::Painter,
-    rect: egui::Rect,
-    armed: bool,
-    now_secs: f64,
-) {
-    // Subtle VEXPL aura behind the copper voxel glyph (Cyan normally, pulsing Violet when Breach armed)
-    let pulse = ((now_secs * 4.5).sin() * 0.5 + 0.5) as f32;
-    let aura_col = if armed {
-        c32(192, 132, 252, (95.0 + pulse * 85.0) as u8)
-    } else {
-        c32(56, 189, 248, (55.0 + pulse * 35.0) as u8)
-    };
-    painter.rect_filled(rect.shrink(1.0), 0.0, c32(aura_col.r(), aura_col.g(), aura_col.b(), 30));
-    painter.rect_stroke(
-        rect.shrink(0.5),
-        0.0,
-        egui::Stroke::new(if armed { 1.5_f32 } else { 1.0_f32 }, aura_col),
-        egui::StrokeKind::Inside,
-    );
-
-    // Preserve the exact tall architectural proportions of the NINETENTWO symbol
-    let h = (rect.height() - 3.0).max(10.0);
-    let w = (h * 0.56).min(rect.width() - 3.0).max(7.0);
-    let cx = rect.center().x;
-    let top = rect.center().y - h * 0.5;
-    let left = cx - w * 0.5;
-    let right = cx + w * 0.5;
-    let t = (w * 0.24).clamp(1.6, 5.5); // Copper voxel bar thickness
-
-    let head_bottom = top + h * 0.44;
-    let stem_left = cx - t * 0.5;
-    let stem_right = cx + t * 0.5;
-    let cross_top = top + h * 0.67;
-    let cross_bottom = (cross_top + t).min(top + h - t * 0.8);
-    let bottom = top + h;
-
-    let parts = [
-        // Top hollow rectangular frame (4 crisp 90° copper voxel bars)
-        egui::Rect::from_min_max(egui::pos2(left, top), egui::pos2(right, top + t)),
-        egui::Rect::from_min_max(egui::pos2(left, head_bottom - t), egui::pos2(right, head_bottom)),
-        egui::Rect::from_min_max(egui::pos2(left, top), egui::pos2(left + t, head_bottom)),
-        egui::Rect::from_min_max(egui::pos2(right - t, top), egui::pos2(right, head_bottom)),
-        // Vertical central stem down to bottom
-        egui::Rect::from_min_max(egui::pos2(stem_left, head_bottom - 0.5), egui::pos2(stem_right, bottom)),
-        // Horizontal lower crossbar matching full top width
-        egui::Rect::from_min_max(egui::pos2(left, cross_top), egui::pos2(right, cross_bottom)),
-    ];
-
-    let depth = (t * 0.45).clamp(1.0, 2.5);
-    let copper_shadow = c32(94, 46, 16, 255);
-    let copper_body = c32(214, 138, 84, 255);
-    let copper_hi = c32(246, 200, 164, 255);
-
-    // 1. 3D Voxel extrusion drop shadow
-    for r in &parts {
-        painter.rect_filled(r.translate(egui::vec2(depth, depth)), 0.0, copper_shadow);
-    }
-    // 2. Burnished copper main voxel faces
-    for r in &parts {
-        painter.rect_filled(*r, 0.0, copper_body);
-    }
-    // 3. Top-left metallic specular voxel bevels
-    let bevel = (t * 0.32).clamp(0.8, 1.8);
-    for r in &parts {
-        painter.rect_filled(
-            egui::Rect::from_min_max(r.min, egui::pos2(r.max.x, (r.min.y + bevel).min(r.max.y))),
-            0.0,
-            copper_hi,
-        );
-        painter.rect_filled(
-            egui::Rect::from_min_max(r.min, egui::pos2((r.min.x + bevel).min(r.max.x), r.max.y)),
-            0.0,
-            c32(236, 178, 136, 230),
-        );
-    }
-}
-
-fn paint_labyrinth_mini_radar(
-    painter: &egui::Painter,
-    rect: egui::Rect,
-    lab: &crate::labyrinth::LabyrinthState,
-    now_secs: f64,
-) {
-    painter.rect_filled(rect, 0.0, c32(6, 10, 18, 232));
-    let cw = rect.width() / LAB_W as f32;
-    let ch = rect.height() / LAB_H as f32;
-    let pulse = ((now_secs * 4.2).sin() * 0.5 + 0.5) as f32;
-
-    for gy in 0..LAB_H {
-        for gx in 0..LAB_W {
-            let r = egui::Rect::from_min_size(
-                egui::pos2(rect.left() + gx as f32 * cw, rect.top() + gy as f32 * ch),
-                egui::vec2(cw, ch),
-            );
-            match lab.cell(gx, gy) {
-                LabCell::Floor => {}
-                LabCell::CopperWall => {
-                    let is_border = gx == 0 || gy == 0 || gx + 1 == LAB_W || gy + 1 == LAB_H;
-                    painter.rect_filled(
-                        r.shrink(0.3),
-                        0.0,
-                        if is_border {
-                            c32(118, 62, 28, 225)
-                        } else {
-                            c32(178, 100, 48, 235)
-                        },
-                    );
-                }
-                LabCell::AmberBarrier { .. } => {
-                    painter.rect_filled(r.shrink(0.4), 0.0, c32(251, 191, 36, 235));
-                }
-                LabCell::Exit => {
-                    painter.rect_filled(
-                        r.shrink(0.3),
-                        0.0,
-                        c32(127, 227, 181, (165.0 + pulse * 90.0) as u8),
-                    );
-                }
-            }
-        }
-    }
-
-    // Faint quadrant sector dividers on Tactical Radar matching VEXPL workspace quadrants
-    let mid_x = rect.left() + (LAB_W as f32 * 0.5) * cw;
-    let mid_y = rect.top() + (LAB_H as f32 * 0.5) * ch;
-    let div_stroke = egui::Stroke::new(0.8_f32, c32(56, 189, 248, 55));
-    painter.line_segment([egui::pos2(mid_x, rect.top()), egui::pos2(mid_x, rect.bottom())], div_stroke);
-    painter.line_segment([egui::pos2(rect.left(), mid_y), egui::pos2(rect.right(), mid_y)], div_stroke);
-
-    // Real VEXPL File Shards (color-coded by Git Dirty / Hot / Large / File)
-    for sh in &lab.shards {
-        let r = egui::Rect::from_min_size(
-            egui::pos2(rect.left() + sh.x as f32 * cw, rect.top() + sh.y as f32 * ch),
-            egui::vec2(cw, ch),
-        );
-        painter.rect_filled(r.shrink(cw * 0.22), 0.0, rgb32(sh.rgb));
-    }
-
-    // AI Sentinels in their real agent colors
-    for s in &lab.sentinels {
-        let r = egui::Rect::from_min_size(
-            egui::pos2(rect.left() + s.x as f32 * cw, rect.top() + s.y as f32 * ch),
-            egui::vec2(cw, ch),
-        );
-        let col = if s.stunned_turns > 0 {
-            c32(192, 132, 252, 255)
-        } else {
-            rgb32(s.rgb)
-        };
-        painter.rect_filled(r.shrink(0.8), 0.0, col);
-    }
-
-    // Player dot (bright Cyan / Copper core)
-    let pr = egui::Rect::from_min_size(
-        egui::pos2(
-            rect.left() + lab.player_x as f32 * cw,
-            rect.top() + lab.player_y as f32 * ch,
-        ),
-        egui::vec2(cw, ch),
-    );
-    painter.rect_filled(
-        pr.shrink(0.4),
-        0.0,
-        if lab.breach_armed {
-            c32(216, 180, 254, 255)
-        } else {
-            c32(56, 189, 248, 255)
-        },
-    );
-
-    painter.rect_stroke(
-        rect,
-        0.0,
-        egui::Stroke::new(1.0_f32, c32(214, 138, 84, 175)),
-        egui::StrokeKind::Inside,
-    );
-}
-
-/// Right Panel Command Deck for launching and monitoring NINETENTWO's 3D Third-Person Voxel Labyrinth.
-fn render_voxel_labyrinth_card(
-    ctx: &egui::Context,
-    card: &mut egui::Ui,
-    state: &mut VoxelWorldState,
-    ui: &mut UiState,
-    tree: &crate::scanner::ScannedTree,
-    cfg_dir: &Path,
-    now_secs: f64,
-) {
-    let in_3d = ui.labyrinth.active_3d_mode;
-
-    // 1. Primary 3D Adventure Launch / Exit Button
-    let launch_lbl = if in_3d {
-        "← EXIT 3D LABYRINTH (Esc)"
-    } else {
-        "▸ ENTER 3D LABYRINTH"
-    };
-    let launch_btn = egui::Button::new(
-        egui::RichText::new(launch_lbl)
-            .monospace()
-            .strong()
-            .size(11.0)
-            .color(if in_3d {
-                c32(248, 250, 252, 255)
-            } else {
-                c32(254, 232, 210, 255)
-            }),
-    )
-    .min_size(egui::vec2(card.available_width().max(140.0), 28.0))
-    .fill(if in_3d {
-        c32(18, 48, 68, 235)
-    } else {
-        c32(94, 48, 18, 235)
-    })
-    .stroke(egui::Stroke::new(
-        1.2_f32,
-        if in_3d {
-            c32(56, 189, 248, 220)
-        } else {
-            c32(228, 154, 98, 230)
-        },
-    ));
-    if card
-        .add(launch_btn)
-        .on_hover_text(
-            "Launch the full 3D third-person metallic copper labyrinth directly inside VEXPL's 3D viewport (your file workspace stays preserved and restores instantly on Esc).",
-        )
-        .clicked()
-    {
-        ui.labyrinth.active_3d_mode = !ui.labyrinth.active_3d_mode;
-        state.labyrinth_3d_active = ui.labyrinth.active_3d_mode;
-    }
-
-    card.add_space(5.0);
-
-    // 2. Live Stats & Ammo
-    card.horizontal(|h| {
-        h.label(
-            egui::RichText::new(format!("FL {:02}", ui.labyrinth.floor))
-                .monospace()
-                .strong()
-                .size(10.0)
-                .color(c32(214, 138, 84, 255)),
-        );
-        h.label(
-            egui::RichText::new(format!("SCORE {}", ui.labyrinth.score))
-                .monospace()
-                .size(9.5)
-                .color(c32(127, 227, 181, 255)),
-        );
-        h.with_layout(egui::Layout::right_to_left(egui::Align::Center), |r| {
-            if r.small_button("↻ New")
-                .on_hover_text("Generate a fresh random 19x15 3D copper labyrinth from Floor 01")
-                .clicked()
-            {
-                let roster = current_agent_roster(ui);
-                let salt = (now_secs * 10000.0) as u64 ^ (ui.labyrinth.moves as u64).wrapping_mul(31);
-                let ws = tree.root().name.clone();
-                ui.labyrinth.start_new_run(&ws, salt, &roster);
-            }
-            if r.small_button("? Guide")
-                .on_hover_text("Show How to Play instructions inside 3D Labyrinth (H)")
-                .clicked()
-            {
-                ui.labyrinth.active_3d_mode = true;
-                state.labyrinth_3d_active = true;
-                ui.labyrinth.show_help = true;
-            }
-            r.label(
-                egui::RichText::new(format!("BEST FL {:02}", ui.labyrinth.best_floor))
-                    .monospace()
-                    .size(9.0)
-                    .color(c32(148, 163, 184, 255)),
-            );
-        });
-    });
-
-    card.horizontal_wrapped(|h| {
-        h.spacing_mut().item_spacing = egui::vec2(4.0, 2.0);
-        for mode in [
-            LabyrinthPaceMode::Hybrid,
-            LabyrinthPaceMode::LiveAiOnly,
-            LabyrinthPaceMode::SoloTurnBased,
-        ] {
-            let active = ui.labyrinth.pace_mode == mode;
-            if h.selectable_label(active, egui::RichText::new(mode.label()).monospace().size(9.2))
-                .clicked()
-                && !active
-            {
-                ui.labyrinth.pace_mode = mode;
-                ui.labyrinth.save(cfg_dir);
-            }
-        }
-        h.add_space(4.0);
-        let mut pips = String::from("AMMO ");
-        for i in 0..MAX_AMMO {
-            pips.push(if i < ui.labyrinth.ammo { '■' } else { '□' });
-        }
-        h.label(
-            egui::RichText::new(pips)
-                .monospace()
-                .strong()
-                .size(9.4)
-                .color(if ui.labyrinth.ammo > 0 {
-                    c32(251, 191, 36, 255)
-                } else {
-                    c32(100, 116, 139, 255)
-                }),
-        )
-        .on_hover_text(format!(
-            "Earned Breach Ammo ({}/{MAX_AMMO}) · Capacitor {}/{CAPACITOR_STEPS}",
-            ui.labyrinth.ammo, ui.labyrinth.capacitor
-        ));
-    });
-
-    card.add_space(4.0);
-    card.label(
-        egui::RichText::new(&ui.labyrinth.status_line)
-            .monospace()
-            .size(9.2)
-            .color(if ui.labyrinth.game_over {
-                c32(248, 113, 113, 255)
-            } else {
-                c32(180, 195, 215, 255)
-            }),
-    );
-    card.label(
-        egui::RichText::new("WASD/Arrows: Move · Shift+WASD or Z/X: Turn · Drag: Orbit · Space/R-Click: Breach · Esc: Exit")
-            .size(9.0)
-            .color(c32(120, 140, 168, 255)),
-    );
-
-    // 3. Dedicated Non-Game NINETENTWO Signature & Link Footer
-    card.add_space(5.0);
-    card.separator();
-    card.horizontal(|h| {
-        let (emblem_rect, _) = h.allocate_exact_size(egui::vec2(13.0, 18.0), egui::Sense::hover());
-        paint_ninetentwo_voxel_glyph(h.painter(), emblem_rect, false, now_secs);
-        h.label(
-            egui::RichText::new("NINETENTWO")
-                .monospace()
-                .strong()
-                .size(9.5)
-                .color(c32(214, 138, 84, 255)),
-        );
-        h.with_layout(egui::Layout::right_to_left(egui::Align::Center), |r| {
-            if r.add(
-                egui::Button::new(
-                    egui::RichText::new("anticontainmentsystem.com")
-                        .monospace()
-                        .size(9.2)
-                        .color(c32(56, 189, 248, 255)),
-                )
-                .frame(false),
-            )
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text("Open https://anticontainmentsystem.com in your browser")
-            .clicked()
-            {
-                ctx.open_url(egui::OpenUrl::new_tab("https://anticontainmentsystem.com"));
-                state.status_toast = Some((
-                    "Opened anticontainmentsystem.com".to_string(),
-                    now_secs,
-                    false,
-                ));
-            }
-        });
-    });
-}
-
-/// Floating 3D Adventure HUD strip + Tactical Corner Radar rendered cleanly over the 3D viewport
-/// while NINETENTWO's 3D Third-Person Voxel Labyrinth is active.
-pub(super) fn render_labyrinth_3d_hud_overlay(
-    ctx: &egui::Context,
-    platform: &PlatformHandle,
-    state: &mut VoxelWorldState,
-    ui: &mut UiState,
-    tree: &crate::scanner::ScannedTree,
-    now_secs: f64,
-) {
-    if !ui.labyrinth.active_3d_mode
-        || !ui
-            .widgets
-            .is_optional_installed(OptionalWidgetKind::VoxelLabyrinth)
-    {
-        return;
-    }
-    let cfg_dir = platform.0.config_dir();
-
-    // 0. Live 3D-Projected VEXPL World Tags (Barriers with exact wait steps, Real File Shards,
-    //    AI Sentinels with touched filenames/stuns, Workspace Folder Sectors & Exit!)
-    //    Painted on a non-interactive layer so mouse orbit/clicks pass straight through!
-    {
-        let painter = ctx.layer_painter(egui::LayerId::new(
-            egui::Order::Middle,
-            egui::Id::new("labyrinth_3d_world_labels"),
-        ));
-        for lbl in &ui.labyrinth.projected_labels {
-            let [r, g, b] = lbl.rgb;
-            let accent = c32(r, g, b, 245);
-            let is_sector = lbl.kind == crate::labyrinth::ProjectedLabKind::Sector;
-            let is_barrier = lbl.kind == crate::labyrinth::ProjectedLabKind::Barrier;
-            let title_size = if is_barrier { 10.5 } else if is_sector { 9.2 } else { 9.6 };
-            let sub_size = if is_barrier { 8.8 } else { 8.4 };
-
-            let title_galley = painter.layout_no_wrap(
-                truncate_str(&lbl.title, 26),
-                egui::FontId::monospace(title_size),
-                if is_barrier {
-                    c32(254, 243, 199, 255)
-                } else {
-                    accent
-                },
-            );
-            let sub_galley = if lbl.subtitle.is_empty() {
-                None
-            } else {
-                Some(painter.layout_no_wrap(
-                    truncate_str(&lbl.subtitle, 28),
-                    egui::FontId::monospace(sub_size),
-                    c32(203, 213, 225, if is_sector { 195 } else { 235 }),
-                ))
-            };
-            let w = title_galley
-                .size()
-                .x
-                .max(sub_galley.as_ref().map(|g| g.size().x).unwrap_or(0.0))
-                + 10.0;
-            let h = title_galley.size().y
-                + sub_galley.as_ref().map(|g| g.size().y + 1.0).unwrap_or(0.0)
-                + 6.0;
-            let center = egui::pos2(lbl.screen_pos[0], lbl.screen_pos[1]);
-            let box_rect = egui::Rect::from_center_size(center, egui::vec2(w, h));
-
-            let bg_alpha = if is_sector { 155 } else if is_barrier { 235 } else { 205 };
-            let fill = if is_barrier {
-                c32(48, 28, 6, bg_alpha)
-            } else {
-                c32(8, 13, 24, bg_alpha)
-            };
-            painter.rect_filled(box_rect, 0.0, fill);
-            painter.rect_stroke(
-                box_rect,
-                0.0,
-                egui::Stroke::new(
-                    if is_barrier { 1.3_f32 } else { 0.9_f32 },
-                    c32(r, g, b, if is_sector { 125 } else { 210 }),
-                ),
-                egui::StrokeKind::Inside,
-            );
-            let t_pos = egui::pos2(
-                box_rect.center().x - title_galley.size().x * 0.5,
-                box_rect.top() + 3.0,
-            );
-            let t_h = title_galley.size().y;
-            painter.galley(t_pos, title_galley, accent);
-            if let Some(sg) = sub_galley {
-                let s_pos = egui::pos2(
-                    box_rect.center().x - sg.size().x * 0.5,
-                    box_rect.top() + 4.0 + t_h,
-                );
-                painter.galley(s_pos, sg, c32(203, 213, 225, 235));
-            }
-        }
-    }
-
-    // 1. Sleek Compact Top-Center 3D Adventure HUD Bar (strictly centered inside the open 3D viewport!)
-    let left_inset = if ui.drawer_open {
-        ui.left_panel_width
-    } else {
-        0.0
-    };
-    let right_inset = if ui.right_panel_open {
-        ui.right_panel_width
-    } else {
-        0.0
-    };
-    let vp_center_offset_x = (left_inset - right_inset) * 0.5;
-    let open_vp_w = (ctx.screen_rect().width() - left_inset - right_inset - 32.0).max(420.0);
-
-    egui::Area::new(egui::Id::new("labyrinth_3d_top_hud"))
-        .anchor(egui::Align2::CENTER_TOP, [vp_center_offset_x, 74.0])
-        .order(egui::Order::Foreground)
-        .show(ctx, |area| {
-            egui::Frame::NONE
-                .fill(c32(8, 13, 24, 232))
-                .stroke(egui::Stroke::new(1.2_f32, c32(214, 138, 84, 195)))
-                .corner_radius(egui::CornerRadius::ZERO)
-                .inner_margin(egui::Margin::symmetric(9, 5))
-                .show(area, |hud| {
-                    hud.set_max_width(open_vp_w.min(620.0));
-                    hud.spacing_mut().item_spacing = egui::vec2(5.0, 2.0);
-                    hud.horizontal(|h| {
-                        let (em_rect, _) =
-                            h.allocate_exact_size(egui::vec2(12.0, 17.0), egui::Sense::hover());
-                        paint_ninetentwo_voxel_glyph(
-                            h.painter(),
-                            em_rect,
-                            ui.labyrinth.breach_armed,
-                            now_secs,
-                        );
-                        h.label(
-                            egui::RichText::new("LABYRINTH")
-                                .monospace()
-                                .strong()
-                                .size(10.0)
-                                .color(c32(236, 170, 118, 255)),
-                        )
-                        .on_hover_text("NINETENTWO's Voxel Labyrinth");
-                        h.separator();
-                        h.label(
-                            egui::RichText::new(format!("FL {:02}", ui.labyrinth.floor))
-                                .monospace()
-                                .strong()
-                                .size(9.8)
-                                .color(c32(56, 189, 248, 255)),
-                        );
-                        h.label(
-                            egui::RichText::new(format!("{}", ui.labyrinth.score))
-                                .monospace()
-                                .size(9.5)
-                                .color(c32(127, 227, 181, 255)),
-                        )
-                        .on_hover_text("Score");
-                        if ui.labyrinth.combo >= 2 {
-                            h.label(
-                                egui::RichText::new(format!("x{}", ui.labyrinth.combo.min(4)))
-                                    .monospace()
-                                    .strong()
-                                    .size(9.2)
-                                    .color(c32(244, 114, 182, 255)),
-                            )
-                            .on_hover_text("Active Annoyance Purge Combo Multiplier");
-                        }
-                        if ui.labyrinth.shield_active {
-                            h.label(
-                                egui::RichText::new("AEGIS")
-                                    .monospace()
-                                    .strong()
-                                    .size(9.0)
-                                    .color(c32(236, 170, 118, 255)),
-                            )
-                            .on_hover_text("Copper Aegis Shield active (earned from VEXPL Git commit) — deflects 1 Sentinel hit");
-                        }
-                        h.separator();
-                        let mut pips = String::new();
-                        for i in 0..MAX_AMMO {
-                            pips.push(if i < ui.labyrinth.ammo { '■' } else { '□' });
-                        }
-                        h.label(
-                            egui::RichText::new(pips)
-                                .monospace()
-                                .strong()
-                                .size(9.8)
-                                .color(if ui.labyrinth.ammo > 0 {
-                                    c32(251, 191, 36, 255)
-                                } else {
-                                    c32(100, 116, 139, 255)
-                                }),
-                        )
-                        .on_hover_text(format!("Breach Ammo ({}/{MAX_AMMO})", ui.labyrinth.ammo));
-                        let can_b = ui.labyrinth.ammo > 0 && !ui.labyrinth.game_over;
-                        let armed = ui.labyrinth.breach_armed;
-                        if h.add_enabled(
-                            can_b,
-                            egui::Button::new(
-                                egui::RichText::new(if armed { "ARMED" } else { "BREACH" })
-                                    .monospace()
-                                    .strong()
-                                    .size(9.0)
-                                    .color(c32(248, 250, 252, 255)),
-                            )
-                            .small()
-                            .fill(if armed {
-                                c32(108, 42, 168, 240)
-                            } else {
-                                c32(34, 24, 62, 225)
-                            })
-                            .stroke(egui::Stroke::new(1.0_f32, c32(192, 132, 252, 200))),
-                        )
-                        .on_hover_text("Fire Breach / EMP (Space or Right-Click)")
-                        .clicked()
-                        {
-                            let facing = ui.labyrinth.facing;
-                            if !ui.labyrinth.fire_breach(facing, now_secs) {
-                                ui.labyrinth.breach_armed = !ui.labyrinth.breach_armed;
-                            }
-                        }
-                        if h.add_enabled(
-                            !ui.labyrinth.game_over,
-                            egui::Button::new(
-                                egui::RichText::new("WAIT [F]")
-                                    .monospace()
-                                    .strong()
-                                    .size(9.0)
-                                    .color(c32(254, 243, 199, 255)),
-                            )
-                            .small()
-                            .fill(c32(48, 34, 14, 225))
-                            .stroke(egui::Stroke::new(1.0_f32, c32(251, 191, 36, 175))),
-                        )
-                        .on_hover_text("Wait 1 step in place (F) — ticks Amber Barrier countdowns & Sentinel stuns")
-                        .clicked()
-                        {
-                            ui.labyrinth.wait_step(&cfg_dir);
-                        }
-                        if let Some((bcnt, min_t)) = ui.labyrinth.barrier_summary() {
-                            let s = if min_t == 1 { "" } else { "s" };
-                            h.label(
-                                egui::RichText::new(format!("B:{bcnt} ({min_t}t)"))
-                                    .monospace()
-                                    .strong()
-                                    .size(9.0)
-                                    .color(c32(251, 191, 36, 255)),
-                            )
-                            .on_hover_text(format!(
-                                "{bcnt} AI Barrier(s) active — nearest clears in {min_t} step{s} (press F to wait or Space to Breach)"
-                            ));
-                        }
-                        h.separator();
-                        if h.small_button(if ui.labyrinth.show_vexpl_dock { "VEXPL ●" } else { "VEXPL ○" })
-                            .on_hover_text("Toggle Live VEXPL Link panel")
-                            .clicked()
-                        {
-                            ui.labyrinth.show_vexpl_dock = !ui.labyrinth.show_vexpl_dock;
-                        }
-                        if h.small_button("?")
-                            .on_hover_text("Toggle How to Play instructions (H)")
-                            .clicked()
-                        {
-                            ui.labyrinth.show_help = !ui.labyrinth.show_help;
-                        }
-                        if h.small_button("↻")
-                            .on_hover_text("New Labyrinth Run")
-                            .clicked()
-                        {
-                            let roster = current_agent_roster(ui);
-                            let salt = (now_secs * 10000.0) as u64
-                                ^ (ui.labyrinth.moves as u64).wrapping_mul(31);
-                            let ws = tree.root().name.clone();
-                            ui.labyrinth.start_new_run(&ws, salt, &roster);
-                        }
-                        if h.add(
-                            egui::Button::new(
-                                egui::RichText::new("← Esc")
-                                    .monospace()
-                                    .size(9.0)
-                                    .color(c32(226, 232, 240, 255)),
-                            )
-                            .small()
-                            .fill(c32(24, 38, 58, 230))
-                            .stroke(egui::Stroke::new(1.0_f32, c32(56, 189, 248, 160))),
-                        )
-                        .on_hover_text("Exit back to VEXPL (Esc)")
-                        .clicked()
-                        {
-                            ui.labyrinth.active_3d_mode = false;
-                            state.labyrinth_3d_active = false;
-                        }
-                    });
-                    hud.add_space(2.0);
-                    hud.horizontal(|h| {
-                        // Live VEXPL Context Feed (Workspace, Current Folder Zone, Active 3D VIEW, Git)
-                        if let Some(sec) = ui
-                            .labyrinth
-                            .sector_at(ui.labyrinth.player_x, ui.labyrinth.player_y)
-                        {
-                            let [br, bg, bb] = sec.biome.rgb();
-                            h.label(
-                                egui::RichText::new(format!(
-                                    "{}/ [{}·{}]",
-                                    truncate_str(&sec.name, 12),
-                                    sec.biome.tag(),
-                                    sec.biome.perk_short()
-                                ))
-                                .monospace()
-                                .strong()
-                                .size(8.8)
-                                .color(c32(br, bg, bb, 250)),
-                            )
-                            .on_hover_text(format!(
-                                "Real VEXPL Folder Biome: {} ({})",
-                                sec.biome.tag(),
-                                sec.biome.perk_short()
-                            ));
-                        } else if !ui.labyrinth.vexpl_sector_label.is_empty() {
-                            h.label(
-                                egui::RichText::new(format!(
-                                    "SECTOR:{}",
-                                    truncate_str(&ui.labyrinth.vexpl_sector_label, 16)
-                                ))
-                                .monospace()
-                                .size(8.8)
-                                .color(c32(56, 189, 248, 235)),
-                            );
-                        }
-                        h.label(
-                            egui::RichText::new(format!("VIEW:{}", ui.labyrinth.vexpl_overlay_tag))
-                                .monospace()
-                                .size(8.8)
-                                .color(c32(192, 132, 252, 235)),
-                        );
-                        if !ui.labyrinth.vexpl_git_branch.is_empty() {
-                            h.label(
-                                egui::RichText::new(format!(
-                                    "git:{}({})",
-                                    truncate_str(&ui.labyrinth.vexpl_git_branch, 10),
-                                    ui.labyrinth.vexpl_git_dirty
-                                ))
-                                .monospace()
-                                .size(8.8)
-                                .color(if ui.labyrinth.vexpl_git_dirty > 0 {
-                                    c32(251, 191, 36, 235)
-                                } else {
-                                    c32(127, 227, 181, 235)
-                                }),
-                            );
-                        }
-                        h.separator();
-                        h.label(
-                            egui::RichText::new(truncate_str(&ui.labyrinth.status_line, 44))
-                                .monospace()
-                                .size(8.8)
-                                .color(if ui.labyrinth.game_over {
-                                    c32(248, 113, 113, 255)
-                                } else if ui.labyrinth.breach_armed {
-                                    c32(216, 180, 254, 255)
-                                } else {
-                                    c32(203, 213, 225, 255)
-                                }),
-                        );
-                    });
-                });
-        });
-
-    // 2. Bottom-Left Tactical Radar (anchored cleanly ABOVE the bottom control strip; freely draggable!)
-    let radar_x = if ui.drawer_open {
-        ui.left_panel_width + 16.0
-    } else {
-        16.0
-    };
-    let screen = ctx.screen_rect();
-    let mut radar_area =
-        egui::Area::new(egui::Id::new("labyrinth_3d_corner_radar")).order(egui::Order::Foreground);
-    if let Some([rx, ry]) = ui.labyrinth.radar_pos {
-        let clamped_x = rx.clamp(
-            screen.left() + 8.0,
-            (screen.right() - 190.0).max(screen.left() + 8.0),
-        );
-        let clamped_y = ry.clamp(
-            screen.top() + 56.0,
-            (screen.bottom() - 170.0).max(screen.top() + 56.0),
-        );
-        ui.labyrinth.radar_pos = Some([clamped_x, clamped_y]);
-        radar_area = radar_area.fixed_pos(egui::pos2(clamped_x, clamped_y));
-    } else {
-        radar_area = radar_area.anchor(egui::Align2::LEFT_BOTTOM, [radar_x, -50.0]);
-    }
-    let mut radar_drag_delta = egui::Vec2::ZERO;
-    let mut reset_radar_pos = false;
-    let area_resp = radar_area.show(ctx, |area| {
-        egui::Frame::NONE
-            .fill(c32(8, 13, 24, 232))
-            .stroke(egui::Stroke::new(1.0_f32, c32(214, 138, 84, 180)))
-            .corner_radius(egui::CornerRadius::ZERO)
-            .inner_margin(egui::Margin::same(6))
-            .show(area, |box_ui| {
-                box_ui.horizontal(|h| {
-                    let drag_lbl = h.add(
-                        egui::Label::new(
-                            egui::RichText::new("⋮⋮ TACTICAL RADAR")
-                                .monospace()
-                                .strong()
-                                .size(8.8)
-                                .color(c32(214, 138, 84, 255)),
-                        )
-                        .sense(egui::Sense::drag()),
-                    );
-                    if drag_lbl.hovered() || drag_lbl.dragged() {
-                        ctx.set_cursor_icon(egui::CursorIcon::Grab);
-                    }
-                    if drag_lbl.dragged() {
-                        radar_drag_delta += drag_lbl.drag_delta();
-                    }
-                    drag_lbl.on_hover_text("Drag anywhere to reposition Tactical Radar");
-                    h.label(
-                        egui::RichText::new(format!("· {}", ui.labyrinth.pace_mode.label()))
-                            .monospace()
-                            .size(8.6)
-                            .color(c32(148, 163, 184, 255)),
-                    );
-                    if ui.labyrinth.radar_pos.is_some()
-                        && h.small_button("↺")
-                            .on_hover_text("Snap Tactical Radar back to bottom-left")
-                            .clicked()
-                    {
-                        reset_radar_pos = true;
-                    }
-                });
-                box_ui.add_space(3.0);
-                let (rrect, map_resp) =
-                    box_ui.allocate_exact_size(egui::vec2(171.0, 135.0), egui::Sense::drag());
-                if map_resp.hovered() || map_resp.dragged() {
-                    ctx.set_cursor_icon(egui::CursorIcon::Grab);
-                }
-                if map_resp.dragged() {
-                    radar_drag_delta += map_resp.drag_delta();
-                }
-                paint_labyrinth_mini_radar(box_ui.painter(), rrect, &ui.labyrinth, now_secs);
-            });
-    });
-    if reset_radar_pos {
-        ui.labyrinth.radar_pos = None;
-    } else if radar_drag_delta != egui::Vec2::ZERO {
-        let cur = area_resp.response.rect.min;
-        let nx = (cur.x + radar_drag_delta.x).clamp(
-            screen.left() + 8.0,
-            (screen.right() - 190.0).max(screen.left() + 8.0),
-        );
-        let ny = (cur.y + radar_drag_delta.y).clamp(
-            screen.top() + 56.0,
-            (screen.bottom() - 170.0).max(screen.top() + 56.0),
-        );
-        ui.labyrinth.radar_pos = Some([nx, ny]);
-    }
-
-    // 2a. Live VEXPL Link Telemetry & Workspace Mirror Dock (Top-Right, strictly read-only!)
-    if ui.labyrinth.show_vexpl_dock {
-        let right_off_x = if ui.right_panel_open {
-            -(ui.right_panel_width + 16.0)
-        } else {
-            -16.0
-        };
-        egui::Area::new(egui::Id::new("labyrinth_3d_vexpl_link_dock"))
-            .anchor(egui::Align2::RIGHT_TOP, [right_off_x, 142.0])
-            .order(egui::Order::Foreground)
-            .show(ctx, |area| {
-                egui::Frame::NONE
-                    .fill(c32(8, 13, 24, 228))
-                    .stroke(egui::Stroke::new(1.0_f32, c32(56, 189, 248, 165)))
-                    .corner_radius(egui::CornerRadius::ZERO)
-                    .inner_margin(egui::Margin::same(8))
-                    .show(area, |dock| {
-                        dock.set_width(246.0);
-                        dock.horizontal(|h| {
-                            h.label(
-                                egui::RichText::new("LIVE VEXPL LINK")
-                                    .monospace()
-                                    .strong()
-                                    .size(9.4)
-                                    .color(c32(56, 189, 248, 255)),
-                            );
-                            h.with_layout(egui::Layout::right_to_left(egui::Align::Center), |r| {
-                                if r.small_button("×").clicked() {
-                                    ui.labyrinth.show_vexpl_dock = false;
-                                }
-                                r.label(
-                                    egui::RichText::new(format!("VIEW:{}", ui.labyrinth.vexpl_overlay_tag))
-                                        .monospace()
-                                        .size(8.8)
-                                        .color(c32(192, 132, 252, 240)),
-                                );
-                            });
-                        });
-                        dock.separator();
-
-                        // Workspace & Current Quadrant Zone
-                        if !ui.labyrinth.vexpl_sector_label.is_empty() {
-                            dock.label(
-                                egui::RichText::new(format!(
-                                    "WS: {}",
-                                    truncate_str(&ui.labyrinth.vexpl_sector_label, 30)
-                                ))
-                                .monospace()
-                                .size(8.8)
-                                .color(c32(215, 224, 238, 255)),
-                            );
-                        }
-                        if let Some(sec) = ui
-                            .labyrinth
-                            .sector_at(ui.labyrinth.player_x, ui.labyrinth.player_y)
-                        {
-                            let [br, bg, bb] = sec.biome.rgb();
-                            dock.label(
-                                egui::RichText::new(format!(
-                                    "IN: {}/ ({}f · {})",
-                                    truncate_str(&sec.name, 15),
-                                    sec.file_count,
-                                    crate::labyrinth::format_short_bytes(sec.total_bytes),
-                                ))
-                                .monospace()
-                                .size(8.6)
-                                .color(c32(br, bg, bb, 250)),
-                            );
-                            dock.label(
-                                egui::RichText::new(format!(
-                                    "BIOME: {} · {}",
-                                    sec.biome.tag(),
-                                    sec.biome.perk_short()
-                                ))
-                                .monospace()
-                                .strong()
-                                .size(8.4)
-                                .color(c32(br, bg, bb, 235)),
-                            );
-                        }
-
-                        // Real Live Workspace Annoyances currently haunting this floor!
-                        if !ui.labyrinth.sentinels.is_empty() {
-                            dock.add_space(3.0);
-                            dock.label(
-                                egui::RichText::new(format!(
-                                    "WORKSPACE ANNOYANCES ({})",
-                                    ui.labyrinth.sentinels.len()
-                                ))
-                                .monospace()
-                                .strong()
-                                .size(8.3)
-                                .color(c32(248, 113, 113, 240)),
-                            );
-                            for s in ui.labyrinth.sentinels.iter().take(4) {
-                                dock.horizontal(|row| {
-                                    row.spacing_mut().item_spacing.x = 4.0;
-                                    row.label(
-                                        egui::RichText::new(format!("[{}]", s.callsign))
-                                            .monospace()
-                                            .strong()
-                                            .size(8.2)
-                                            .color(rgb32(s.rgb)),
-                                    );
-                                    let detail = if s.stunned_turns > 0 {
-                                        format!("STUNNED {}t (hit to purge!)", s.stunned_turns)
-                                    } else {
-                                        truncate_str(&s.last_file, 22)
-                                    };
-                                    row.label(
-                                        egui::RichText::new(detail)
-                                            .monospace()
-                                            .size(8.2)
-                                            .color(c32(203, 213, 225, 235)),
-                                    );
-                                });
-                            }
-                        }
-
-                        // Live Active 3D VIEW Gameplay Effect
-                        let rule_txt = match ui.labyrinth.vexpl_overlay_tag.as_str() {
-                            "Git" => "GIT RULE: Dirty file shards +25 · Commit = Aegis",
-                            "Heat" => "HEAT RULE: Hot file shards +25 · Thermal seams",
-                            "Size" => "SIZE RULE: Heavy file shards +25 · Cyan pipes",
-                            _ => "STD RULE: Real files = Shards · AI edits = Barriers",
-                        };
-                        dock.label(
-                            egui::RichText::new(rule_txt)
-                                .monospace()
-                                .size(8.3)
-                                .color(c32(148, 163, 184, 240)),
-                        );
-
-                        // Active Barriers Countdown Summary
-                        if let Some((bcnt, min_t)) = ui.labyrinth.barrier_summary() {
-                            let s = if min_t == 1 { "" } else { "s" };
-                            dock.add_space(3.0);
-                            dock.label(
-                                egui::RichText::new(format!(
-                                    "WAIT: {bcnt} barrier{} · clears in {min_t} step{s} (F)",
-                                    if bcnt == 1 { "" } else { "s" }
-                                ))
-                                .monospace()
-                                .strong()
-                                .size(8.8)
-                                .color(c32(251, 191, 36, 255)),
-                            );
-                        }
-
-                        if ui.labyrinth.vexpl_watchdog_alerts > 0 {
-                            dock.label(
-                                egui::RichText::new(format!(
-                                    "WATCHDOG ALERTS: {}",
-                                    ui.labyrinth.vexpl_watchdog_alerts
-                                ))
-                                .monospace()
-                                .size(8.5)
-                                .color(c32(251, 191, 36, 235)),
-                            );
-                        }
-
-                        dock.add_space(4.0);
-                        dock.separator();
-                        dock.label(
-                            egui::RichText::new("LIVE VEXPL -> LABYRINTH FEED")
-                                .monospace()
-                                .strong()
-                                .size(8.4)
-                                .color(c32(214, 138, 84, 245)),
-                        );
-                        if ui.labyrinth.vexpl_feed.is_empty() {
-                            let agents_str = if ui.registered_agents.is_empty() {
-                                "Watching disk & Git events".to_string()
-                            } else {
-                                let names: Vec<String> = ui
-                                    .registered_agents
-                                    .iter()
-                                    .take(3)
-                                    .map(|a| a.name.clone())
-                                    .collect();
-                                format!("Linked: {}", names.join(", "))
-                            };
-                            dock.label(
-                                egui::RichText::new(truncate_str(&agents_str, 34))
-                                    .monospace()
-                                    .size(8.3)
-                                    .color(c32(148, 163, 184, 225)),
-                            );
-                        } else {
-                            for item in ui.labyrinth.vexpl_feed.iter().take(5) {
-                                dock.horizontal(|row| {
-                                    row.spacing_mut().item_spacing.x = 4.0;
-                                    row.label(
-                                        egui::RichText::new(format!("[{}]", item.tag))
-                                            .monospace()
-                                            .strong()
-                                            .size(8.3)
-                                            .color(rgb32(item.rgb)),
-                                    );
-                                    row.label(
-                                        egui::RichText::new(truncate_str(&item.text, 27))
-                                            .monospace()
-                                            .size(8.3)
-                                            .color(c32(203, 213, 225, 240)),
-                                    );
-                                });
-                            }
-                        }
-                    });
-            });
-    }
-
-    // 2b. Compact Single-Line Bottom Control Strip (centered inside the open 3D viewport, always on top!)
-    egui::Area::new(egui::Id::new("labyrinth_3d_bottom_controls"))
-        .anchor(egui::Align2::CENTER_BOTTOM, [vp_center_offset_x, -12.0])
-        .order(egui::Order::Foreground)
-        .show(ctx, |area| {
-            egui::Frame::NONE
-                .fill(c32(8, 13, 24, 232))
-                .stroke(egui::Stroke::new(1.0_f32, c32(214, 138, 84, 145)))
-                .corner_radius(egui::CornerRadius::ZERO)
-                .inner_margin(egui::Margin::symmetric(9, 5))
-                .show(area, |bar| {
-                    bar.set_max_width(open_vp_w);
-                    bar.label(
-                        egui::RichText::new(
-                            "WASD: Move · Shift+WASD / Z X: Turn · F: Wait · Drag/QE: Orbit · Space: Breach · H: Guide · Esc: Exit",
-                        )
-                        .monospace()
-                        .size(8.8)
-                        .color(c32(205, 218, 236, 250)),
-                    );
-                });
-        });
-
-    // 2c. How to Play Instructions Overlay (Order::Tooltip -> strictly ABOVE all other modal windows!)
-    if ui.labyrinth.show_help && !ui.labyrinth.game_over {
-        egui::Area::new(egui::Id::new("labyrinth_3d_help_guide"))
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 12.0])
-            .order(egui::Order::Tooltip)
-            .show(ctx, |area| {
-                egui::Frame::NONE
-                    .fill(c32(9, 14, 24, 248))
-                    .stroke(egui::Stroke::new(1.4_f32, c32(214, 138, 84, 225)))
-                    .corner_radius(egui::CornerRadius::ZERO)
-                    .inner_margin(egui::Margin::same(16))
-                    .show(area, |g| {
-                        g.set_width(510.0);
-                        g.horizontal(|h| {
-                            let (er, _) =
-                                h.allocate_exact_size(egui::vec2(14.0, 20.0), egui::Sense::hover());
-                            paint_ninetentwo_voxel_glyph(h.painter(), er, false, now_secs);
-                            h.label(
-                                egui::RichText::new("HOW TO PLAY — NINETENTWO'S VOXEL LABYRINTH")
-                                    .monospace()
-                                    .strong()
-                                    .size(12.0)
-                                    .color(c32(236, 170, 118, 255)),
-                            );
-                            h.with_layout(egui::Layout::right_to_left(egui::Align::Center), |r| {
-                                if r.small_button("×").clicked() {
-                                    ui.labyrinth.show_help = false;
-                                    ui.labyrinth.save(&cfg_dir);
-                                }
-                            });
-                        });
-                        g.add_space(6.0);
-                        g.label(
-                            egui::RichText::new(
-                                "Navigate your copper character through the procedural 3D labyrinth to the glowing Emerald Voxel Portal while evading AI Sentinels driven by live VEXPL activity.",
-                            )
-                            .size(10.8)
-                            .color(c32(215, 224, 238, 255)),
-                        );
-                        g.add_space(8.0);
-                        g.separator();
-                        g.add_space(6.0);
-
-                        g.label(
-                            egui::RichText::new("CONTROLS")
-                                .monospace()
-                                .strong()
-                                .size(9.8)
-                                .color(c32(56, 189, 248, 255)),
-                        );
-                        g.add_space(3.0);
-                        for (k, desc) in [
-                            ("W A S D  /  Arrows", "Move down corridors (tap or hold, relative to camera)"),
-                            ("Shift+WASD  /  Z X", "Turn character in place without moving (aim Breach)"),
-                            ("F  (or WAIT button)", "Wait 1 step in place — ticks down Amber Barrier steps"),
-                            ("Mouse Drag  /  Q E", "Orbit 3rd-person camera around your character (yaw & pitch)"),
-                            ("Mouse Scroll  /  R", "Zoom camera in & out  ·  R resets camera angle"),
-                            ("Space  /  Right-Click", "Fire Breach / EMP (uses 1 earned Ammo charge)"),
-                            ("H  /  Esc", "Toggle this Guide  ·  Exit back to VEXPL file explorer"),
-                        ] {
-                            g.horizontal(|r| {
-                                r.label(
-                                    egui::RichText::new(format!("{k:<22}"))
-                                        .monospace()
-                                        .strong()
-                                        .size(9.6)
-                                        .color(c32(248, 250, 252, 255)),
-                                );
-                                r.label(
-                                    egui::RichText::new(desc)
-                                        .size(10.0)
-                                        .color(c32(180, 195, 215, 255)),
-                                );
-                            });
-                        }
-
-                        g.add_space(8.0);
-                        g.label(
-                            egui::RichText::new("WORLD OBJECTS & EARNED AMMO")
-                                .monospace()
-                                .strong()
-                                .size(9.8)
-                                .color(c32(251, 191, 36, 255)),
-                        );
-                        g.add_space(3.0);
-                        for (col, title, desc) in [
-                            (
-                                c32(251, 191, 36, 255),
-                                "Spinning Amber Cubes (Shards)",
-                                "Walk over them to earn +1 Breach Ammo (max 5). Navigating folders in VEXPL also charges ammo.",
-                            ),
-                            (
-                                c32(214, 138, 84, 255),
-                                "Live VEXPL Workspace Annoyance Enemies",
-                                "Hollow copper Sentinels embody real workspace issues ([DIRTY] Drift, [BLOAT] 2-HP Storage Hog, [ALERT] Watchdog, [AI] Thrash, [DUP] Mirror Clone, [LINK] Wall-Phasing Phantom, [JUNK] 1-hit Clutter). EMP hits stun & knock back; hitting a stunned enemy PURGES it for x2-x4 Combo!",
-                            ),
-                            (
-                                c32(245, 158, 11, 255),
-                                "Tall Amber Barriers & Interior Walls",
-                                "AI edits & Dirty Drift drop glowing Amber Barriers (auto-decay in 5 steps — press F to Wait, or 2x faster in DOCS biome). Use 1 Breach charge to shatter barriers or melt shortcuts through interior copper walls.",
-                            ),
-                            (
-                                c32(127, 227, 181, 255),
-                                "Folder Biomes & Emerald Voxel Portal",
-                                "Your real VEXPL subfolders become 4 live biomes (CODE: +1 EMP range · DOCS: 2x barrier decay · CONFIG: fast capacitor · VAULT: 2x score · BLOAT: cleanup bounty). Reach the Emerald Portal for +1 Ammo and the next floor.",
-                            ),
-                            (
-                                c32(56, 189, 248, 255),
-                                "Overhead Glass Pipes & VEXPL Sync",
-                                "VEXPL's active 3D VIEW (Std/Git/Size/Heat) colors the pipes; live AI events fire pulse orbs overhead. Real Git commits grant a 1-hit Copper Aegis Shield.",
-                            ),
-                        ] {
-                            g.horizontal_wrapped(|r| {
-                                r.label(egui::RichText::new("■").color(col).size(10.0));
-                                r.label(egui::RichText::new(title).strong().size(10.0).color(col));
-                                r.label(
-                                    egui::RichText::new(format!("— {desc}"))
-                                        .size(9.8)
-                                        .color(c32(190, 204, 222, 255)),
-                                );
-                            });
-                            g.add_space(2.0);
-                        }
-
-                        g.add_space(10.0);
-                        g.horizontal(|h| {
-                            if h.add(
-                                egui::Button::new(
-                                    egui::RichText::new("▸ Start Playing")
-                                        .monospace()
-                                        .strong()
-                                        .size(11.0)
-                                        .color(c32(254, 236, 218, 255)),
-                                )
-                                .min_size(egui::vec2(160.0, 28.0))
-                                .fill(c32(94, 48, 18, 240))
-                                .stroke(egui::Stroke::new(1.2_f32, c32(236, 170, 118, 240))),
-                            )
-                            .clicked()
-                            {
-                                ui.labyrinth.show_help = false;
-                                ui.labyrinth.save(&cfg_dir);
-                            }
-                            h.label(
-                                egui::RichText::new("Press H or click '? Guide' anytime to reopen")
-                                    .size(9.5)
-                                    .color(c32(148, 163, 184, 255)),
-                            );
-                        });
-                    });
-            });
-    }
-
-    // 3. Clean Centered Game-Over Banner over 3D Viewport (above other modals)
-    if ui.labyrinth.game_over {
-        egui::Area::new(egui::Id::new("labyrinth_3d_gameover"))
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .order(egui::Order::Tooltip)
-            .show(ctx, |area| {
-                egui::Frame::NONE
-                    .fill(c32(10, 14, 24, 246))
-                    .stroke(egui::Stroke::new(1.5_f32, c32(214, 138, 84, 235)))
-                    .corner_radius(egui::CornerRadius::ZERO)
-                    .inner_margin(egui::Margin::same(18))
-                    .show(area, |go| {
-                        go.vertical_centered(|v| {
-                            v.label(
-                                egui::RichText::new("CONTAINED")
-                                    .monospace()
-                                    .strong()
-                                    .size(20.0)
-                                    .color(c32(248, 113, 113, 255)),
-                            );
-                            v.add_space(4.0);
-                            v.label(
-                                egui::RichText::new(format!(
-                                    "FLOOR {:02} · SCORE {} · BEST FLOOR {:02}",
-                                    ui.labyrinth.floor, ui.labyrinth.score, ui.labyrinth.best_floor
-                                ))
-                                .monospace()
-                                .size(11.5)
-                                .color(c32(226, 232, 240, 255)),
-                            );
-                            v.add_space(10.0);
-                            v.horizontal(|h| {
-                                if h.add(
-                                    egui::Button::new("▸ Play Again (New 3D Labyrinth)")
-                                        .fill(c32(94, 48, 18, 240))
-                                        .stroke(egui::Stroke::new(1.2_f32, c32(236, 170, 118, 240))),
-                                )
-                                .clicked()
-                                {
-                                    let roster = current_agent_roster(ui);
-                                    let salt = (now_secs * 10000.0) as u64
-                                        ^ (ui.labyrinth.score as u64).wrapping_mul(17);
-                                    let ws = tree.root().name.clone();
-                                    ui.labyrinth.start_new_run(&ws, salt, &roster);
-                                }
-                                if h.button("← Exit to VEXPL").clicked() {
-                                    ui.labyrinth.active_3d_mode = false;
-                                    state.labyrinth_3d_active = false;
-                                    ui.labyrinth.save(&cfg_dir);
-                                }
-                            });
-                        });
-                    });
-            });
-    }
 }
 
 /// Modal manager for VEXPL's Widget Library, Installed Widgets, Starter Template Generator,
@@ -3904,14 +2179,14 @@ pub(super) fn render_widget_library_modal(
 
             // Tabs
             w.horizontal(|t| {
-                if t.selectable_label(ui.widget_library_tab == 0, "■ Optional Library")
+                if t.selectable_label(ui.widget_library_tab == 0, "â–  Optional Library")
                     .clicked()
                 {
                     ui.widget_library_tab = 0;
                 }
                 if t.selectable_label(
                     ui.widget_library_tab == 1,
-                    format!("■ Installed ({})", ui.widgets.total_installed_count()),
+                    format!("â–  Installed ({})", ui.widgets.total_installed_count()),
                 )
                 .clicked()
                 {
@@ -3923,7 +2198,7 @@ pub(super) fn render_widget_library_modal(
                     ui.widget_library_tab = 2;
                 }
                 t.with_layout(egui::Layout::right_to_left(egui::Align::Center), |r| {
-                    if r.small_button("↻ Reload")
+                    if r.small_button("â†» Reload")
                         .on_hover_text("Reload widget.toml files from disk")
                         .clicked()
                     {
@@ -3980,7 +2255,7 @@ fn render_library_catalog_tab(sc: &mut egui::Ui, ui: &mut UiState, cfg_dir: &Pat
             .show(sc, |card| {
                 card.horizontal(|h| {
                     h.label(
-                        egui::RichText::new(format!("■ {}", kind.name()))
+                        egui::RichText::new(format!("â–  {}", kind.name()))
                             .strong()
                             .size(12.5)
                             .color(rgb32(kind.accent_rgb())),
@@ -3993,7 +2268,7 @@ fn render_library_catalog_tab(sc: &mut egui::Ui, ui: &mut UiState, cfg_dir: &Pat
                     );
                     if installed {
                         h.label(
-                            egui::RichText::new("✓ Installed")
+                            egui::RichText::new("âœ“ Installed")
                                 .monospace()
                                 .size(9.5)
                                 .color(c32(127, 227, 181, 255)),
@@ -4133,7 +2408,7 @@ fn render_installed_widgets_tab(
                             CustomWidgetSource::LiveApi => "Live HTTP API",
                         };
                         h.label(
-                            egui::RichText::new(format!("· {} · {}", def.author, src_tag))
+                            egui::RichText::new(format!("Â· {} Â· {}", def.author, src_tag))
                                 .monospace()
                                 .size(9.5)
                                 .color(c32(148, 163, 184, 255)),
@@ -4207,7 +2482,7 @@ fn render_create_and_import_tab(
         .inner_margin(egui::Margin::same(10))
         .show(sc, |card| {
             card.label(
-                egui::RichText::new("1 · CREATE CUSTOM WIDGET TEMPLATE")
+                egui::RichText::new("1 Â· CREATE CUSTOM WIDGET TEMPLATE")
                     .monospace()
                     .size(10.5)
                     .strong()
@@ -4215,7 +2490,7 @@ fn render_create_and_import_tab(
             );
             card.label(
                 egui::RichText::new(
-                    "Generates a pre-styled widget folder (widget.toml, README.md, and live-push examples) matching VEXPL's 90° HUD so you can customize or share it.",
+                    "Generates a pre-styled widget folder (widget.toml, README.md, and live-push examples) matching VEXPL's 90Â° HUD so you can customize or share it.",
                 )
                 .size(10.0)
                 .color(c32(160, 178, 200, 255)),
@@ -4277,7 +2552,7 @@ fn render_create_and_import_tab(
                             ui.show_ide_editor = true;
                         }
                         ui.push_notification(
-                            format!("Created starter widget '{}' — edit widget.toml & click Reload!", name),
+                            format!("Created starter widget '{}' â€” edit widget.toml & click Reload!", name),
                             false,
                         );
                     }
@@ -4296,7 +2571,7 @@ fn render_create_and_import_tab(
         .inner_margin(egui::Margin::same(10))
         .show(sc, |card| {
             card.label(
-                egui::RichText::new("2 · IMPORT COMMUNITY WIDGET (FOLDER OR .ZIP / .VEXPLWIDGET)")
+                egui::RichText::new("2 Â· IMPORT COMMUNITY WIDGET (FOLDER OR .ZIP / .VEXPLWIDGET)")
                     .monospace()
                     .size(10.5)
                     .strong()
@@ -4304,14 +2579,14 @@ fn render_create_and_import_tab(
             );
             card.add_space(6.0);
             card.horizontal(|r| {
-                if r.small_button("Browse Folder…").clicked() {
+                if r.small_button("Browse Folderâ€¦").clicked() {
                     ui.browse_for_widget_folder = true;
                     ui.browse_in_progress = true;
                     platform
                         .0
                         .spawn_folder_picker(widgets_root_dir(cfg_dir), ui.browse_tx.clone());
                 }
-                if r.small_button("Browse .zip / .vexplwidget…").clicked() {
+                if r.small_button("Browse .zip / .vexplwidgetâ€¦").clicked() {
                     spawn_file_picker_async(
                         "Import VEXPL Custom Widget Archive",
                         "VEXPL Widget Archive",
@@ -4326,7 +2601,7 @@ fn render_create_and_import_tab(
                 r.add(
                     egui::TextEdit::singleline(&mut ui.widget_import_input)
                         .desired_width((r.available_width() - 96.0).max(160.0))
-                        .hint_text("Path to widget folder or .zip archive…"),
+                        .hint_text("Path to widget folder or .zip archiveâ€¦"),
                 );
                 if r.button("Import").clicked() {
                     let trimmed = ui.widget_import_input.trim().trim_matches('"').to_string();
@@ -4360,7 +2635,7 @@ fn render_create_and_import_tab(
         .inner_margin(egui::Margin::same(10))
         .show(sc, |card| {
             card.label(
-                egui::RichText::new("3 · INTERNAL WIDGET BRIDGE API (LIVE DATA FROM ANY LANGUAGE)")
+                egui::RichText::new("3 Â· INTERNAL WIDGET BRIDGE API (LIVE DATA FROM ANY LANGUAGE)")
                     .monospace()
                     .size(10.5)
                     .strong()

@@ -1,4 +1,4 @@
-name: Release Installers (Windows + Linux)
+name: Release Installers (Windows + Linux — Core & With-Widget)
 
 on:
   push:
@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v0.4.0-beta)"
+        description: "Release tag (e.g. v0.1.0-beta)"
         required: true
 
 permissions:
@@ -18,7 +18,7 @@ env:
 
 jobs:
   build-windows:
-    name: Windows Setup (.exe) + Portable (.zip)
+    name: Windows Core (.exe + .zip)
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -66,7 +66,7 @@ jobs:
           path: dist/*
 
   build-linux:
-    name: Linux (.deb + .AppImage · Universal glibc 2.31)
+    name: Linux Core (.deb + .AppImage · glibc 2.31)
     runs-on: ubuntu-latest
     container:
       image: public.ecr.aws/ubuntu/ubuntu:20.04
@@ -97,16 +97,99 @@ jobs:
       - name: Build .deb and .AppImage packages
         run: |
           chmod +x packaging/linux/build-deb.sh packaging/linux/build-appimage.sh
-          ./packaging/linux/build-deb.sh "${{ steps.ver.outputs.version }}" target/release/vexpl-linux dist
-          ./packaging/linux/build-appimage.sh "${{ steps.ver.outputs.version }}" target/release/vexpl-linux dist
+          ./packaging/linux/build-deb.sh "${{ steps.ver.outputs.version }}" target/release/vexpl-linux dist vexpl
+          ./packaging/linux/build-appimage.sh "${{ steps.ver.outputs.version }}" target/release/vexpl-linux dist VEXPL
       - uses: actions/upload-artifact@v4
         with:
           name: linux-dist
           path: dist/*
 
+  build-windows-with-widget:
+    name: Windows With-Widget (.exe)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: with-widget
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: "release-win"
+          cache-on-failure: true
+      - name: Determine version
+        id: ver
+        shell: pwsh
+        run: |
+          $tag = if ("${{ github.event.inputs.tag }}" -ne "") { "${{ github.event.inputs.tag }}" } else { "${{ github.ref_name }}" }
+          $v = $tag.TrimStart("v")
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "version=$v" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+      - name: Build Windows With-Widget release
+        run: |
+          cargo build --release -p voxel-windows
+      - name: Build NSIS Setup installer (With-Widget)
+        shell: pwsh
+        run: |
+          $v = "${{ steps.ver.outputs.version }}"
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          $makensis = (Get-Command makensis -ErrorAction SilentlyContinue).Source
+          if (-not $makensis -and (Test-Path "C:\Program Files (x86)\NSIS\makensis.exe")) {
+            $makensis = "C:\Program Files (x86)\NSIS\makensis.exe"
+          }
+          if (-not $makensis) {
+            choco install nsis -y --no-progress
+            $makensis = (Get-Command makensis -ErrorAction SilentlyContinue).Source
+            if (-not $makensis) { $makensis = "C:\Program Files (x86)\NSIS\makensis.exe" }
+          }
+          & $makensis "/DVERSION=$v" "/DBINARY_PATH=..\..\target\release\vexpl.exe" "/DOUT_FILE=..\..\dist\VEXPL-WithWidget-$v-Windows-x64-Setup.exe" packaging\windows\vexpl.nsi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-widget-dist
+          path: dist/*
+
+  build-linux-with-widget:
+    name: Linux With-Widget (.deb + .AppImage)
+    runs-on: ubuntu-latest
+    container:
+      image: public.ecr.aws/ubuntu/ubuntu:20.04
+    steps:
+      - name: Install Linux build & packaging dependencies (glibc 2.31 compat)
+        run: |
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates curl git build-essential \
+            libasound2-dev libudev-dev libx11-dev libxcursor-dev libxi-dev libxrandr-dev \
+            libwayland-dev libxkbcommon-dev pkg-config openssl dpkg-dev file unzip
+      - uses: actions/checkout@v4
+        with:
+          ref: with-widget
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: "release-linux"
+          cache-on-failure: true
+      - name: Determine version
+        id: ver
+        run: |
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+      - name: Build Linux With-Widget release
+        run: |
+          cargo build --release -p voxel-linux
+      - name: Build .deb and .AppImage packages (With-Widget)
+        run: |
+          chmod +x packaging/linux/build-deb.sh packaging/linux/build-appimage.sh
+          ./packaging/linux/build-deb.sh "${{ steps.ver.outputs.version }}" target/release/vexpl-linux dist vexpl-with-widget
+          ./packaging/linux/build-appimage.sh "${{ steps.ver.outputs.version }}" target/release/vexpl-linux dist VEXPL-WithWidget
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-widget-dist
+          path: dist/*
+
   publish-release:
-    name: Publish GitHub Release
-    needs: [build-windows, build-linux]
+    name: Publish GitHub Release (Latest)
+    needs: [build-windows, build-linux, build-windows-with-widget, build-linux-with-widget]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -118,13 +201,9 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           mkdir -p release-files
-          cp artifacts/windows-dist/* artifacts/linux-dist/* release-files/
+          cp artifacts/windows-dist/* artifacts/linux-dist/* artifacts/windows-widget-dist/* artifacts/linux-widget-dist/* release-files/
           (cd release-files && sha256sum * > SHA256SUMS.txt)
           TAG="${{ github.event.inputs.tag || github.ref_name }}"
-          PRE_FLAG=""
-          if [[ "$TAG" == *alpha* || "$TAG" == *beta* || "$TAG" == *rc* ]]; then
-            PRE_FLAG="--prerelease"
-          fi
           awk '
             /^## / { if (seen) exit; seen = 1 }
             /^---$/ { if (seen) exit }
@@ -133,8 +212,10 @@ jobs:
           if [ ! -s release-notes.md ]; then cp CHANGELOG.md release-notes.md; fi
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" release-files/* --clobber
+            gh release edit "$TAG" --latest
           else
             gh release create "$TAG" release-files/* \
               --title "VEXPL $TAG" \
-              --notes-file release-notes.md $PRE_FLAG
+              --notes-file release-notes.md \
+              --latest
           fi
