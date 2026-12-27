@@ -20,8 +20,6 @@
 
 ## Download & Install (`v0.1.0-beta`)
 
-### Core VEXPL (Recommended — Clean Core, Without Labyrinth Widget)
-
 | Platform | 1-Click Direct Download | Quick Install |
 | :--- | :--- | :--- |
 | **Windows (Installer)** | **[Download VEXPL-0.1.0-beta-Windows-x64-Setup.exe](https://github.com/anticontainmentsystem/vexpl/releases/download/v0.1.0-beta/VEXPL-0.1.0-beta-Windows-x64-Setup.exe)** | Run `.exe` (per-user, no admin needed) |
@@ -39,22 +37,8 @@ curl -fsSL https://raw.githubusercontent.com/anticontainmentsystem/vexpl/main/in
 irm https://raw.githubusercontent.com/anticontainmentsystem/vexpl/main/install.ps1 | iex
 ```
 
-### With-Widget Edition (Forked Branch: [`with-widget`](https://github.com/anticontainmentsystem/vexpl/tree/with-widget))
-
-The **With-Widget Edition** (which includes NINETENTWO's Voxel Labyrinth widget) is maintained as a separate fork/branch from `v0.1.0-beta` onward with its own installers:
-
-| Platform | 1-Click Direct Download (With-Widget) |
-| :--- | :--- |
-| **Windows (`.exe`)** | **[Download VEXPL-WithWidget-0.1.0-beta-Windows-x64-Setup.exe](https://github.com/anticontainmentsystem/vexpl/releases/download/v0.1.0-beta/VEXPL-WithWidget-0.1.0-beta-Windows-x64-Setup.exe)** |
-| **Ubuntu / Debian (`.deb`)** | **[Download vexpl-with-widget_0.1.0-beta_amd64.deb](https://github.com/anticontainmentsystem/vexpl/releases/download/v0.1.0-beta/vexpl-with-widget_0.1.0-beta_amd64.deb)** |
-| **Linux (`.AppImage`)** | **[Download VEXPL-WithWidget-0.1.0-beta-x86_64.AppImage](https://github.com/anticontainmentsystem/vexpl/releases/download/v0.1.0-beta/VEXPL-WithWidget-0.1.0-beta-x86_64.AppImage)** |
-
-Or on Ubuntu/Linux in one command:
-```bash
-curl -fsSL https://raw.githubusercontent.com/anticontainmentsystem/vexpl/main/install.sh | bash -s -- --with-widget
-```
-
-All releases & `SHA256SUMS.txt`: **[GitHub Releases](https://github.com/anticontainmentsystem/vexpl/releases/latest)**
+All releases & `SHA256SUMS.txt`: **[GitHub Releases](https://github.com/anticontainmentsystem/vexpl/releases/latest)**  
+*(The bundled Labyrinth mini-game edition is split onto the separate [`with-widget`](https://github.com/anticontainmentsystem/vexpl/tree/with-widget) branch; `main` continues as clean Core VEXPL.)*
 
 ---
 
