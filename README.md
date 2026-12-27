@@ -38,7 +38,7 @@ irm https://raw.githubusercontent.com/anticontainmentsystem/vexpl/main/install.p
 ```
 
 All releases & `SHA256SUMS.txt`: **[GitHub Releases](https://github.com/anticontainmentsystem/vexpl/releases/latest)**  
-*(The bundled Labyrinth mini-game edition is split onto the separate [`with-widget`](https://github.com/anticontainmentsystem/vexpl/tree/with-widget) branch; `main` continues as clean Core VEXPL.)*
+*(Core VEXPL on `main` stays clean and standalone. Experimental extras live separately on the [`ninetentwo-edition`](https://github.com/anticontainmentsystem/vexpl/tree/ninetentwo-edition) branch.)*
 
 ---
 

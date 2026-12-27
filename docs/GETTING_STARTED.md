@@ -30,7 +30,7 @@ VEXPL is a native Rust 3D file explorer and AI/agent workspace viewer for Window
   chmod +x VEXPL-0.1.0-beta-x86_64.AppImage
   ./VEXPL-0.1.0-beta-x86_64.AppImage
   ```
-- **With-Widget Edition**: Split onto the separate [`with-widget`](https://github.com/anticontainmentsystem/vexpl/tree/with-widget) branch (`v0.1.0-beta` installers remain available on that release).
+- **NINETENTWO Edition**: Maintained separately on the [`ninetentwo-edition`](https://github.com/anticontainmentsystem/vexpl/tree/ninetentwo-edition) branch, decoupled from Core VEXPL.
 - **WSL 2 (WSLg)**: VEXPL sets `WINIT_X11_SCALE_FACTOR=1` automatically when running under WSLg.
 - **Older OpenGL 3.3 Linux GPUs**: If hardware OpenGL fails during startup, VEXPL detects the startup crash on the next launch and switches to Mesa software rendering (`LIBGL_ALWAYS_SOFTWARE=1`). You can also pass `--software-render` or `--hardware-gpu`.
 
