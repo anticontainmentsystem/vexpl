@@ -4,12 +4,12 @@ VEXPL is a native Rust 3D file explorer and AI/agent workspace viewer for Window
 
 ---
 
-## 1. Installation (`v1.0.0-beta.1`)
+## 1. Installation (`v1.0.0-beta.2`)
 
 ### Windows
-- **1-Click Setup Installer**: Download **[VEXPL-1.0.0-beta.1-Windows-x64-Setup.exe](https://github.com/anticontainmentsystem/vexpl/releases/download/v1.0.0-beta.1/VEXPL-1.0.0-beta.1-Windows-x64-Setup.exe)** (per-user, no admin required, includes Start Menu shortcuts and Safe Mode Recovery).
+- **1-Click Setup Installer**: Download **[VEXPL-1.0.0-beta.2-Windows-x64-Setup.exe](https://github.com/anticontainmentsystem/vexpl/releases/download/v1.0.0-beta.2/VEXPL-1.0.0-beta.2-Windows-x64-Setup.exe)** (per-user, no admin required, includes Start Menu shortcuts and Safe Mode Recovery).
 - **1-Command PowerShell**: `irm https://raw.githubusercontent.com/anticontainmentsystem/vexpl/main/install.ps1 | iex`
-- **Portable**: Download **[VEXPL-1.0.0-beta.1-Windows-x64-Portable.zip](https://github.com/anticontainmentsystem/vexpl/releases/download/v1.0.0-beta.1/VEXPL-1.0.0-beta.1-Windows-x64-Portable.zip)**, extract, and run `vexpl.exe`.
+- **Portable**: Download **[VEXPL-1.0.0-beta.2-Windows-x64-Portable.zip](https://github.com/anticontainmentsystem/vexpl/releases/download/v1.0.0-beta.2/VEXPL-1.0.0-beta.2-Windows-x64-Portable.zip)**, extract, and run `vexpl.exe`.
 
 ### Ubuntu / Linux
 - **1-Command Installer (Recommended)**:
@@ -18,17 +18,17 @@ VEXPL is a native Rust 3D file explorer and AI/agent workspace viewer for Window
   vexpl
   ```
 - **Manual Debian / Ubuntu (`.deb`)**:
-  Download **[vexpl_1.0.0-beta.1_amd64.deb](https://github.com/anticontainmentsystem/vexpl/releases/download/v1.0.0-beta.1/vexpl_1.0.0-beta.1_amd64.deb)**, then run:
+  Download **[vexpl_1.0.0-beta.2_amd64.deb](https://github.com/anticontainmentsystem/vexpl/releases/download/v1.0.0-beta.2/vexpl_1.0.0-beta.2_amd64.deb)**, then run:
   ```bash
-  sudo apt-get update && sudo apt-get install -y ./vexpl_1.0.0-beta.1_amd64.deb
+  sudo apt-get update && sudo apt-get install -y ./vexpl_1.0.0-beta.2_amd64.deb
   vexpl
   ```
   (Installs `/usr/bin/vexpl-linux`, `/usr/bin/vexpl`, desktop launcher, and all required X11/Wayland/Vulkan/ALSA runtime libraries.)
 - **Universal AppImage**:
-  Download **[VEXPL-1.0.0-beta.1-x86_64.AppImage](https://github.com/anticontainmentsystem/vexpl/releases/download/v1.0.0-beta.1/VEXPL-1.0.0-beta.1-x86_64.AppImage)**, then run:
+  Download **[VEXPL-1.0.0-beta.2-x86_64.AppImage](https://github.com/anticontainmentsystem/vexpl/releases/download/v1.0.0-beta.2/VEXPL-1.0.0-beta.2-x86_64.AppImage)**, then run:
   ```bash
-  chmod +x VEXPL-1.0.0-beta.1-x86_64.AppImage
-  ./VEXPL-1.0.0-beta.1-x86_64.AppImage
+  chmod +x VEXPL-1.0.0-beta.2-x86_64.AppImage
+  ./VEXPL-1.0.0-beta.2-x86_64.AppImage
   ```
 - **NINETENTWO Edition**: Maintained separately on the [`ninetentwo-edition`](https://github.com/anticontainmentsystem/vexpl/tree/ninetentwo-edition) branch, decoupled from Core VEXPL.
 - **WSL 2 (WSLg)**: VEXPL sets `WINIT_X11_SCALE_FACTOR=1` automatically when running under WSLg.

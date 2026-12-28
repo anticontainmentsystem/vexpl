@@ -2,6 +2,18 @@
 
 All notable changes to VEXPL are documented here.
 
+## `v1.0.0-beta.2` — Hermes Agent Harness & Opt-In Full Agent Settings / External Widget Control
+
+- **Hermes Agent (`[HRM]`) First-Class Harness Support**:
+  - Auto-detects Nous Research's **Hermes Agent** (`hermes.exe` / `hermes` / `hermes-agent`, including `%LOCALAPPDATA%\hermes\bin\` and `~/.hermes/bin/`) with a `▸ Launch` button under `AI & MCP → LAUNCH IN THIS VOXEL`, Royal Violet `[HRM]` callsign, and Machine Watchdogs process classification.
+- **Opt-In Agent Full Settings Control & External Widget Authoring (`AI & MCP → AGENT PERMISSIONS`)**:
+  - Added user-controlled opt-in permission toggles (OFF by default, persisted in `vexpl.conf`, 1-click `Revoke All`, never self-grantable over HTTP) plus `GET /v1/permissions`.
+  - When granted: `GET /v1/settings`, `POST /v1/settings` (every persisted & runtime setting — panels, 3D views, backdrop, pan/navigation, Follow AI, editor, RustyFiles, tabs, pins, cache, LAN bridge; Secrets Vault strictly off-limits), and `POST /v1/settings/revert` (1-step rollback).
+  - When granted: `POST /v1/widgets/install` (design & install validated persistent `widget.toml` + optional companion script into `<config_dir>/widgets/<id>/` with strict path-traversal guards), `DELETE /v1/widgets/<id>/uninstall`, and `POST /v1/widgets/library`.
+  - Updated `/onboarding`, `/onboarding.json`, and `GET /` so agents automatically discover all new endpoints.
+
+---
+
 ## `v1.0.0-beta.1` — Deep RustyFiles Integration & Cross-Edition Auto-Updater
 
 - **Deep RustyFiles Integration**:
