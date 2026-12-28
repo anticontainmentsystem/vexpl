@@ -634,6 +634,39 @@ pub fn render_hud_system(
         }
     }
 
+    // Refresh RustyFiles running state + two-way Color Tags (`tags.json`) every 2.5s and project onto 3D voxel badges
+    if ui.rustyfiles_exe.is_some() && (now - ui.rf_tags_poll) > 2.5 {
+        ui.rf_tags_poll = now;
+        ui.rf_is_running = platform.0.is_rustyfiles_running();
+        ui.rf_tags = platform.0.rustyfiles_tags();
+        ui.widgets
+            .voxel_badges
+            .retain(|b| !b.id.starts_with("rf-tag-"));
+        let mut new_rf_badges = Vec::new();
+        if let Some(ref tree) = state.tree {
+            for node in &tree.nodes {
+                let tags = ui.rf_tags.tags_for_path(&node.full_path);
+                if let Some(first) = tags.first() {
+                    let label = if tags.len() > 1 {
+                        format!("RF: {} +{}", first.name, tags.len() - 1)
+                    } else {
+                        format!("RF: {}", first.name)
+                    };
+                    new_rf_badges.push(crate::widgets::CustomVoxelBadge {
+                        id: format!("rf-tag-{}", node.id),
+                        path: node.full_path.to_string_lossy().to_string(),
+                        label,
+                        rgb: first.rgb,
+                        expires_at: None,
+                    });
+                }
+            }
+        }
+        for badge in new_rf_badges {
+            ui.widgets.upsert_voxel_badge(badge);
+        }
+    }
+
     // Refresh RustyFiles live panes & tabs snapshot (read-only) when RustyFiles tab is open or Follow is active
     if ui.rustyfiles_exe.is_some()
         && ((ui.drawer_open && ui.drawer_tab == DrawerTab::RustyFiles) || ui.follow_rustyfiles)
@@ -3216,20 +3249,49 @@ pub fn render_hud_system(
                             (true, true) => "RF: ⇄",
                             (true, false) => "RF: ←",
                             (false, true) => "RF: →",
-                            (false, false) => "RF",
+                            (false, false) => if ui.rf_is_running { "RF ●" } else { "RF ○" },
                         };
-                        let rf_btn = egui::Button::new(rf_lbl).fill(if rf_sync_on {
-                            c32(52, 211, 153, 68)
+                        let rf_fill = if rf_sync_on {
+                            c32(52, 211, 153, 85)
+                        } else if ui.rf_is_running {
+                            c32(16, 185, 129, 44)
                         } else {
                             c32(30, 41, 59, 195)
-                        });
-                        if right
+                        };
+                        let rf_btn = egui::Button::new(
+                            egui::RichText::new(rf_lbl).strong().color(if rf_sync_on || ui.rf_is_running {
+                                c32(167, 243, 208, 255)
+                            } else {
+                                c32(203, 213, 225, 255)
+                            }),
+                        )
+                        .fill(rf_fill);
+                        let rf_resp = right
                             .add(rf_btn)
-                            .on_hover_text("Open Left Ops → RustyFiles Hub (Two-Way Sync, Theme Sync, Ecosystem Tools, DirectLook, Ferry & Dock Pin)")
-                            .clicked()
-                        {
+                            .on_hover_text("Left-click: Open RustyFiles Hub (Live Panes, Two-Way Color Tags, Tab Import, Default FM)\nRight-click: Toggle Two-Way Live Sync (VEXPL ↔ RustyFiles)");
+                        if rf_resp.secondary_clicked() {
+                            let next = !(ui.follow_rustyfiles && ui.sync_vexpl_to_rf);
+                            ui.follow_rustyfiles = next;
+                            ui.sync_vexpl_to_rf = next;
+                            if next {
+                                ui.last_rf_seen_path = None;
+                                ui.last_rf_poll_time = -10.0;
+                            }
+                            state.status_toast = Some((
+                                if next {
+                                    "Two-Way Sync enabled (VEXPL ↔ RustyFiles)".into()
+                                } else {
+                                    "Two-Way RustyFiles sync paused".into()
+                                },
+                                now,
+                                false,
+                            ));
+                        } else if rf_resp.clicked() {
                             ui.drawer_open = true;
                             ui.drawer_tab = DrawerTab::RustyFiles;
+                            ui.rf_is_running = platform.0.is_rustyfiles_running();
+                            ui.rf_live_state = platform.0.rustyfiles_live_state();
+                            ui.rf_tags = platform.0.rustyfiles_tags();
                             ui.rf_recent_cache = platform.0.rustyfiles_recent_folders(16);
                             ui.rf_dialog_folders = platform.0.rustyfiles_dialog_folders();
                             ui.rf_ferry_peers = platform.0.rustyfiles_ferry_peers();
@@ -3495,10 +3557,20 @@ pub fn render_hud_system(
                             }
                         }
                         if r.button("Open")
-                            .on_hover_text("Open folder in system file manager")
+                            .on_hover_text(if ui.prefer_rustyfiles_fm && ui.rustyfiles_exe.is_some() {
+                                "Open folder in RustyFiles (Default FM)"
+                            } else {
+                                "Open folder in system file manager"
+                            })
                             .clicked()
                         {
-                            platform.0.open_in_file_manager(&active_node.full_path);
+                            if ui.prefer_rustyfiles_fm && ui.rustyfiles_exe.is_some() {
+                                if platform.0.open_in_rustyfiles(&active_node.full_path).is_err() {
+                                    platform.0.open_in_file_manager(&active_node.full_path);
+                                }
+                            } else {
+                                platform.0.open_in_file_manager(&active_node.full_path);
+                            }
                         }
                         if r.button("⚙")
                             .on_hover_text("File Type Rules & Unknown Extensions")
@@ -6412,18 +6484,68 @@ pub fn render_hud_system(
                                                         jump_rf_path = Some(tab_p.clone());
                                                     }
                                                 }
+                                                if h.small_button("⇄ Import Tabs to VEXPL")
+                                                    .on_hover_text("Open all RustyFiles tabs as VEXPL Multi-Workspace Tabs (up to 8)")
+                                                    .clicked()
+                                                {
+                                                    let rf_tabs_clone = ui.rf_live_state.tabs.clone();
+                                                    let mut added = 0usize;
+                                                    for tab_p in &rf_tabs_clone {
+                                                        if ui.workspace_tabs.len() >= 8 {
+                                                            break;
+                                                        }
+                                                        if tab_p.is_dir()
+                                                            && !ui.workspace_tabs.iter().any(|w| {
+                                                                normalize_path_cmp(&w.root_path)
+                                                                    == normalize_path_cmp(tab_p)
+                                                            })
+                                                        {
+                                                            ui.workspace_tabs.push(
+                                                                WorkspaceTab::from_root(tab_p.clone()),
+                                                            );
+                                                            added += 1;
+                                                        }
+                                                    }
+                                                    ui.persist_full_state(&platform.0.config_dir(), &state);
+                                                    state.status_toast = Some((
+                                                        if added > 0 {
+                                                            format!("Imported {added} RustyFiles tab(s) into VEXPL workspace tabs")
+                                                        } else {
+                                                            "All RustyFiles tabs are already open in VEXPL (or 8-tab limit reached)".into()
+                                                        },
+                                                        now,
+                                                        false,
+                                                    ));
+                                                }
                                             });
                                         }
 
                                         if !ui.rf_live_state.state_api_live {
-                                            card.add_space(3.0);
-                                            card.label(
-                                                egui::RichText::new(
-                                                    "Tip: Turn on RustyFiles Settings > Advanced > \"Let scripts read the open folders\" for instant live dual-pane & tab switching (read-only).",
-                                                )
-                                                .size(9.2)
-                                                .color(c32(148, 163, 184, 210)),
-                                            );
+                                            card.add_space(4.0);
+                                            card.horizontal_wrapped(|h| {
+                                                if h.small_button("▸ Enable State API in RustyFiles")
+                                                    .on_hover_text("Sets state_api = true in %APPDATA%\\RustyFiles\\settings.toml (with .bak backup) for instant live dual-pane & tab sync")
+                                                    .clicked()
+                                                {
+                                                    match platform.0.enable_rustyfiles_state_api() {
+                                                        Ok(msg) => {
+                                                            ui.rf_live_state =
+                                                                platform.0.rustyfiles_live_state();
+                                                            state.status_toast =
+                                                                Some((msg, now, false));
+                                                        }
+                                                        Err(err) => {
+                                                            state.status_toast =
+                                                                Some((err, now, true));
+                                                        }
+                                                    }
+                                                }
+                                                h.label(
+                                                    egui::RichText::new("Enables live dual-pane & tab sync")
+                                                        .size(9.2)
+                                                        .color(c32(148, 163, 184, 210)),
+                                                );
+                                            });
                                         }
 
                                         if let Some(jp) = jump_rf_path {
@@ -6557,7 +6679,77 @@ pub fn render_hud_system(
                                             &mut ui.follow_rf_auto_root,
                                             "Temp-switch view when RustyFiles leaves root (never overwrites saved root)",
                                         );
+                                        if card
+                                            .checkbox(
+                                                &mut ui.prefer_rustyfiles_fm,
+                                                "Use RustyFiles as Default File Manager (replaces Explorer across VEXPL)",
+                                            )
+                                            .changed()
+                                        {
+                                            ui.persist_full_state(&platform.0.config_dir(), &state);
+                                            state.status_toast = Some((
+                                                if ui.prefer_rustyfiles_fm {
+                                                    "VEXPL now routes 'Open in File Manager' directly to RustyFiles".into()
+                                                } else {
+                                                    "Restored OS File Explorer for 'Open in File Manager'".into()
+                                                },
+                                                now,
+                                                false,
+                                            ));
+                                        }
                                         card.separator();
+                                        // Two-Way RustyFiles Color Tags (tags.json <-> 3D Voxel Badges)
+                                        if !ui.rf_tags.defs.is_empty() {
+                                            card.label(
+                                                egui::RichText::new("● TWO-WAY RUSTYFILES COLOR TAGS (FOCUSED VOXEL)")
+                                                    .monospace()
+                                                    .size(9.5)
+                                                    .strong()
+                                                    .color(c32(251, 191, 36, 255)),
+                                            );
+                                            card.add_space(3.0);
+                                            let defs_clone = ui.rf_tags.defs.clone();
+                                            card.horizontal_wrapped(|row| {
+                                                for def in &defs_clone {
+                                                    let has = ui.rf_tags.has_tag(&active_node.full_path, def.id);
+                                                    let col = rgb32(def.rgb);
+                                                    let btn = egui::Button::new(
+                                                        egui::RichText::new(format!(
+                                                            "{} {}",
+                                                            if has { "●" } else { "○" },
+                                                            def.name
+                                                        ))
+                                                        .size(10.0)
+                                                        .color(if has { c32(255, 255, 255, 255) } else { col }),
+                                                    )
+                                                    .fill(if has {
+                                                        c32(def.rgb[0], def.rgb[1], def.rgb[2], 120)
+                                                    } else {
+                                                        c32(18, 26, 42, 220)
+                                                    })
+                                                    .stroke(egui::Stroke::new(1.0_f32, col));
+                                                    if row.add(btn).clicked() {
+                                                        match platform.0.set_rustyfiles_tag(
+                                                            &active_node.full_path,
+                                                            def.id,
+                                                            !has,
+                                                        ) {
+                                                            Ok(msg) => {
+                                                                ui.rf_tags = platform.0.rustyfiles_tags();
+                                                                ui.rf_tags_poll = -10.0;
+                                                                state.status_toast =
+                                                                    Some((msg, now, false));
+                                                            }
+                                                            Err(err) => {
+                                                                state.status_toast =
+                                                                    Some((err, now, true));
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            });
+                                            card.separator();
+                                        }
                                         card.horizontal(|h| {
                                             if h.checkbox(
                                                 &mut ui.match_rf_accent,
@@ -9625,9 +9817,49 @@ pub fn render_hud_system(
                                         close_ctx = true;
                                     }
                                 }
-                                if m.button("Open in OS File Manager").clicked() {
+                                if ui.prefer_rustyfiles_fm && ui.rustyfiles_exe.is_some() {
+                                    if m.button("Open in RustyFiles").clicked() {
+                                        if platform.0.open_in_rustyfiles(&node.full_path).is_err() {
+                                            let _ = platform.0.open_in_file_manager(&node.full_path);
+                                        }
+                                        close_ctx = true;
+                                    }
+                                } else if m.button("Open in OS File Manager").clicked() {
                                     let _ = platform.0.open_in_file_manager(&node.full_path);
                                     close_ctx = true;
+                                }
+                                if ui.rustyfiles_exe.is_some() && !ui.rf_tags.defs.is_empty() {
+                                    let defs_clone = ui.rf_tags.defs.clone();
+                                    m.menu_button("RustyFiles Color Tags", |sub| {
+                                        for def in &defs_clone {
+                                            let has = ui.rf_tags.has_tag(&node.full_path, def.id);
+                                            let lbl = egui::RichText::new(format!(
+                                                "{} {}",
+                                                if has { "●" } else { "○" },
+                                                def.name
+                                            ))
+                                            .color(rgb32(def.rgb));
+                                            if sub.button(lbl).clicked() {
+                                                match platform.0.set_rustyfiles_tag(
+                                                    &node.full_path,
+                                                    def.id,
+                                                    !has,
+                                                ) {
+                                                    Ok(msg) => {
+                                                        ui.rf_tags = platform.0.rustyfiles_tags();
+                                                        ui.rf_tags_poll = -10.0;
+                                                        state.status_toast =
+                                                            Some((msg, now, false));
+                                                    }
+                                                    Err(err) => {
+                                                        state.status_toast =
+                                                            Some((err, now, true));
+                                                    }
+                                                }
+                                                close_ctx = true;
+                                            }
+                                        }
+                                    });
                                 }
                                 if m.button("Copy Full Path").clicked() {
                                     ctx.copy_text(node.full_path.to_string_lossy().to_string());

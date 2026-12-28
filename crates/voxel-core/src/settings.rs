@@ -211,6 +211,7 @@ pub struct WorkspaceLayoutSettings {
     pub editor_follow_agent: bool,
     pub editor_highlight_changes: bool,
     pub match_rf_accent: bool,
+    pub prefer_rustyfiles_fm: bool,
     pub auto_check_updates: bool,
     pub pan_mouse_button: PanMouseButton,
     pub pan_hold_key: PanHoldKey,
@@ -234,6 +235,7 @@ impl Default for WorkspaceLayoutSettings {
             editor_follow_agent: true,
             editor_highlight_changes: true,
             match_rf_accent: false,
+            prefer_rustyfiles_fm: true,
             auto_check_updates: true,
             pan_mouse_button: PanMouseButton::Middle,
             pan_hold_key: PanHoldKey::None,
@@ -562,6 +564,10 @@ impl AppSettings {
                     let lower = val.to_ascii_lowercase();
                     settings.layout.match_rf_accent = matches!(lower.as_str(), "1" | "true" | "yes" | "on");
                 }
+                "prefer_rustyfiles_fm" => {
+                    let lower = val.to_ascii_lowercase();
+                    settings.layout.prefer_rustyfiles_fm = matches!(lower.as_str(), "1" | "true" | "yes" | "on");
+                }
                 "auto_check_updates" => {
                     let lower = val.to_ascii_lowercase();
                     settings.layout.auto_check_updates = matches!(lower.as_str(), "1" | "true" | "yes" | "on");
@@ -685,6 +691,10 @@ impl AppSettings {
         out.push_str(&format!(
             "match_rf_accent = {}\n",
             self.layout.match_rf_accent
+        ));
+        out.push_str(&format!(
+            "prefer_rustyfiles_fm = {}\n",
+            self.layout.prefer_rustyfiles_fm
         ));
         out.push_str(&format!(
             "auto_check_updates = {}\n",

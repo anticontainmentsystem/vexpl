@@ -53,6 +53,47 @@ pub struct FerryPeer {
     pub fingerprint: String,
 }
 
+#[derive(Debug, Clone)]
+pub struct RustyFilesTagDef {
+    pub id: u32,
+    pub name: String,
+    pub rgb: [u8; 3],
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct RustyFilesTagStore {
+    pub defs: Vec<RustyFilesTagDef>,
+    /// Map of normalized lowercase forward-slash path -> list of tag IDs
+    pub items: std::collections::HashMap<String, Vec<u32>>,
+}
+
+impl RustyFilesTagStore {
+    pub fn normalize_key(path: &Path) -> String {
+        let mut s = path.to_string_lossy().replace('\\', "/");
+        if let Some(stripped) = s.strip_prefix("//?/") {
+            s = stripped.to_string();
+        }
+        s.trim_end_matches('/').to_ascii_lowercase()
+    }
+
+    pub fn tags_for_path(&self, path: &Path) -> Vec<&RustyFilesTagDef> {
+        let key = Self::normalize_key(path);
+        let Some(ids) = self.items.get(&key) else {
+            return Vec::new();
+        };
+        ids.iter()
+            .filter_map(|&id| self.defs.iter().find(|d| d.id == id))
+            .collect()
+    }
+
+    pub fn has_tag(&self, path: &Path, tag_id: u32) -> bool {
+        let key = Self::normalize_key(path);
+        self.items
+            .get(&key)
+            .map_or(false, |ids| ids.contains(&tag_id))
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct FolderProperties {
     pub read_only: bool,
@@ -222,6 +263,17 @@ pub trait PlatformAdapter: Send + Sync + 'static {
     }
     fn uninstall_rustyfiles_addon(&self) -> Result<String, String> {
         Err("RustyFiles add-on removal is supported on Windows".to_string())
+    }
+    /// Two-way RustyFiles Color Tags (`%APPDATA%\RustyFiles\tags.json`)
+    fn rustyfiles_tags(&self) -> RustyFilesTagStore {
+        RustyFilesTagStore::default()
+    }
+    fn set_rustyfiles_tag(&self, _path: &Path, _tag_id: u32, _enable: bool) -> Result<String, String> {
+        Err("RustyFiles color tags are supported on Windows".to_string())
+    }
+    /// One-click enable `state_api = true` in RustyFiles `settings.toml` (with `.bak` backup)
+    fn enable_rustyfiles_state_api(&self) -> Result<String, String> {
+        Err("RustyFiles State API configuration is supported on Windows".to_string())
     }
 
     /// Folder properties editing (Read-only, Hidden, System, Archive attributes)

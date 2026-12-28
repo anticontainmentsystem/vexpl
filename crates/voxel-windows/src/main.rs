@@ -14,7 +14,8 @@ use voxel_core::classifier::map_mime_str;
 use voxel_core::integrations::{detect_mcpmount_binary, detect_winfsp_installed};
 use voxel_core::platform::{
     FerryPeer, FolderProperties, PlatformAdapter, RustyFilesLiveState, RustyFilesRecentFolder,
-    SymlinkInspection, TerminalKind, VirtualFolderSpec, VirtualMountEntry,
+    RustyFilesTagDef, RustyFilesTagStore, SymlinkInspection, TerminalKind, VirtualFolderSpec,
+    VirtualMountEntry,
 };
 use voxel_core::scanner::Category;
 use winreg::enums::{HKEY_CLASSES_ROOT, HKEY_CURRENT_USER};
@@ -655,6 +656,18 @@ impl PlatformAdapter for WindowsPlatform {
             }
         }
         Ok("Removed VEXPL RustyFiles Dock Pin & `vexpl .` App Path".to_string())
+    }
+
+    fn rustyfiles_tags(&self) -> RustyFilesTagStore {
+        read_rustyfiles_tags_json()
+    }
+
+    fn set_rustyfiles_tag(&self, path: &Path, tag_id: u32, enable: bool) -> Result<String, String> {
+        update_rustyfiles_tag_json(path, tag_id, enable)
+    }
+
+    fn enable_rustyfiles_state_api(&self) -> Result<String, String> {
+        enable_rustyfiles_state_api_toml()
     }
 
     fn get_folder_properties(&self, path: &Path) -> FolderProperties {
@@ -1958,6 +1971,298 @@ fn encode_powershell_utf16le_base64(script: &str) -> String {
             out.push(TABLE[(n & 0x3f) as usize] as char);
         } else {
             out.push('=');
+        }
+    }
+    out
+}
+
+fn rustyfiles_tags_path() -> Option<PathBuf> {
+    let roaming = std::env::var("APPDATA").ok()?;
+    let cap = PathBuf::from(&roaming).join("RustyFiles").join("tags.json");
+    if cap.exists() {
+        return Some(cap);
+    }
+    Some(PathBuf::from(roaming).join("rustyfiles").join("tags.json"))
+}
+
+fn read_rustyfiles_tags_json() -> RustyFilesTagStore {
+    let mut store = RustyFilesTagStore::default();
+    let Some(path) = rustyfiles_tags_path() else {
+        return store;
+    };
+    let Ok(raw) = fs::read_to_string(&path) else {
+        return store;
+    };
+
+    // Parse "defs": [ { "id": 1, "name": "...", "color": 16729402 }, ... ]
+    if let Some(defs_pos) = raw.find("\"defs\"") {
+        if let Some(arr_open_rel) = raw[defs_pos..].find('[') {
+            let arr_start = defs_pos + arr_open_rel + 1;
+            if let Some(arr_close) = find_matching_bracket(&raw, defs_pos + arr_open_rel, b'[', b']') {
+                let defs_slice = &raw[arr_start..arr_close];
+                let mut cur = 0usize;
+                while let Some(obj_rel) = defs_slice[cur..].find('{') {
+                    let obj_start = cur + obj_rel;
+                    let Some(obj_end) = find_matching_bracket(defs_slice, obj_start, b'{', b'}') else {
+                        break;
+                    };
+                    let obj = &defs_slice[obj_start..=obj_end];
+                    let id = extract_json_u64_field(obj, "id").unwrap_or(0) as u32;
+                    let color_u32 = extract_json_u64_field(obj, "color").unwrap_or(0x38bdf8) as u32;
+                    let name = extract_json_string_values(obj, "name")
+                        .into_iter()
+                        .next()
+                        .unwrap_or_else(|| format!("Tag {id}"));
+                    if id > 0 {
+                        store.defs.push(RustyFilesTagDef {
+                            id,
+                            name,
+                            rgb: [
+                                ((color_u32 >> 16) & 0xff) as u8,
+                                ((color_u32 >> 8) & 0xff) as u8,
+                                (color_u32 & 0xff) as u8,
+                            ],
+                        });
+                    }
+                    cur = obj_end + 1;
+                }
+            }
+        }
+    }
+
+    // Parse "items": { "c:\\path": [1, 4], ... }
+    if let Some(items_pos) = raw.find("\"items\"") {
+        if let Some(obj_open_rel) = raw[items_pos..].find('{') {
+            let obj_start = items_pos + obj_open_rel;
+            if let Some(obj_end) = find_matching_bracket(&raw, obj_start, b'{', b'}') {
+                let body = &raw[obj_start + 1..obj_end];
+                let bytes = body.as_bytes();
+                let mut i = 0usize;
+                while i < bytes.len() {
+                    while i < bytes.len() && bytes[i] != b'"' {
+                        i += 1;
+                    }
+                    if i >= bytes.len() {
+                        break;
+                    }
+                    let (key_str, after_key) = parse_json_string_at(body, i);
+                    i = after_key;
+                    let Some(arr_rel) = body[i..].find('[') else {
+                        break;
+                    };
+                    let arr_pos = i + arr_rel;
+                    let Some(arr_end) = find_matching_bracket(body, arr_pos, b'[', b']') else {
+                        break;
+                    };
+                    let nums: Vec<u32> = body[arr_pos + 1..arr_end]
+                        .split(',')
+                        .filter_map(|s| s.trim().parse::<u32>().ok())
+                        .collect();
+                    if !nums.is_empty() && !key_str.is_empty() {
+                        let norm = RustyFilesTagStore::normalize_key(Path::new(&key_str));
+                        store.items.insert(norm, nums);
+                    }
+                    i = arr_end + 1;
+                }
+            }
+        }
+    }
+
+    store
+}
+
+fn update_rustyfiles_tag_json(path: &Path, tag_id: u32, enable: bool) -> Result<String, String> {
+    let tags_path = rustyfiles_tags_path()
+        .ok_or_else(|| "Could not resolve %APPDATA%\\RustyFiles\\tags.json".to_string())?;
+    let mut store = read_rustyfiles_tags_json();
+    let tag_name = store
+        .defs
+        .iter()
+        .find(|d| d.id == tag_id)
+        .map(|d| d.name.clone())
+        .unwrap_or_else(|| format!("Tag #{tag_id}"));
+
+    // Keep original raw key formatting from existing file where possible, else clean Windows path
+    let clean_path = strip_win_verbatim(path);
+    let norm_target = RustyFilesTagStore::normalize_key(&clean_path);
+    let entry = store.items.entry(norm_target.clone()).or_default();
+    if enable {
+        if !entry.contains(&tag_id) {
+            entry.push(tag_id);
+        }
+    } else {
+        entry.retain(|&id| id != tag_id);
+        if entry.is_empty() {
+            store.items.remove(&norm_target);
+        }
+    }
+
+    let next_id = store
+        .defs
+        .iter()
+        .map(|d| d.id)
+        .max()
+        .unwrap_or(0)
+        .saturating_add(1);
+
+    let mut out = String::from("{\n  \"defs\": [\n");
+    for (idx, d) in store.defs.iter().enumerate() {
+        let color_u32: u32 = ((d.rgb[0] as u32) << 16) | ((d.rgb[1] as u32) << 8) | (d.rgb[2] as u32);
+        let comma = if idx + 1 < store.defs.len() { "," } else { "" };
+        out.push_str(&format!(
+            "    {{\n      \"id\": {},\n      \"name\": \"{}\",\n      \"color\": {}\n    }}{}\n",
+            d.id,
+            json_escape_win(&d.name),
+            color_u32,
+            comma
+        ));
+    }
+    out.push_str("  ],\n  \"items\": {\n");
+    let mut sorted_items: Vec<(&String, &Vec<u32>)> = store.items.iter().collect();
+    sorted_items.sort_by(|a, b| a.0.cmp(b.0));
+    for (idx, (k, ids)) in sorted_items.iter().enumerate() {
+        let win_key = k.replace('/', "\\");
+        let id_list: Vec<String> = ids.iter().map(|id| id.to_string()).collect();
+        let comma = if idx + 1 < sorted_items.len() { "," } else { "" };
+        out.push_str(&format!(
+            "    \"{}\": [{}]{}\n",
+            json_escape_win(&win_key),
+            id_list.join(", "),
+            comma
+        ));
+    }
+    out.push_str(&format!("  }},\n  \"next_id\": {next_id}\n}}\n"));
+
+    if let Some(parent) = tags_path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let tmp = tags_path.with_extension("json.vexpl.tmp");
+    fs::write(&tmp, out.as_bytes()).map_err(|e| format!("Failed writing tags.json temp: {e}"))?;
+    fs::rename(&tmp, &tags_path)
+        .or_else(|_| fs::write(&tags_path, fs::read(&tmp).unwrap_or_default()))
+        .map_err(|e| format!("Failed updating RustyFiles tags.json: {e}"))?;
+    let _ = fs::remove_file(&tmp);
+
+    Ok(if enable {
+        format!("Tagged '{}' with RustyFiles tag '{}'", clean_path.display(), tag_name)
+    } else {
+        format!("Removed RustyFiles tag '{}' from '{}'", tag_name, clean_path.display())
+    })
+}
+
+fn enable_rustyfiles_state_api_toml() -> Result<String, String> {
+    let roaming = std::env::var("APPDATA")
+        .map_err(|_| "APPDATA environment variable not found".to_string())?;
+    let mut path = PathBuf::from(&roaming).join("RustyFiles").join("settings.toml");
+    if !path.exists() {
+        let alt = PathBuf::from(&roaming).join("rustyfiles").join("settings.toml");
+        if alt.exists() {
+            path = alt;
+        }
+    }
+    let existing = fs::read_to_string(&path).unwrap_or_default();
+    if existing.lines().any(|l| {
+        let t = l.trim();
+        t.starts_with("state_api")
+            && t.split_once('=')
+                .map_or(false, |(_, v)| v.trim().eq_ignore_ascii_case("true"))
+    }) {
+        return Ok("RustyFiles State API is already enabled in settings.toml".to_string());
+    }
+    if path.exists() {
+        let _ = fs::copy(&path, path.with_extension("toml.bak"));
+    }
+    let mut replaced = false;
+    let mut lines: Vec<String> = existing
+        .lines()
+        .map(|l| {
+            let t = l.trim();
+            if t.starts_with("state_api") && t.contains('=') {
+                replaced = true;
+                "state_api = true".to_string()
+            } else {
+                l.to_string()
+            }
+        })
+        .collect();
+    if !replaced {
+        lines.push("state_api = true".to_string());
+    }
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    fs::write(&path, format!("{}\n", lines.join("\n")))
+        .map_err(|e| format!("Could not update RustyFiles settings.toml: {e}"))?;
+    Ok("Enabled RustyFiles State API (state_api = true). Restart RustyFiles if it was already open.".to_string())
+}
+
+fn find_matching_bracket(s: &str, open_idx: usize, open_ch: u8, close_ch: u8) -> Option<usize> {
+    let bytes = s.as_bytes();
+    let mut depth = 0usize;
+    let mut in_str = false;
+    let mut esc = false;
+    for (i, &b) in bytes.iter().enumerate().skip(open_idx) {
+        if in_str {
+            if esc {
+                esc = false;
+            } else if b == b'\\' {
+                esc = true;
+            } else if b == b'"' {
+                in_str = false;
+            }
+            continue;
+        }
+        if b == b'"' {
+            in_str = true;
+        } else if b == open_ch {
+            depth += 1;
+        } else if b == close_ch {
+            depth = depth.saturating_sub(1);
+            if depth == 0 {
+                return Some(i);
+            }
+        }
+    }
+    None
+}
+
+fn parse_json_string_at(s: &str, quote_idx: usize) -> (String, usize) {
+    let mut out = String::new();
+    let mut esc = false;
+    let mut end_idx = s.len();
+    for (rel, ch) in s[quote_idx + 1..].char_indices() {
+        if esc {
+            match ch {
+                '\\' => out.push('\\'),
+                '"' => out.push('"'),
+                'n' => out.push('\n'),
+                'r' => out.push('\r'),
+                't' => out.push('\t'),
+                other => out.push(other),
+            }
+            esc = false;
+        } else if ch == '\\' {
+            esc = true;
+        } else if ch == '"' {
+            end_idx = quote_idx + 1 + rel + 1;
+            break;
+        } else {
+            out.push(ch);
+        }
+    }
+    (out, end_idx)
+}
+
+fn json_escape_win(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 8);
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c => out.push(c),
         }
     }
     out

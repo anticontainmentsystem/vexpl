@@ -189,7 +189,13 @@ pub(super) fn execute_action(
             let path = active_info
                 .map(|(_, n, _, _)| n.full_path)
                 .unwrap_or(current_root);
-            platform.0.open_in_file_manager(&path);
+            if ui.prefer_rustyfiles_fm && ui.rustyfiles_exe.is_some() {
+                if platform.0.open_in_rustyfiles(&path).is_err() {
+                    platform.0.open_in_file_manager(&path);
+                }
+            } else {
+                platform.0.open_in_file_manager(&path);
+            }
         }
         Action::RescanDisk => {
             if state.tree.is_none() {

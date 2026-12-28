@@ -12,20 +12,20 @@
 
 # VEXPL
 
-> **Beta 0.1 (`v0.1.0-beta`)** — Native `x86_64` desktop builds for **Windows** and **Linux** (Ubuntu 20.04+ / Debian / AppImage).
+> **Beta 0.1.1 (`v0.1.1-beta`)** — Native `x86_64` desktop builds for **Windows** and **Linux** (Ubuntu 20.04+ / Debian / AppImage).
 
 **VEXPL** is a native Rust 3D file explorer and AI/agent workspace viewer built with Bevy and egui. Folders and compressed archives are rendered as 6-sided cubes connected by 90° glass pipes. Filesystem changes and events from connected AI agents animate through the pipes and highlight the affected folder face and file.
 
 ---
 
-## Download & Install (`v0.1.0-beta`)
+## Download & Install (`v0.1.1-beta`)
 
 | Platform | 1-Click Direct Download | Quick Install |
 | :--- | :--- | :--- |
-| **Windows (Installer)** | **[Download VEXPL-0.1.0-beta-Windows-x64-Setup.exe](https://github.com/anticontainmentsystem/vexpl/releases/download/v0.1.0-beta/VEXPL-0.1.0-beta-Windows-x64-Setup.exe)** | Run `.exe` (per-user, no admin needed) |
-| **Windows (Portable)** | **[Download VEXPL-0.1.0-beta-Windows-x64-Portable.zip](https://github.com/anticontainmentsystem/vexpl/releases/download/v0.1.0-beta/VEXPL-0.1.0-beta-Windows-x64-Portable.zip)** | Unzip and run `vexpl.exe` |
-| **Ubuntu / Debian (`.deb`)** | **[Download vexpl_0.1.0-beta_amd64.deb](https://github.com/anticontainmentsystem/vexpl/releases/download/v0.1.0-beta/vexpl_0.1.0-beta_amd64.deb)** | `sudo apt install -y ./vexpl_0.1.0-beta_amd64.deb` |
-| **Linux Universal (AppImage)** | **[Download VEXPL-0.1.0-beta-x86_64.AppImage](https://github.com/anticontainmentsystem/vexpl/releases/download/v0.1.0-beta/VEXPL-0.1.0-beta-x86_64.AppImage)** | `chmod +x VEXPL-*.AppImage && ./VEXPL-*.AppImage` |
+| **Windows (Installer)** | **[Download VEXPL-0.1.1-beta-Windows-x64-Setup.exe](https://github.com/anticontainmentsystem/vexpl/releases/download/v0.1.1-beta/VEXPL-0.1.1-beta-Windows-x64-Setup.exe)** | Run `.exe` (per-user, no admin needed) |
+| **Windows (Portable)** | **[Download VEXPL-0.1.1-beta-Windows-x64-Portable.zip](https://github.com/anticontainmentsystem/vexpl/releases/download/v0.1.1-beta/VEXPL-0.1.1-beta-Windows-x64-Portable.zip)** | Unzip and run `vexpl.exe` |
+| **Ubuntu / Debian (`.deb`)** | **[Download vexpl_0.1.1-beta_amd64.deb](https://github.com/anticontainmentsystem/vexpl/releases/download/v0.1.1-beta/vexpl_0.1.1-beta_amd64.deb)** | `sudo apt install -y ./vexpl_0.1.1-beta_amd64.deb` |
+| **Linux Universal (AppImage)** | **[Download VEXPL-0.1.1-beta-x86_64.AppImage](https://github.com/anticontainmentsystem/vexpl/releases/download/v0.1.1-beta/VEXPL-0.1.1-beta-x86_64.AppImage)** | `chmod +x VEXPL-*.AppImage && ./VEXPL-*.AppImage` |
 
 **1-Command Ubuntu / Linux Install** (downloads, verifies SHA-256, installs dependencies, adds app menu icon):
 ```bash

@@ -8,7 +8,7 @@ use crate::integrations::{
 };
 use crate::platform::{
     FerryPeer, FolderProperties, PlatformAdapter, RustyFilesLiveState, RustyFilesRecentFolder,
-    VirtualMountEntry,
+    RustyFilesTagStore, VirtualMountEntry,
 };
 use crate::scanner::{Category, DirectFileEntry, NodeId, ScannedTree, WatcherCommand};
 use crate::search::{
@@ -408,6 +408,10 @@ pub struct UiState {
     pub suppress_rf_pull_until: f64,
     pub pending_follow_target: Option<PathBuf>,
     pub match_rf_accent: bool,
+    pub prefer_rustyfiles_fm: bool,
+    pub rf_is_running: bool,
+    pub rf_tags: RustyFilesTagStore,
+    pub rf_tags_poll: f64,
     pub rf_accent_rgb: Option<[u8; 3]>,
     pub last_rf_theme_poll: f64,
     pub rf_recent_cache: Vec<RustyFilesRecentFolder>,
@@ -793,6 +797,10 @@ impl UiState {
             suppress_rf_pull_until: 0.0,
             pending_follow_target: None,
             match_rf_accent: saved_layout.match_rf_accent,
+            prefer_rustyfiles_fm: saved_layout.prefer_rustyfiles_fm,
+            rf_is_running: platform.is_rustyfiles_running(),
+            rf_tags: platform.rustyfiles_tags(),
+            rf_tags_poll: -10.0,
             rf_accent_rgb,
             last_rf_theme_poll: -10.0,
             rf_recent_cache: rf_recents,
@@ -879,6 +887,7 @@ impl UiState {
             editor_follow_agent: self.editor_follow_agent,
             editor_highlight_changes: self.editor_highlight_changes,
             match_rf_accent: self.match_rf_accent,
+            prefer_rustyfiles_fm: self.prefer_rustyfiles_fm,
             auto_check_updates: self.auto_check_updates,
             pan_mouse_button: self.last_persisted_layout.pan_mouse_button,
             pan_hold_key: self.last_persisted_layout.pan_hold_key,

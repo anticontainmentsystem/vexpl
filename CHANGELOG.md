@@ -2,6 +2,19 @@
 
 All notable changes to VEXPL are documented here.
 
+## `v0.1.1-beta` — Deep RustyFiles Integration & Cross-Edition Updater
+
+- **Deep RustyFiles Integration**:
+  - **Two-Way Color Tags (`%APPDATA%\RustyFiles\tags.json`)**: Read and write RustyFiles color tags directly from the 3D Voxel Right-Click Context Menu (`RustyFiles Color Tags`) and the RustyFiles Hub; tagged folders automatically render as colored 3D voxel badges (`RF: <tag>`) in VEXPL.
+  - **Default File Manager Mode (`prefer_rustyfiles_fm`)**: Persisted in `vexpl.conf` — routes `Open in OS File Manager` across the breadcrumb bar, hotkeys, and 3D Context Menu straight to RustyFiles when installed.
+  - **1-Click `⇄ Import Tabs to VEXPL`**: Imports all open RustyFiles tabs and dual panes into VEXPL Multi-Workspace Tabs (up to 8).
+  - **1-Click `▸ Enable State API in RustyFiles`**: Safely enables `state_api = true` in `%APPDATA%\RustyFiles\settings.toml` (with `.bak` backup) for instant live dual-pane & tab sync.
+  - **Live Top-Bar `RF` Pill**: Displays running/sync status (`RF ●`, `RF ⇄`, `RF ○`); left-click opens the RustyFiles Hub, right-click toggles Two-Way Sync.
+- **Cross-Edition In-App Updater (`updater.rs`)**:
+  - Resolves GitHub's authoritative `/releases/latest` (`main`) instead of getting overshadowed by archived pre-releases, strictly filters Core vs. NINETENTWO Edition assets, and allows both Core and NINETENTWO Edition builds to upgrade to `main` at any time without ever downgrading.
+
+---
+
 ## `v0.1.0-beta` — Split Core & With-Widget Installers, 1-Click Downloads & Ubuntu Install Fixes
 
 - **Core vs. With-Widget Split**:
