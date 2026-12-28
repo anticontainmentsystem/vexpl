@@ -742,12 +742,28 @@ fn classify_machine_process(
         || stem == "hermes"
         || stem == "hermes-acp"
         || stem == "hermes-agent"
+        || stem == "pi"
+        || stem == "pi-roam"
+        || stem == "pi-durable"
+        || (stem == "node"
+            && (cmd_l.contains("pi-coding-agent")
+                || cmd_l.contains("pi-roam")
+                || cmd_l.contains("pi-durable")
+                || cmd_l.contains("agy-provider")))
     {
         return Some((
             "AI AGENT",
             [192, 132, 252],
             if stem.starts_with("hermes") {
                 "Hermes Agent autonomous coding harness running on this machine"
+            } else if stem == "pi-roam" || cmd_l.contains("pi-roam") {
+                "Pi Roam local AI workspace server running on this machine"
+            } else if stem == "pi-durable" || cmd_l.contains("pi-durable") {
+                "Pi Durable crash-resilient agent harness running on this machine"
+            } else if stem == "pi" || cmd_l.contains("pi-coding-agent") {
+                "Pi CLI coding agent running on this machine"
+            } else if cmd_l.contains("agy-provider") {
+                "Pi Antigravity local bridge running on this machine"
             } else {
                 "AI coding CLI agent running on this machine"
             },
@@ -959,7 +975,7 @@ fn scan_installed_hook_watchdogs(
 #[cfg(windows)]
 fn scan_os_watcher_processes() -> (String, Vec<MachineWatchdogEntry>) {
     let mut entries: Vec<MachineWatchdogEntry> = Vec::new();
-    let ps_cmd = r#"$procs = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^(vexpl|mcpmount|mcpfs|winfsp|git|watchman|watchexec|cargo-watch|syncthing|rclone|node|bun|deno|codex|claude|antigravity|cursor|windsurf|opencode|goose|openclaw|aider|freehand|hermes|ollama|lmstudio|SearchIndexer|MsMpEng|OneDrive|Dropbox|GoogleDriveFS)' }; foreach ($p in $procs) { $cl = if ($p.CommandLine) { $p.CommandLine -replace '[\r\n\t]+', ' ' } else { '' }; "$($p.ProcessId)`t$($p.Name)`t$cl" }"#;
+    let ps_cmd = r#"$procs = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^(vexpl|mcpmount|mcpfs|winfsp|git|watchman|watchexec|cargo-watch|syncthing|rclone|node|bun|deno|codex|claude|antigravity|cursor|windsurf|opencode|goose|openclaw|aider|freehand|hermes|pi|pi-roam|pi-durable|ollama|lmstudio|SearchIndexer|MsMpEng|OneDrive|Dropbox|GoogleDriveFS)' }; foreach ($p in $procs) { $cl = if ($p.CommandLine) { $p.CommandLine -replace '[\r\n\t]+', ' ' } else { '' }; "$($p.ProcessId)`t$($p.Name)`t$cl" }"#;
     let out = std::process::Command::new("powershell.exe")
         .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", ps_cmd])
         .creation_flags(CREATE_NO_WINDOW)

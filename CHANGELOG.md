@@ -2,6 +2,14 @@
 
 All notable changes to VEXPL are documented here.
 
+## `v1.0.0-beta.4` — Pi CLI, Pi Roam & Pi Durable Harness Detection
+
+- **Pi Suite First-Class Harness Support**:
+  - Auto-detects **Pi CLI** (`[PI]`), **Pi Roam** (`[PRM]`), and **Pi Durable** (`[PDR]`) on `PATH` and in `%LOCALAPPDATA%\Pi\bin` / `%LOCALAPPDATA%\Pi\install\bin`, with launch buttons under `AI & MCP → LAUNCH IN THIS VOXEL`.
+  - Added distinct 3D voxel badge colors & callsigns (`[PI]` Warm Amber, `[PRM]` Cyan-Mint, `[PDR]` Durable Emerald) and **Machine Watchdogs** process classification for `pi`, `pi-roam`, `pi-durable`, and `pi-agy-bridge`.
+
+---
+
 ## `v1.0.0-beta.3` — 1-Click Automatic Hook for Hermes Agent
 
 - **Hermes Agent Automatic YAML Hook (`AI & MCP → 2 · Automatic Hooks`)**:

@@ -881,6 +881,27 @@ pub fn detect_agent_harnesses() -> Vec<DetectedAgentHarness> {
             &["hermes.exe", "hermes.cmd", "hermes", "hermes-agent"],
             "Nous Research autonomous agent harness",
         ),
+        (
+            "pi-cli",
+            "Pi CLI",
+            "pi",
+            &["pi.cmd", "pi.exe", "pi"],
+            "Pi modular terminal coding agent",
+        ),
+        (
+            "pi-roam",
+            "Pi Roam",
+            "pi-roam",
+            &["pi-roam.cmd", "pi-roam.exe", "pi-roam"],
+            "Pi Roam local AI web workspace & server",
+        ),
+        (
+            "pi-durable",
+            "Pi Durable",
+            "pi-durable",
+            &["pi-durable.cmd", "pi-durable.exe", "pi-durable"],
+            "Pi Durable crash-resilient agent harness",
+        ),
     ];
 
     let user_profile = std::env::var("USERPROFILE").ok().map(PathBuf::from);
@@ -902,6 +923,8 @@ pub fn detect_agent_harnesses() -> Vec<DetectedAgentHarness> {
                 }
                 if let Some(ref lad) = local_appdata {
                     extra.push(lad.join("hermes").join("bin").join(bin));
+                    extra.push(lad.join("Pi").join("bin").join(bin));
+                    extra.push(lad.join("Pi").join("install").join("bin").join(bin));
                 }
                 if let Some(ref ad) = appdata {
                     extra.push(ad.join("npm").join(bin));

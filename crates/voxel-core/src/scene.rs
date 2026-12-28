@@ -290,6 +290,19 @@ pub fn agent_identity_color_and_callsign(source: &str) -> ([u8; 3], String, bool
     if lower.contains("hermes") {
         return ([139, 92, 246], "HRM".to_string(), true); // Nous Hermes Royal Violet
     }
+    if lower.contains("pi roam") || lower.contains("pi-roam") {
+        return ([34, 211, 238], "PRM".to_string(), true); // Pi Roam Cyan-Mint
+    }
+    if lower.contains("pi durable") || lower.contains("pi-durable") {
+        return ([16, 185, 129], "PDR".to_string(), true); // Pi Durable Emerald
+    }
+    if lower == "pi"
+        || lower.contains("pi cli")
+        || lower.contains("pi-cli")
+        || lower.contains("pi-coding-agent")
+    {
+        return ([245, 158, 11], "PI".to_string(), true); // Pi CLI Warm Amber
+    }
 
     // Local Model Runtimes & Multi-Agent Frameworks
     if lower.contains("ollama") {
@@ -4656,6 +4669,9 @@ mod tests {
             ("Goose", "GSE", true),
             ("OpenClaw", "OCW", true),
             ("Hermes Agent", "HRM", true),
+            ("Pi CLI", "PI", true),
+            ("Pi Roam", "PRM", true),
+            ("Pi Durable", "PDR", true),
             ("Aider", "AID", true),
             ("Cline", "CLN", true),
             ("Roo Code", "ROO", true),
