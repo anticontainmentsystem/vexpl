@@ -10,10 +10,17 @@ use std::os::windows::process::CommandExt;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const RELEASES_LATEST_URL: &str =
+    "https://api.github.com/repos/anticontainmentsystem/vexpl/releases/latest";
 pub const RELEASES_API_URL: &str =
-    "https://api.github.com/repos/anticontainmentsystem/vexpl/releases?per_page=8";
+    "https://api.github.com/repos/anticontainmentsystem/vexpl/releases?per_page=10";
 pub const RELEASES_WEB_URL: &str =
     "https://github.com/anticontainmentsystem/vexpl/releases";
+
+pub fn is_ninetentwo_edition() -> bool {
+    let low = CURRENT_VERSION.to_ascii_lowercase();
+    low.contains("ninetentwo") || low.contains("with-widget")
+}
 
 #[derive(Debug, Clone)]
 pub struct ReleaseAsset {
@@ -88,6 +95,22 @@ pub fn parse_semver(raw: &str) -> (u32, u32, u32, u8, u32) {
 
 pub fn is_version_newer(current: &str, candidate: &str) -> bool {
     parse_semver(candidate).cmp(&parse_semver(current)) == Ordering::Greater
+}
+
+/// Upgrade eligibility rule across Core (`main`) and NINETENTWO Edition:
+/// - Standard semver comparison (`candidate > current`).
+/// - Also allows legacy pre-reset `0.9.x` builds to cleanly upgrade to the `0.1.x+` `main` Latest release.
+pub fn is_upgrade_available(current: &str, candidate: &str, candidate_is_main_latest: bool) -> bool {
+    let cur = parse_semver(current);
+    let cand = parse_semver(candidate);
+    if cand > cur {
+        return true;
+    }
+    // Legacy 0.9.x builds (before the v0.1.0-beta reset) can upgrade directly onto main Latest
+    if candidate_is_main_latest && cur.0 == 0 && cur.1 >= 9 && cand.0 == 0 && cand.1 < 9 {
+        return true;
+    }
+    false
 }
 
 /// Parses a standard `sha256sum` file (`<64-hex>  <filename>`) for a given asset filename.
@@ -451,101 +474,162 @@ fn extract_assets(release_obj: &str) -> Vec<ReleaseAsset> {
     out
 }
 
-fn pick_os_asset(assets: &[ReleaseAsset]) -> Option<ReleaseAsset> {
-    #[cfg(windows)]
-    {
-        assets
-            .iter()
-            .find(|a| a.name.to_ascii_lowercase().ends_with("setup.exe"))
-            .or_else(|| {
-                assets
-                    .iter()
-                    .find(|a| a.name.to_ascii_lowercase().ends_with(".exe"))
-            })
-            .or_else(|| {
-                assets
-                    .iter()
-                    .find(|a| a.name.to_ascii_lowercase().contains("windows") && a.name.ends_with(".zip"))
-            })
-            .cloned()
-    }
-    #[cfg(not(windows))]
-    {
-        let is_appimage = std::env::var_os("APPIMAGE").is_some();
-        if is_appimage {
-            assets
+fn is_variant_asset(name: &str) -> bool {
+    let low = name.to_ascii_lowercase();
+    low.contains("withwidget") || low.contains("with-widget") || low.contains("ninetentwo")
+}
+
+fn pick_os_asset(assets: &[ReleaseAsset], prefer_ninetentwo: bool) -> Option<ReleaseAsset> {
+    let pick_from = |slice: &[&ReleaseAsset]| -> Option<ReleaseAsset> {
+        #[cfg(windows)]
+        {
+            slice
                 .iter()
-                .find(|a| a.name.ends_with(".AppImage"))
-                .or_else(|| assets.iter().find(|a| a.name.ends_with(".deb")))
-                .cloned()
-        } else {
-            assets
-                .iter()
-                .find(|a| a.name.ends_with(".deb"))
-                .or_else(|| assets.iter().find(|a| a.name.ends_with(".AppImage")))
-                .cloned()
+                .find(|a| a.name.to_ascii_lowercase().ends_with("setup.exe"))
+                .or_else(|| slice.iter().find(|a| a.name.to_ascii_lowercase().ends_with(".exe")))
+                .or_else(|| {
+                    slice
+                        .iter()
+                        .find(|a| a.name.to_ascii_lowercase().contains("windows") && a.name.ends_with(".zip"))
+                })
+                .map(|a| (*a).clone())
+        }
+        #[cfg(not(windows))]
+        {
+            let is_appimage = std::env::var_os("APPIMAGE").is_some();
+            if is_appimage {
+                slice
+                    .iter()
+                    .find(|a| a.name.ends_with(".AppImage"))
+                    .or_else(|| slice.iter().find(|a| a.name.ends_with(".deb")))
+                    .map(|a| (*a).clone())
+            } else {
+                slice
+                    .iter()
+                    .find(|a| a.name.ends_with(".deb"))
+                    .or_else(|| slice.iter().find(|a| a.name.ends_with(".AppImage")))
+                    .map(|a| (*a).clone())
+            }
+        }
+    };
+
+    let core_assets: Vec<&ReleaseAsset> = assets.iter().filter(|a| !is_variant_asset(&a.name)).collect();
+    if prefer_ninetentwo {
+        let variant_assets: Vec<&ReleaseAsset> =
+            assets.iter().filter(|a| is_variant_asset(&a.name)).collect();
+        if let Some(v) = pick_from(&variant_assets) {
+            return Some(v);
         }
     }
+    pick_from(&core_assets)
+}
+
+fn parse_release_object(
+    robj: &str,
+    prefer_ninetentwo: bool,
+    is_main_latest: bool,
+) -> Option<UpdateInfo> {
+    if extract_json_bool(robj, "draft").unwrap_or(false) {
+        return None;
+    }
+    let is_pre = extract_json_bool(robj, "prerelease").unwrap_or(false);
+    let tag_name = extract_json_string(robj, "tag_name")?;
+    let version = tag_name.trim_start_matches(['v', 'V']).to_string();
+    let title = extract_json_string(robj, "name").unwrap_or_else(|| tag_name.clone());
+    let notes = extract_json_string(robj, "body").unwrap_or_default();
+    let html_url =
+        extract_json_string(robj, "html_url").unwrap_or_else(|| RELEASES_WEB_URL.to_string());
+    let assets = extract_assets(robj);
+    let recommended_asset = pick_os_asset(&assets, prefer_ninetentwo);
+    let checksums_asset = assets
+        .iter()
+        .find(|a| a.name.eq_ignore_ascii_case("SHA256SUMS.txt"))
+        .cloned();
+
+    Some(UpdateInfo {
+        tag_name,
+        version: version.clone(),
+        title,
+        notes,
+        html_url,
+        is_prerelease: is_pre,
+        is_newer: is_upgrade_available(CURRENT_VERSION, &version, is_main_latest),
+        recommended_asset,
+        checksums_asset,
+    })
 }
 
 /// Checks GitHub Releases (blocking — always call from a background thread).
+///
+/// Cross-edition upgrade policy:
+/// - Both Core (`main`) and NINETENTWO Edition can ALWAYS upgrade to the `main` Latest release.
+/// - NINETENTWO Edition checks both NINETENTWO Edition releases and `main` Latest: it prefers a
+///   newer NINETENTWO release only when that release's version is >= `main` Latest and > current;
+///   otherwise, if `main` Latest is newer, it upgrades core VEXPL to `main` (without downgrading).
 pub fn check_for_updates_blocking() -> UpdateCheckResult {
-    let body = match curl_fetch_string(RELEASES_API_URL) {
-        Ok(b) => b,
-        Err(e) => return UpdateCheckResult::Error(e),
-    };
+    let ntt_edition = is_ninetentwo_edition();
 
-    let current_is_pre = CURRENT_VERSION.contains('-');
-    let mut best: Option<UpdateInfo> = None;
+    // 1. Authoritative Core `main` Latest release
+    let main_latest = curl_fetch_string(RELEASES_LATEST_URL)
+        .ok()
+        .and_then(|body| parse_release_object(&body, false, true));
 
-    for robj in split_json_array_objects(&body) {
-        if extract_json_bool(robj, "draft").unwrap_or(false) {
-            continue;
-        }
-        let is_pre = extract_json_bool(robj, "prerelease").unwrap_or(false);
-        // If user is on a stable build, skip pre-releases; if on alpha/beta, include newer betas & stables
-        if is_pre && !current_is_pre {
-            continue;
-        }
-        let Some(tag_name) = extract_json_string(robj, "tag_name") else {
-            continue;
-        };
-        let version = tag_name.trim_start_matches(['v', 'V']).to_string();
-        let title = extract_json_string(robj, "name").unwrap_or_else(|| tag_name.clone());
-        let notes = extract_json_string(robj, "body").unwrap_or_default();
-        let html_url =
-            extract_json_string(robj, "html_url").unwrap_or_else(|| RELEASES_WEB_URL.to_string());
-        let assets = extract_assets(robj);
-        let recommended_asset = pick_os_asset(&assets);
-        let checksums_asset = assets
-            .iter()
-            .find(|a| a.name.eq_ignore_ascii_case("SHA256SUMS.txt"))
-            .cloned();
-
-        let info = UpdateInfo {
-            tag_name,
-            version: version.clone(),
-            title,
-            notes,
-            html_url,
-            is_prerelease: is_pre,
-            is_newer: is_version_newer(CURRENT_VERSION, &version),
-            recommended_asset,
-            checksums_asset,
-        };
-
-        let replace = match &best {
-            None => true,
-            Some(prev) => parse_semver(&info.version) > parse_semver(&prev.version),
-        };
-        if replace {
-            best = Some(info);
+    // 2. If running NINETENTWO Edition, also check recent releases for a newer NINETENTWO build
+    let mut ntt_best: Option<UpdateInfo> = None;
+    if ntt_edition {
+        if let Ok(body) = curl_fetch_string(RELEASES_API_URL) {
+            for robj in split_json_array_objects(&body) {
+                let Some(tag) = extract_json_string(robj, "tag_name") else {
+                    continue;
+                };
+                let low_tag = tag.to_ascii_lowercase();
+                let assets = extract_assets(robj);
+                let has_ntt_asset = assets.iter().any(|a| is_variant_asset(&a.name));
+                if !low_tag.contains("ninetentwo") && !has_ntt_asset {
+                    continue;
+                }
+                if let Some(info) = parse_release_object(robj, true, false) {
+                    let replace = match &ntt_best {
+                        None => true,
+                        Some(prev) => parse_semver(&info.version) > parse_semver(&prev.version),
+                    };
+                    if replace {
+                        ntt_best = Some(info);
+                    }
+                }
+            }
         }
     }
 
-    match best {
-        Some(info) => UpdateCheckResult::Ready(info),
-        None => UpdateCheckResult::Error("No published releases found on GitHub.".to_string()),
+    // 3. Choose the best upgrade according to cross-edition rule:
+    //    - If NINETENTWO build is strictly newer than current AND >= main_latest, use it.
+    //    - Otherwise use main_latest (both editions can always upgrade to main!).
+    if let (Some(ntt), Some(main_rel)) = (&ntt_best, &main_latest) {
+        if ntt.is_newer && parse_semver(&ntt.version) >= parse_semver(&main_rel.version) {
+            return UpdateCheckResult::Ready(ntt.clone());
+        }
+        return UpdateCheckResult::Ready(main_rel.clone());
+    }
+    if let Some(main_rel) = main_latest {
+        return UpdateCheckResult::Ready(main_rel);
+    }
+    if let Some(ntt) = ntt_best {
+        return UpdateCheckResult::Ready(ntt);
+    }
+
+    // Fallback if `/releases/latest` is unreachable: scan releases list directly
+    match curl_fetch_string(RELEASES_API_URL) {
+        Ok(body) => {
+            if let Some(first) = split_json_array_objects(&body)
+                .into_iter()
+                .find_map(|robj| parse_release_object(robj, ntt_edition, true))
+            {
+                UpdateCheckResult::Ready(first)
+            } else {
+                UpdateCheckResult::Error("No published releases found on GitHub.".to_string())
+            }
+        }
+        Err(e) => UpdateCheckResult::Error(e),
     }
 }
 
@@ -705,5 +789,51 @@ c9d05d46d1507d30ce10b1daee1e853fc7a1ee3ae21b3d6847683f40240762a4  vexpl_0.4.0-be
             Some("c9d05d46d1507d30ce10b1daee1e853fc7a1ee3ae21b3d6847683f40240762a4")
         );
         assert_eq!(parse_expected_sha256(sums, "missing.exe"), None);
+    }
+
+    #[test]
+    fn cross_edition_upgrade_and_asset_selection() {
+        // Core 0.1.0-beta -> main 0.1.1-beta
+        assert!(is_upgrade_available("0.1.0-beta", "0.1.1-beta", true));
+        // Legacy 0.9.10-beta.2 -> main 0.1.1-beta Latest
+        assert!(is_upgrade_available("0.9.10-beta.2", "0.1.1-beta", true));
+        // Never downgrade from 0.1.1-beta to 0.1.0-beta
+        assert!(!is_upgrade_available("0.1.1-beta", "0.1.0-beta", false));
+        assert!(!is_upgrade_available("0.1.1-beta", "0.1.0-beta", true));
+
+        let assets = vec![
+            ReleaseAsset {
+                name: "VEXPL-WithWidget-0.1.0-beta-Windows-x64-Setup.exe".into(),
+                download_url: "https://example.invalid/w.exe".into(),
+                size: 100,
+            },
+            ReleaseAsset {
+                name: "VEXPL-0.1.0-beta-Windows-x64-Setup.exe".into(),
+                download_url: "https://example.invalid/core.exe".into(),
+                size: 100,
+            },
+            ReleaseAsset {
+                name: "vexpl-with-widget_0.1.0-beta_amd64.deb".into(),
+                download_url: "https://example.invalid/w.deb".into(),
+                size: 100,
+            },
+            ReleaseAsset {
+                name: "vexpl_0.1.0-beta_amd64.deb".into(),
+                download_url: "https://example.invalid/core.deb".into(),
+                size: 100,
+            },
+        ];
+        // Core always picks core asset, never variant
+        let core_pick = pick_os_asset(&assets, false).expect("core asset");
+        assert!(!is_variant_asset(&core_pick.name));
+        // NINETENTWO Edition picks variant when present, and falls back to core when absent
+        let ntt_pick = pick_os_asset(&assets, true).expect("ntt asset");
+        assert!(is_variant_asset(&ntt_pick.name));
+        let core_only: Vec<ReleaseAsset> = assets
+            .into_iter()
+            .filter(|a| !is_variant_asset(&a.name))
+            .collect();
+        let fallback_pick = pick_os_asset(&core_only, true).expect("fallback core asset");
+        assert!(!is_variant_asset(&fallback_pick.name));
     }
 }
