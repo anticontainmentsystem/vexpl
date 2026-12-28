@@ -739,11 +739,18 @@ fn classify_machine_process(
         || stem == "openclaw"
         || stem == "aider"
         || stem == "freehand"
+        || stem == "hermes"
+        || stem == "hermes-acp"
+        || stem == "hermes-agent"
     {
         return Some((
             "AI AGENT",
             [192, 132, 252],
-            "AI coding CLI agent running on this machine",
+            if stem.starts_with("hermes") {
+                "Hermes Agent autonomous coding harness running on this machine"
+            } else {
+                "AI coding CLI agent running on this machine"
+            },
         ));
     }
     if stem == "ollama" || stem.contains("lmstudio") {
@@ -947,7 +954,7 @@ fn scan_installed_hook_watchdogs(
 #[cfg(windows)]
 fn scan_os_watcher_processes() -> (String, Vec<MachineWatchdogEntry>) {
     let mut entries: Vec<MachineWatchdogEntry> = Vec::new();
-    let ps_cmd = r#"$procs = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^(vexpl|mcpmount|mcpfs|winfsp|git|watchman|watchexec|cargo-watch|syncthing|rclone|node|bun|deno|codex|claude|antigravity|cursor|windsurf|opencode|goose|openclaw|aider|freehand|ollama|lmstudio|SearchIndexer|MsMpEng|OneDrive|Dropbox|GoogleDriveFS)' }; foreach ($p in $procs) { $cl = if ($p.CommandLine) { $p.CommandLine -replace '[\r\n\t]+', ' ' } else { '' }; "$($p.ProcessId)`t$($p.Name)`t$cl" }"#;
+    let ps_cmd = r#"$procs = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^(vexpl|mcpmount|mcpfs|winfsp|git|watchman|watchexec|cargo-watch|syncthing|rclone|node|bun|deno|codex|claude|antigravity|cursor|windsurf|opencode|goose|openclaw|aider|freehand|hermes|ollama|lmstudio|SearchIndexer|MsMpEng|OneDrive|Dropbox|GoogleDriveFS)' }; foreach ($p in $procs) { $cl = if ($p.CommandLine) { $p.CommandLine -replace '[\r\n\t]+', ' ' } else { '' }; "$($p.ProcessId)`t$($p.Name)`t$cl" }"#;
     let out = std::process::Command::new("powershell.exe")
         .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", ps_cmd])
         .creation_flags(CREATE_NO_WINDOW)

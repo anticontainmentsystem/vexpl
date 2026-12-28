@@ -874,9 +874,17 @@ pub fn detect_agent_harnesses() -> Vec<DetectedAgentHarness> {
             &["openclaw.exe", "openclaw.cmd", "openclaw"],
             "Autonomous local agent harness",
         ),
+        (
+            "hermes",
+            "Hermes Agent",
+            "hermes",
+            &["hermes.exe", "hermes.cmd", "hermes", "hermes-agent"],
+            "Nous Research autonomous agent harness",
+        ),
     ];
 
     let user_profile = std::env::var("USERPROFILE").ok().map(PathBuf::from);
+    let local_appdata = std::env::var("LOCALAPPDATA").ok().map(PathBuf::from);
     let appdata = std::env::var("APPDATA").ok().map(PathBuf::from);
     let home = std::env::var("HOME").ok().map(PathBuf::from);
 
@@ -890,6 +898,10 @@ pub fn detect_agent_harnesses() -> Vec<DetectedAgentHarness> {
                     extra.push(up.join(".local").join("bin").join(bin));
                     extra.push(up.join("scoop").join("shims").join(bin));
                     extra.push(up.join(".cargo").join("bin").join(bin));
+                    extra.push(up.join(".hermes").join("bin").join(bin));
+                }
+                if let Some(ref lad) = local_appdata {
+                    extra.push(lad.join("hermes").join("bin").join(bin));
                 }
                 if let Some(ref ad) = appdata {
                     extra.push(ad.join("npm").join(bin));
@@ -898,6 +910,7 @@ pub fn detect_agent_harnesses() -> Vec<DetectedAgentHarness> {
                     extra.push(h.join(".local/bin").join(bin));
                     extra.push(h.join(".cargo/bin").join(bin));
                     extra.push(h.join(".npm-global/bin").join(bin));
+                    extra.push(h.join(".hermes/bin").join(bin));
                 }
             }
             found = find_first_existing(&extra);

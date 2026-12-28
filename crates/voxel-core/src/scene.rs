@@ -287,6 +287,9 @@ pub fn agent_identity_color_and_callsign(source: &str) -> ([u8; 3], String, bool
     if lower.contains("freehand") {
         return ([255, 138, 42], "FRH".to_string(), true); // Freehand Amber Orange
     }
+    if lower.contains("hermes") {
+        return ([139, 92, 246], "HRM".to_string(), true); // Nous Hermes Royal Violet
+    }
 
     // Local Model Runtimes & Multi-Agent Frameworks
     if lower.contains("ollama") {
@@ -4652,6 +4655,7 @@ mod tests {
             ("OpenCode", "OPC", true),
             ("Goose", "GSE", true),
             ("OpenClaw", "OCW", true),
+            ("Hermes Agent", "HRM", true),
             ("Aider", "AID", true),
             ("Cline", "CLN", true),
             ("Roo Code", "ROO", true),
