@@ -70,6 +70,64 @@ pub enum AgentBridgeEvent {
     HookSetBackdrop(BackdropHookPatch),
     HookUpsertVoxelBadge(CustomVoxelBadge),
     HookRemoveVoxelBadge(String),
+    AgentSettingsPatch(Box<AgentSettingsPatch>),
+    AgentSettingsRevert,
+    AgentReloadWidgets {
+        id: String,
+        installed: bool,
+    },
+    AgentLibraryWidget {
+        id: String,
+        install: bool,
+    },
+}
+
+/// Complete patch payload for `POST /v1/settings` (gated by user opt-in `agent_full_control`).
+/// Covers EVERY persisted and runtime VEXPL setting (Secrets Vault remains strictly off-limits).
+#[derive(Debug, Clone, Default)]
+pub struct AgentSettingsPatch {
+    // Workspace & Navigation
+    pub root_path: Option<String>,
+    pub saved_root: Option<String>,
+    pub pinned_folders: Option<Vec<String>>,
+    pub workspace_tabs: Option<Vec<String>>,
+    // Cache
+    pub cache_enabled: Option<bool>,
+    pub cache_dir: Option<String>,
+    pub cache_exit_policy: Option<String>,
+    // Right panel & Follow AI
+    pub right_widget_order: Option<Vec<String>>,
+    pub follow_ai_camera: Option<bool>,
+    pub follow_ai_searches: Option<bool>,
+    pub auto_turn_face: Option<bool>,
+    pub lan_bridge_enabled: Option<bool>,
+    // WorkspaceLayoutSettings (ALL 19 fields)
+    pub drawer_open: Option<bool>,
+    pub right_panel_open: Option<bool>,
+    pub show_telemetry_terminal: Option<bool>,
+    pub show_legend: Option<bool>,
+    pub show_controls_widget: Option<bool>,
+    pub show_notifications: Option<bool>,
+    pub minimap_pinned: Option<bool>,
+    pub left_panel_width: Option<f32>,
+    pub right_panel_width: Option<f32>,
+    pub include_system: Option<bool>,
+    pub include_symlinks: Option<bool>,
+    pub direct_only: Option<bool>,
+    pub editor_follow_agent: Option<bool>,
+    pub editor_highlight_changes: Option<bool>,
+    pub match_rf_accent: Option<bool>,
+    pub prefer_rustyfiles_fm: Option<bool>,
+    pub auto_check_updates: Option<bool>,
+    pub pan_mouse_button: Option<String>,
+    pub pan_hold_key: Option<String>,
+    // Runtime view, drawer tab, RustyFiles live sync, and 3D Backdrop
+    pub view_mode: Option<String>,
+    pub drawer_tab: Option<String>,
+    pub follow_rustyfiles: Option<bool>,
+    pub sync_vexpl_to_rf: Option<bool>,
+    pub follow_rf_auto_root: Option<bool>,
+    pub backdrop: Option<BackdropHookPatch>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -104,6 +162,11 @@ pub struct SharedWorkspaceState {
     pub widget_states: HashMap<String, HashMap<String, String>>,
     pub event_seq: u64,
     pub event_log: Vec<(u64, String, String)>, // (seq, event_type, raw_json_payload)
+    // Opt-in Agent Control Grants (strictly user-controlled, OFF by default)
+    pub agent_full_control: bool,
+    pub agent_widget_install: bool,
+    /// Complete JSON snapshot of EVERY VEXPL setting served by `GET /v1/settings`.
+    pub settings_json: String,
 }
 
 struct LanBridgeRuntime {
@@ -344,7 +407,14 @@ pub fn build_bridge_info_json(
     \"POST /v1/hooks/view\",\n\
     \"POST /v1/hooks/backdrop\",\n\
     \"POST /v1/hooks/voxel-badge\",\n\
-    \"DELETE /v1/hooks/voxel-badge/<id>\"\n\
+    \"DELETE /v1/hooks/voxel-badge/<id>\",\n\
+    \"GET /v1/permissions\",\n\
+    \"GET /v1/settings\",\n\
+    \"POST /v1/settings\",\n\
+    \"POST /v1/settings/revert\",\n\
+    \"POST /v1/widgets/install\",\n\
+    \"DELETE /v1/widgets/<id>/uninstall\",\n\
+    \"POST /v1/widgets/library\"\n\
   ]\n\
 }}\n",
         json_escape(version),
@@ -454,6 +524,7 @@ pub fn build_onboarding_markdown(
    - `POST {base}/event` — Pulse a file/folder (`{{\"agent\":\"<Your Name>\",\"action\":\"read|edit|create|delete|search\",\"path\":\"<absolute-path>\",\"query\":\"<optional>\"}}`)\n\
    - `POST {base}/focus` — Move VEXPL's 3D camera (`{{\"path\":\"<absolute-folder-path>\"}}`)\n\
    - **Widget API v2:** `GET {base}/v1/context`, `GET {base}/v1/events?since=0`, `GET {base}/v1/stream` (SSE), `GET/POST {base}/widgets/<id>/state`, `POST/DELETE {base}/widgets/<id>/overlay`, `POST {base}/v1/hooks/toast|view|backdrop|voxel-badge`, `DELETE {base}/v1/hooks/voxel-badge/<id>`\n\
+   - **Full Settings & External Widget Authoring (if granted by user in AI & MCP):** `GET {base}/v1/permissions`, `GET {base}/v1/settings`, `POST {base}/v1/settings` (all settings), `POST {base}/v1/settings/revert`, `POST {base}/v1/widgets/install` (`id`, `widget_toml`, optional `script_name`/`script_content`), `DELETE {base}/v1/widgets/<id>/uninstall`, `POST {base}/v1/widgets/library`\n\
    - File fallback (no HTTP): append one JSON event per line to `{events}`.\n\
    - Always fail silently if VEXPL is not running.\n",
         os = st.os_name,
@@ -1203,6 +1274,85 @@ fn parse_widget_rows_json(body: &str) -> Option<Vec<WidgetRow>> {
     Some(rows)
 }
 
+fn is_safe_widget_filename(name: &str) -> bool {
+    let t = name.trim();
+    if t.is_empty() || t.len() > 96 {
+        return false;
+    }
+    if t.contains('/') || t.contains('\\') || t.contains("..") || t.contains(':') || t.contains('\0') {
+        return false;
+    }
+    !t.starts_with('.')
+}
+
+fn parse_agent_settings_patch_json(body: &str) -> AgentSettingsPatch {
+    let backdrop_obj = json_get_object(body, "backdrop");
+    let has_flat_backdrop = json_get_str(body, "backdrop_mode").is_some()
+        || json_get_bool(body, "grid_visible").is_some()
+        || json_get_str(body, "grid_color").is_some()
+        || json_get_f32(body, "grid_opacity").is_some()
+        || json_get_f32(body, "grid_spacing").is_some()
+        || json_get_f32(body, "grid_thickness").is_some()
+        || json_get_str(body, "bg_color").is_some()
+        || json_get_str(body, "wallpaper_path").is_some()
+        || json_get_str(body, "wallpaper_fit").is_some()
+        || json_get_f32(body, "wallpaper_dim").is_some()
+        || json_get_bool(body, "wallpaper_grid_overlay").is_some()
+        || json_get_bool(body, "wallpaper_parallax").is_some();
+
+    let backdrop = if let Some(ref bobj) = backdrop_obj {
+        Some(parse_backdrop_patch_json(bobj))
+    } else if has_flat_backdrop {
+        let mut p = parse_backdrop_patch_json(body);
+        if let Some(bm) = json_get_str(body, "backdrop_mode") {
+            p.mode = Some(BackdropMode::from_str(&bm));
+        }
+        Some(p)
+    } else {
+        None
+    };
+
+    AgentSettingsPatch {
+        root_path: json_get_str(body, "root_path"),
+        saved_root: json_get_str(body, "saved_root"),
+        pinned_folders: json_get_str_array(body, "pinned_folders"),
+        workspace_tabs: json_get_str_array(body, "workspace_tabs"),
+        cache_enabled: json_get_bool(body, "cache_enabled"),
+        cache_dir: json_get_str(body, "cache_dir"),
+        cache_exit_policy: json_get_str(body, "cache_exit_policy"),
+        right_widget_order: json_get_str_array(body, "right_widget_order"),
+        follow_ai_camera: json_get_bool(body, "follow_ai_camera"),
+        follow_ai_searches: json_get_bool(body, "follow_ai_searches"),
+        auto_turn_face: json_get_bool(body, "auto_turn_face"),
+        lan_bridge_enabled: json_get_bool(body, "lan_bridge_enabled"),
+        drawer_open: json_get_bool(body, "drawer_open"),
+        right_panel_open: json_get_bool(body, "right_panel_open"),
+        show_telemetry_terminal: json_get_bool(body, "show_telemetry_terminal"),
+        show_legend: json_get_bool(body, "show_legend"),
+        show_controls_widget: json_get_bool(body, "show_controls_widget"),
+        show_notifications: json_get_bool(body, "show_notifications"),
+        minimap_pinned: json_get_bool(body, "minimap_pinned"),
+        left_panel_width: json_get_f32(body, "left_panel_width"),
+        right_panel_width: json_get_f32(body, "right_panel_width"),
+        include_system: json_get_bool(body, "include_system"),
+        include_symlinks: json_get_bool(body, "include_symlinks"),
+        direct_only: json_get_bool(body, "direct_only"),
+        editor_follow_agent: json_get_bool(body, "editor_follow_agent"),
+        editor_highlight_changes: json_get_bool(body, "editor_highlight_changes"),
+        match_rf_accent: json_get_bool(body, "match_rf_accent"),
+        prefer_rustyfiles_fm: json_get_bool(body, "prefer_rustyfiles_fm"),
+        auto_check_updates: json_get_bool(body, "auto_check_updates"),
+        pan_mouse_button: json_get_str(body, "pan_mouse_button"),
+        pan_hold_key: json_get_str(body, "pan_hold_key"),
+        view_mode: json_get_str(body, "view_mode"),
+        drawer_tab: json_get_str(body, "drawer_tab"),
+        follow_rustyfiles: json_get_bool(body, "follow_rustyfiles"),
+        sync_vexpl_to_rf: json_get_bool(body, "sync_vexpl_to_rf"),
+        follow_rf_auto_root: json_get_bool(body, "follow_rf_auto_root"),
+        backdrop,
+    }
+}
+
 fn parse_backdrop_patch_json(obj: &str) -> BackdropHookPatch {
     BackdropHookPatch {
         mode: json_get_str(obj, "mode").map(|m| BackdropMode::from_str(&m)),
@@ -1732,7 +1882,7 @@ fn handle_client(
         ("GET", "/") | ("GET", "/health") => {
             let st = shared_state.lock().map(|g| g.clone()).unwrap_or_default();
             let body = format!(
-                "{{\"app\":\"VEXPL\",\"version\":\"{}\",\"machine\":\"{}\",\"os\":\"{}\",\"bridge\":\"active\",\"port\":{port},\"base_url\":\"http://127.0.0.1:{port}\",\"onboarding_url\":\"http://127.0.0.1:{port}/onboarding\",\"bridge_file\":\"{}\",\"endpoints\":[\"GET /onboarding\",\"GET /onboarding.json\",\"GET /status\",\"GET /map\",\"GET /search\",\"POST /search\",\"POST /search/symbols\",\"POST /register\",\"POST /unregister\",\"POST /event\",\"POST /focus\",\"GET /widgets\",\"POST /widgets/register\",\"GET /widgets/<id>/state\",\"POST /widgets/<id>/state\",\"POST /widgets/<id>/overlay\",\"DELETE /widgets/<id>/overlay\",\"DELETE /widgets/<id>\",\"GET /v1/context\",\"GET /v1/events\",\"GET /v1/stream\",\"POST /v1/hooks/toast\",\"POST /v1/hooks/view\",\"POST /v1/hooks/backdrop\",\"POST /v1/hooks/voxel-badge\",\"DELETE /v1/hooks/voxel-badge/<id>\"]}}",
+                "{{\"app\":\"VEXPL\",\"version\":\"{}\",\"machine\":\"{}\",\"os\":\"{}\",\"bridge\":\"active\",\"port\":{port},\"base_url\":\"http://127.0.0.1:{port}\",\"onboarding_url\":\"http://127.0.0.1:{port}/onboarding\",\"bridge_file\":\"{}\",\"endpoints\":[\"GET /onboarding\",\"GET /onboarding.json\",\"GET /status\",\"GET /map\",\"GET /search\",\"POST /search\",\"POST /search/symbols\",\"POST /register\",\"POST /unregister\",\"POST /event\",\"POST /focus\",\"GET /widgets\",\"POST /widgets/register\",\"GET /widgets/<id>/state\",\"POST /widgets/<id>/state\",\"POST /widgets/<id>/overlay\",\"DELETE /widgets/<id>/overlay\",\"DELETE /widgets/<id>\",\"GET /v1/context\",\"GET /v1/events\",\"GET /v1/stream\",\"POST /v1/hooks/toast\",\"POST /v1/hooks/view\",\"POST /v1/hooks/backdrop\",\"POST /v1/hooks/voxel-badge\",\"DELETE /v1/hooks/voxel-badge/<id>\",\"GET /v1/permissions\",\"GET /v1/settings\",\"POST /v1/settings\",\"POST /v1/settings/revert\",\"POST /v1/widgets/install\",\"DELETE /v1/widgets/<id>/uninstall\",\"POST /v1/widgets/library\"]}}",
                 json_escape(&st.version),
                 json_escape(&st.machine_name),
                 json_escape(&st.os_name),
@@ -2524,6 +2674,228 @@ fn handle_client(
                 &mut stream,
                 "200 OK",
                 &format!("{{\"status\":\"badge_removed\",\"id\":\"{}\"}}", json_escape(&id)),
+            );
+        }
+        ("GET", "/v1/permissions") => {
+            let st = shared_state.lock().map(|g| g.clone()).unwrap_or_default();
+            let resp = format!(
+                "{{\"agent_full_control\":{},\"agent_widget_install\":{}}}",
+                st.agent_full_control, st.agent_widget_install
+            );
+            send_http_json(&mut stream, "200 OK", &resp);
+        }
+        ("GET", "/v1/settings") => {
+            let st = shared_state.lock().map(|g| g.clone()).unwrap_or_default();
+            let body_json = if st.settings_json.trim().is_empty() {
+                format!(
+                    "{{\"permissions\":{{\"agent_full_control\":{},\"agent_widget_install\":{}}}}}",
+                    st.agent_full_control, st.agent_widget_install
+                )
+            } else {
+                st.settings_json
+            };
+            send_http_json(&mut stream, "200 OK", &body_json);
+        }
+        ("POST", "/v1/settings") => {
+            let granted = shared_state
+                .lock()
+                .map(|g| g.agent_full_control)
+                .unwrap_or(false);
+            if !granted {
+                send_http_json(
+                    &mut stream,
+                    "403 Forbidden",
+                    "{\"error\":\"Agent Full Settings Control is not granted. Ask the user to enable 'Grant Full Control of All VEXPL Settings' in VEXPL -> AI & MCP.\"}",
+                );
+                return;
+            }
+            let patch = parse_agent_settings_patch_json(body);
+            let _ = tx.send(AgentBridgeEvent::AgentSettingsPatch(Box::new(patch)));
+            send_http_json(
+                &mut stream,
+                "200 OK",
+                "{\"status\":\"settings_applied\",\"revert_available\":true}",
+            );
+        }
+        ("POST", "/v1/settings/revert") => {
+            let granted = shared_state
+                .lock()
+                .map(|g| g.agent_full_control)
+                .unwrap_or(false);
+            if !granted {
+                send_http_json(
+                    &mut stream,
+                    "403 Forbidden",
+                    "{\"error\":\"Agent Full Settings Control is not granted.\"}",
+                );
+                return;
+            }
+            let _ = tx.send(AgentBridgeEvent::AgentSettingsRevert);
+            send_http_json(&mut stream, "200 OK", "{\"status\":\"settings_reverted\"}");
+        }
+        ("POST", "/v1/widgets/install") => {
+            let granted = shared_state
+                .lock()
+                .map(|g| g.agent_widget_install)
+                .unwrap_or(false);
+            if !granted {
+                send_http_json(
+                    &mut stream,
+                    "403 Forbidden",
+                    "{\"error\":\"Agent External Widget Install is not granted. Ask the user to enable 'Allow Agents to Design & Install External Widgets' in VEXPL -> AI & MCP.\"}",
+                );
+                return;
+            }
+            let raw_id = json_get_str(body, "id").unwrap_or_default();
+            let widget_toml = json_get_str(body, "widget_toml")
+                .or_else(|| json_get_str(body, "manifest"))
+                .unwrap_or_default();
+            let id = sanitize_widget_id(&raw_id);
+            if id.is_empty() || widget_toml.trim().is_empty() {
+                send_http_json(
+                    &mut stream,
+                    "400 Bad Request",
+                    "{\"error\":\"Missing required fields: id and widget_toml\"}",
+                );
+                return;
+            }
+            let dest_dir = crate::widgets::widgets_root_dir(config_dir).join(&id);
+            // Validate widget.toml before writing to disk
+            if let Err(err) = crate::widgets::parse_widget_manifest(&widget_toml, &dest_dir) {
+                send_http_json(
+                    &mut stream,
+                    "400 Bad Request",
+                    &format!(
+                        "{{\"error\":\"Invalid widget.toml: {}\"}}",
+                        json_escape(&err)
+                    ),
+                );
+                return;
+            }
+            let script_name = json_get_str(body, "script_name");
+            let script_content = json_get_str(body, "script_content");
+            if let Some(ref sn) = script_name {
+                if !is_safe_widget_filename(sn) {
+                    send_http_json(
+                        &mut stream,
+                        "400 Bad Request",
+                        "{\"error\":\"Invalid script_name: must be a simple filename without path separators or '..'\"}",
+                    );
+                    return;
+                }
+            }
+            if let Err(e) = fs::create_dir_all(&dest_dir) {
+                send_http_json(
+                    &mut stream,
+                    "500 Internal Server Error",
+                    &format!("{{\"error\":\"Could not create widget dir: {}\"}}", json_escape(&e.to_string())),
+                );
+                return;
+            }
+            if let Err(e) = fs::write(dest_dir.join("widget.toml"), widget_toml.as_bytes()) {
+                send_http_json(
+                    &mut stream,
+                    "500 Internal Server Error",
+                    &format!("{{\"error\":\"Could not write widget.toml: {}\"}}", json_escape(&e.to_string())),
+                );
+                return;
+            }
+            if let (Some(sn), Some(sc)) = (script_name, script_content) {
+                let sp = dest_dir.join(&sn);
+                if let Err(e) = fs::write(&sp, sc.as_bytes()) {
+                    send_http_json(
+                        &mut stream,
+                        "500 Internal Server Error",
+                        &format!("{{\"error\":\"Could not write script {}: {}\"}}", json_escape(&sn), json_escape(&e.to_string())),
+                    );
+                    return;
+                }
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = fs::set_permissions(&sp, fs::Permissions::from_mode(0o755));
+                }
+            }
+            if let Some(readme) = json_get_str(body, "readme") {
+                let _ = fs::write(dest_dir.join("README.md"), readme.as_bytes());
+            }
+            let _ = tx.send(AgentBridgeEvent::AgentReloadWidgets {
+                id: id.clone(),
+                installed: true,
+            });
+            send_http_json(
+                &mut stream,
+                "200 OK",
+                &format!(
+                    "{{\"status\":\"widget_installed\",\"id\":\"{}\",\"dir\":\"{}\"}}",
+                    json_escape(&id),
+                    json_escape(&dest_dir.to_string_lossy())
+                ),
+            );
+        }
+        ("DELETE", p) if p.starts_with("/v1/widgets/") && p.ends_with("/uninstall") => {
+            let granted = shared_state
+                .lock()
+                .map(|g| g.agent_widget_install)
+                .unwrap_or(false);
+            if !granted {
+                send_http_json(
+                    &mut stream,
+                    "403 Forbidden",
+                    "{\"error\":\"Agent External Widget Install is not granted.\"}",
+                );
+                return;
+            }
+            let inner = &p["/v1/widgets/".len()..p.len() - "/uninstall".len()];
+            let id = sanitize_widget_id(inner);
+            if id.is_empty() {
+                send_http_json(&mut stream, "400 Bad Request", "{\"error\":\"Invalid widget id\"}");
+                return;
+            }
+            let dest_dir = crate::widgets::widgets_root_dir(config_dir).join(&id);
+            if dest_dir.is_dir() {
+                let _ = fs::remove_dir_all(&dest_dir);
+            }
+            let _ = tx.send(AgentBridgeEvent::AgentReloadWidgets {
+                id: id.clone(),
+                installed: false,
+            });
+            send_http_json(
+                &mut stream,
+                "200 OK",
+                &format!("{{\"status\":\"widget_uninstalled\",\"id\":\"{}\"}}", json_escape(&id)),
+            );
+        }
+        ("POST", "/v1/widgets/library") => {
+            let granted = shared_state
+                .lock()
+                .map(|g| g.agent_widget_install)
+                .unwrap_or(false);
+            if !granted {
+                send_http_json(
+                    &mut stream,
+                    "403 Forbidden",
+                    "{\"error\":\"Agent External Widget Install is not granted.\"}",
+                );
+                return;
+            }
+            let id = json_get_str(body, "id").unwrap_or_default();
+            let install = json_get_bool(body, "install").unwrap_or(true);
+            if id.trim().is_empty() {
+                send_http_json(&mut stream, "400 Bad Request", "{\"error\":\"Missing widget library id\"}");
+                return;
+            }
+            let _ = tx.send(AgentBridgeEvent::AgentLibraryWidget {
+                id: id.clone(),
+                install,
+            });
+            send_http_json(
+                &mut stream,
+                "200 OK",
+                &format!(
+                    "{{\"status\":\"library_updated\",\"id\":\"{}\",\"installed\":{install}}}",
+                    json_escape(&id)
+                ),
             );
         }
         _ => {
@@ -3327,6 +3699,41 @@ mod tests {
         assert!(vb_r.starts_with("HTTP/1.1 200"));
         let vbd_r = send("DELETE", "/v1/hooks/voxel-badge/hot-1", "");
         assert!(vbd_r.starts_with("HTTP/1.1 200"));
+
+        // Opt-in Agent Full Control & Widget Install: MUST be 403 Forbidden by default
+        let perm_r = send("GET", "/v1/permissions", "");
+        assert!(perm_r.contains("\"agent_full_control\":false"), "perm_r: {perm_r}");
+        let set_denied = send("POST", "/v1/settings", r#"{"drawer_open":true}"#);
+        assert!(set_denied.starts_with("HTTP/1.1 403"), "set_denied: {set_denied}");
+        let inst_denied = send("POST", "/v1/widgets/install", r#"{"id":"my-ext","widget_toml":"[widget]\nid=\"my-ext\"\nname=\"My Ext\""}"#);
+        assert!(inst_denied.starts_with("HTTP/1.1 403"), "inst_denied: {inst_denied}");
+
+        // Once explicitly granted by user, both /v1/settings and /v1/widgets/install succeed
+        {
+            let mut st = handle.shared_state.lock().unwrap();
+            st.agent_full_control = true;
+            st.agent_widget_install = true;
+        }
+        let set_ok = send("POST", "/v1/settings", r#"{"drawer_open":true,"pan_mouse_button":"right","view_mode":"git"}"#);
+        assert!(set_ok.starts_with("HTTP/1.1 200"), "set_ok: {set_ok}");
+        let inst_ok = send(
+            "POST",
+            "/v1/widgets/install",
+            r#"{"id":"agent-demo","widget_toml":"[widget]\nid = \"agent-demo\"\nname = \"Agent Demo\"\n\n[[row]]\nkind = \"text\"\ntext = \"Hello from AI\"\n","script_name":"run.py","script_content":"print('ok')\n"}"#,
+        );
+        assert!(inst_ok.starts_with("HTTP/1.1 200"), "inst_ok: {inst_ok}");
+        assert!(tmp.join("widgets").join("agent-demo").join("widget.toml").is_file());
+        assert!(tmp.join("widgets").join("agent-demo").join("run.py").is_file());
+        // Path traversal in script_name must still be rejected even when granted
+        let trav = send(
+            "POST",
+            "/v1/widgets/install",
+            r#"{"id":"agent-demo","widget_toml":"[widget]\nid = \"agent-demo\"\nname = \"Agent Demo\"\n","script_name":"../evil.py","script_content":"bad"}"#,
+        );
+        assert!(trav.starts_with("HTTP/1.1 400"), "trav: {trav}");
+        let uninst = send("DELETE", "/v1/widgets/agent-demo/uninstall", "");
+        assert!(uninst.starts_with("HTTP/1.1 200"), "uninst: {uninst}");
+        assert!(!tmp.join("widgets").join("agent-demo").exists());
 
         // Regression P0-1: short paths `/widgets/state` and `/widgets/overlay` return 400 (never panic)
         let bad_st = send("GET", "/widgets/state", "");

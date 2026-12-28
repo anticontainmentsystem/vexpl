@@ -868,6 +868,8 @@ pub(super) fn apply_new_root(
             auto_turn_face: state.auto_turn_face,
             lan_bridge_enabled: ui.lan_bridge_enabled,
             lan_bridge_token: ui.lan_bridge_token.clone(),
+            agent_full_control: ui.agent_full_control,
+            agent_widget_install: ui.agent_widget_install,
             layout: ui.current_layout_settings(),
         };
         let _ = cfg.save(&cfg_dir);

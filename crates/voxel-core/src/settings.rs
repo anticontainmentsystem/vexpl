@@ -269,6 +269,10 @@ pub struct AppSettings {
     pub lan_bridge_enabled: bool,
     /// Bearer token required on all LAN bridge requests when `lan_bridge_enabled` is true.
     pub lan_bridge_token: String,
+    /// Opt-in grant allowing connected AI agents to read/modify ALL VEXPL settings via `POST /v1/settings` (OFF by default).
+    pub agent_full_control: bool,
+    /// Opt-in grant allowing connected AI agents to design & install persistent external widgets via `POST /v1/widgets/install` (OFF by default).
+    pub agent_widget_install: bool,
     /// Persisted panel open states, widget visibility, and drawer widths.
     pub layout: WorkspaceLayoutSettings,
 }
@@ -289,6 +293,8 @@ impl Default for AppSettings {
             auto_turn_face: true,
             lan_bridge_enabled: false,
             lan_bridge_token: String::new(),
+            agent_full_control: false,
+            agent_widget_install: false,
             layout: WorkspaceLayoutSettings::default(),
         }
     }
@@ -474,6 +480,14 @@ impl AppSettings {
                     let lower = val.to_ascii_lowercase();
                     settings.lan_bridge_enabled = matches!(lower.as_str(), "1" | "true" | "yes" | "on");
                 }
+                "agent_full_control" => {
+                    let lower = val.to_ascii_lowercase();
+                    settings.agent_full_control = matches!(lower.as_str(), "1" | "true" | "yes" | "on");
+                }
+                "agent_widget_install" => {
+                    let lower = val.to_ascii_lowercase();
+                    settings.agent_widget_install = matches!(lower.as_str(), "1" | "true" | "yes" | "on");
+                }
                 "lan_bridge_token" => {
                     settings.lan_bridge_token = val.to_string();
                 }
@@ -613,6 +627,14 @@ impl AppSettings {
         out.push_str(&format!(
             "lan_bridge_enabled = {}\n",
             if self.lan_bridge_enabled { "true" } else { "false" }
+        ));
+        out.push_str(&format!(
+            "agent_full_control = {}\n",
+            if self.agent_full_control { "true" } else { "false" }
+        ));
+        out.push_str(&format!(
+            "agent_widget_install = {}\n",
+            if self.agent_widget_install { "true" } else { "false" }
         ));
         if !self.lan_bridge_token.trim().is_empty() {
             out.push_str(&format!(

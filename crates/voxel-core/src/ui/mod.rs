@@ -396,6 +396,205 @@ pub fn render_hud_system(
             AgentBridgeEvent::HookRemoveVoxelBadge(id) => {
                 ui.widgets.remove_voxel_badge(&id);
             }
+            AgentBridgeEvent::AgentSettingsPatch(patch) => {
+                let cfg_dir = platform.0.config_dir();
+                if let Some(v) = patch.drawer_open {
+                    ui.drawer_open = v;
+                }
+                if let Some(v) = patch.right_panel_open {
+                    ui.right_panel_open = v;
+                }
+                if let Some(v) = patch.show_telemetry_terminal {
+                    ui.show_telemetry_terminal = v;
+                }
+                if let Some(v) = patch.show_legend {
+                    ui.show_legend = v;
+                }
+                if let Some(v) = patch.show_controls_widget {
+                    ui.show_controls_widget = v;
+                }
+                if let Some(v) = patch.show_notifications {
+                    ui.show_notifications = v;
+                }
+                if let Some(v) = patch.minimap_pinned {
+                    ui.minimap_pinned = v;
+                }
+                if let Some(w) = patch.left_panel_width {
+                    ui.left_panel_width = w.clamp(280.0, 560.0);
+                }
+                if let Some(w) = patch.right_panel_width {
+                    ui.right_panel_width = w.clamp(268.0, 440.0);
+                }
+                if let Some(v) = patch.include_system {
+                    state.include_system = v;
+                }
+                if let Some(v) = patch.include_symlinks {
+                    state.include_symlinks = v;
+                }
+                if let Some(v) = patch.direct_only {
+                    state.direct_only = v;
+                }
+                if let Some(v) = patch.editor_follow_agent {
+                    ui.editor_follow_agent = v;
+                }
+                if let Some(v) = patch.editor_highlight_changes {
+                    ui.editor_highlight_changes = v;
+                }
+                if let Some(v) = patch.match_rf_accent {
+                    ui.match_rf_accent = v;
+                }
+                if let Some(v) = patch.prefer_rustyfiles_fm {
+                    ui.prefer_rustyfiles_fm = v;
+                }
+                if let Some(v) = patch.auto_check_updates {
+                    ui.auto_check_updates = v;
+                }
+                if let Some(ref s) = patch.pan_mouse_button {
+                    state.pan_mouse_button = crate::settings::PanMouseButton::from_str(s);
+                }
+                if let Some(ref s) = patch.pan_hold_key {
+                    state.pan_hold_key = crate::settings::PanHoldKey::from_str(s);
+                }
+                if let Some(v) = patch.follow_ai_camera {
+                    state.follow_ai_camera = v;
+                }
+                if let Some(v) = patch.follow_ai_searches {
+                    state.follow_ai_searches = v;
+                }
+                if let Some(v) = patch.auto_turn_face {
+                    state.auto_turn_face = v;
+                }
+                if let Some(v) = patch.cache_enabled {
+                    ui.cache_enabled = v;
+                }
+                if let Some(ref d) = patch.cache_dir {
+                    ui.cache_dir = if d.trim().is_empty() {
+                        None
+                    } else {
+                        Some(PathBuf::from(d.trim()))
+                    };
+                }
+                if let Some(ref pol) = patch.cache_exit_policy {
+                    ui.cache_exit_policy = crate::settings::CacheExitPolicy::from_str(pol);
+                }
+                if let Some(ref ord) = patch.right_widget_order {
+                    ui.right_widget_order =
+                        crate::settings::RightWidgetKind::parse_order(&ord.join(","));
+                }
+                if let Some(ref pins) = patch.pinned_folders {
+                    ui.pinned_folders = pins.iter().map(PathBuf::from).collect();
+                }
+                if let Some(ref tabs) = patch.workspace_tabs {
+                    let valid: Vec<WorkspaceTab> = tabs
+                        .iter()
+                        .take(8)
+                        .map(PathBuf::from)
+                        .filter(|p| p.is_dir())
+                        .map(WorkspaceTab::from_root)
+                        .collect();
+                    if !valid.is_empty() {
+                        ui.workspace_tabs = valid;
+                    }
+                }
+                if let Some(v) = patch.lan_bridge_enabled {
+                    if v && ui.lan_bridge_token.trim().is_empty() {
+                        ui.lan_bridge_token = generate_lan_token();
+                    }
+                    if agent_bridge
+                        .0
+                        .set_lan_bridge(v, &ui.lan_bridge_token)
+                        .is_ok()
+                    {
+                        ui.lan_bridge_enabled = v;
+                    }
+                }
+                if let Some(ref vm) = patch.view_mode {
+                    apply_overlay_mode_by_name(&mut state, vm);
+                }
+                if let Some(ref dt) = patch.drawer_tab {
+                    match dt.trim().to_ascii_lowercase().as_str() {
+                        "files" => ui.drawer_tab = DrawerTab::Files,
+                        "search" => ui.drawer_tab = DrawerTab::Search,
+                        "git" => ui.drawer_tab = DrawerTab::Git,
+                        "terminal" | "term" => ui.drawer_tab = DrawerTab::Terminal,
+                        "create" => ui.drawer_tab = DrawerTab::Create,
+                        "specs" => ui.drawer_tab = DrawerTab::Specs,
+                        "ai" | "mcp" | "aihub" => ui.drawer_tab = DrawerTab::AiHub,
+                        "rustyfiles" | "rf" => ui.drawer_tab = DrawerTab::RustyFiles,
+                        "markdown" | "docs" => ui.drawer_tab = DrawerTab::Markdown,
+                        _ => {}
+                    }
+                }
+                if let Some(v) = patch.follow_rustyfiles {
+                    ui.follow_rustyfiles = v;
+                }
+                if let Some(v) = patch.sync_vexpl_to_rf {
+                    ui.sync_vexpl_to_rf = v;
+                }
+                if let Some(v) = patch.follow_rf_auto_root {
+                    ui.follow_rf_auto_root = v;
+                }
+                if let Some(ref bp) = patch.backdrop {
+                    ui.widgets.apply_backdrop_patch(bp, &cfg_dir);
+                }
+                if let Some(ref rp) = patch.root_path.as_ref().or(patch.saved_root.as_ref()) {
+                    let pb = PathBuf::from(rp.trim());
+                    if pb.is_dir() {
+                        request_set_root(pb, &platform, &mut ui, &mut state, &fs_cmd, now);
+                    }
+                }
+                ui.persist_full_state(&cfg_dir, &state);
+                state.status_toast = Some((
+                    "Agent updated VEXPL settings (Ctrl+Alt+Shift+Z to revert)".into(),
+                    now,
+                    false,
+                ));
+            }
+            AgentBridgeEvent::AgentSettingsRevert => {
+                actions::revert_settings_live(&platform, &agent_bridge, &mut state, &mut ui, &fs_cmd, now);
+            }
+            AgentBridgeEvent::AgentReloadWidgets { id, installed } => {
+                let cfg_dir = platform.0.config_dir();
+                ui.widgets.reload_disk_widgets(&cfg_dir);
+                let msg = if installed {
+                    format!("Agent installed external widget '{id}'")
+                } else {
+                    format!("Agent uninstalled external widget '{id}'")
+                };
+                ui.push_notification(msg.clone(), false);
+                state.status_toast = Some((msg, now, false));
+            }
+            AgentBridgeEvent::AgentLibraryWidget { id, install } => {
+                let cfg_dir = platform.0.config_dir();
+                let kind_opt = match id.trim().to_ascii_lowercase().as_str() {
+                    "backdrop_customizer" | "backdrop" => {
+                        Some(crate::widgets::OptionalWidgetKind::BackdropCustomizer)
+                    }
+                    "storage_meter" | "storage" => {
+                        Some(crate::widgets::OptionalWidgetKind::StorageMeter)
+                    }
+                    "quick_scripts" | "scripts" => {
+                        Some(crate::widgets::OptionalWidgetKind::QuickScripts)
+                    }
+                    "session_pulse" | "pulse" => {
+                        Some(crate::widgets::OptionalWidgetKind::SessionPulse)
+                    }
+                    _ => None,
+                };
+                if let Some(kind) = kind_opt {
+                    if install {
+                        ui.widgets.install_optional(kind, &cfg_dir);
+                    } else {
+                        ui.widgets.uninstall_optional(kind, &cfg_dir);
+                    }
+                    let msg = format!(
+                        "Agent {} library widget '{}'",
+                        if install { "installed" } else { "uninstalled" },
+                        kind.id()
+                    );
+                    state.status_toast = Some((msg, now, false));
+                }
+            }
         }
     }
 
@@ -429,6 +628,9 @@ pub fn render_hud_system(
         if shared.registered_agent_names != cur_agent_names {
             shared.registered_agent_names = cur_agent_names;
         }
+        shared.agent_full_control = ui.agent_full_control;
+        shared.agent_widget_install = ui.agent_widget_install;
+        shared.settings_json = build_full_settings_snapshot_json(&ui, &state);
         shared.active_node_id = state.active_id;
         shared.active_widgets = ui
             .widgets
@@ -7807,6 +8009,79 @@ pub fn render_hud_system(
                                         }
 
                                         card.separator();
+                                        // ---- OPT-IN AGENT PERMISSIONS (FULL SETTINGS & EXTERNAL WIDGETS) ----
+                                        card.horizontal(|h| {
+                                            h.label(
+                                                egui::RichText::new("AGENT PERMISSIONS (OPT-IN)")
+                                                    .monospace()
+                                                    .size(9.4)
+                                                    .strong()
+                                                    .color(if ui.agent_full_control || ui.agent_widget_install {
+                                                        c32(251, 191, 36, 255)
+                                                    } else {
+                                                        c32(148, 163, 184, 255)
+                                                    }),
+                                            );
+                                            if ui.agent_full_control || ui.agent_widget_install {
+                                                h.with_layout(
+                                                    egui::Layout::right_to_left(egui::Align::Center),
+                                                    |r| {
+                                                        if r.small_button("Revoke All").clicked() {
+                                                            ui.agent_full_control = false;
+                                                            ui.agent_widget_install = false;
+                                                            ui.persist_full_state(&cfg_dir, &state);
+                                                            state.status_toast = Some((
+                                                                "Revoked agent settings & widget install permissions".into(),
+                                                                now,
+                                                                false,
+                                                            ));
+                                                        }
+                                                    },
+                                                );
+                                            }
+                                        });
+                                        if card
+                                            .checkbox(
+                                                &mut ui.agent_full_control,
+                                                egui::RichText::new("Grant Full Control of All VEXPL Settings (POST /v1/settings)")
+                                                    .size(9.5),
+                                            )
+                                            .on_hover_text("Allows connected AI agents to read and modify ALL VEXPL settings (panels, 3D views, backdrop, navigation, editor, RustyFiles, tabs, pins, cache). Secrets Vault stays off-limits; Ctrl+Alt+Shift+Z reverts.")
+                                            .changed()
+                                        {
+                                            ui.persist_full_state(&cfg_dir, &state);
+                                            state.status_toast = Some((
+                                                if ui.agent_full_control {
+                                                    "Granted agents full VEXPL settings control (POST /v1/settings)".into()
+                                                } else {
+                                                    "Revoked agent settings control".into()
+                                                },
+                                                now,
+                                                false,
+                                            ));
+                                        }
+                                        if card
+                                            .checkbox(
+                                                &mut ui.agent_widget_install,
+                                                egui::RichText::new("Allow Agents to Design & Install External Widgets (POST /v1/widgets/install)")
+                                                    .size(9.5),
+                                            )
+                                            .on_hover_text("Allows connected AI agents to create, install, update, and uninstall persistent external widgets inside VEXPL's widgets folder and manage optional library widgets.")
+                                            .changed()
+                                        {
+                                            ui.persist_full_state(&cfg_dir, &state);
+                                            state.status_toast = Some((
+                                                if ui.agent_widget_install {
+                                                    "Granted agents external widget authoring & install permission".into()
+                                                } else {
+                                                    "Revoked agent widget install permission".into()
+                                                },
+                                                now,
+                                                false,
+                                            ));
+                                        }
+
+                                        card.separator();
                                         // ---- OPT-IN AUTHENTICATED LAN BRIDGE (MULTI-MACHINE) ----
                                         card.horizontal(|h| {
                                             let mut lan_on = ui.lan_bridge_enabled;
@@ -10279,4 +10554,132 @@ pub fn render_hud_system(
         || ctx.is_using_pointer();
     state.ui_wants_keyboard = ctx.wants_keyboard_input();
 }
+
+fn json_esc_ui(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 8);
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn json_str_arr(items: &[String]) -> String {
+    let inner: Vec<String> = items
+        .iter()
+        .map(|s| format!("\"{}\"", json_esc_ui(s)))
+        .collect();
+    format!("[{}]", inner.join(","))
+}
+
+fn build_full_settings_snapshot_json(ui: &UiState, state: &VoxelWorldState) -> String {
+    let root_s = state
+        .tree
+        .as_ref()
+        .map(|t| t.root_path.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let pins: Vec<String> = ui
+        .pinned_folders
+        .iter()
+        .map(|p| p.to_string_lossy().to_string())
+        .collect();
+    let tabs: Vec<String> = ui
+        .workspace_tabs
+        .iter()
+        .map(|t| t.root_path.to_string_lossy().to_string())
+        .collect();
+    let rwo: Vec<String> = ui
+        .right_widget_order
+        .iter()
+        .map(|k| k.as_str().to_string())
+        .collect();
+    let cache_dir_s = ui
+        .cache_dir
+        .as_ref()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let bd = &ui.widgets.backdrop;
+    let wp_s = bd
+        .wallpaper_path
+        .as_ref()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let drawer_tab_s = match ui.drawer_tab {
+        DrawerTab::Files => "files",
+        DrawerTab::Search => "search",
+        DrawerTab::Git => "git",
+        DrawerTab::Terminal => "terminal",
+        DrawerTab::Create => "create",
+        DrawerTab::Specs => "specs",
+        DrawerTab::AiHub => "ai",
+        DrawerTab::RustyFiles => "rustyfiles",
+        DrawerTab::Markdown => "markdown",
+        DrawerTab::Vault => "vault",
+    };
+
+    format!(
+        "{{\"permissions\":{{\"agent_full_control\":{},\"agent_widget_install\":{}}},\"root_path\":\"{}\",\"pinned_folders\":{},\"workspace_tabs\":{},\"cache_enabled\":{},\"cache_dir\":\"{}\",\"cache_exit_policy\":\"{}\",\"right_widget_order\":{},\"follow_ai_camera\":{},\"follow_ai_searches\":{},\"auto_turn_face\":{},\"lan_bridge_enabled\":{},\"drawer_open\":{},\"drawer_tab\":\"{}\",\"right_panel_open\":{},\"show_telemetry_terminal\":{},\"show_legend\":{},\"show_controls_widget\":{},\"show_notifications\":{},\"minimap_pinned\":{},\"left_panel_width\":{:.0},\"right_panel_width\":{:.0},\"include_system\":{},\"include_symlinks\":{},\"direct_only\":{},\"editor_follow_agent\":{},\"editor_highlight_changes\":{},\"match_rf_accent\":{},\"prefer_rustyfiles_fm\":{},\"auto_check_updates\":{},\"pan_mouse_button\":\"{}\",\"pan_hold_key\":\"{}\",\"view_mode\":\"{}\",\"follow_rustyfiles\":{},\"sync_vexpl_to_rf\":{},\"follow_rf_auto_root\":{},\"backdrop\":{{\"mode\":\"{}\",\"grid_visible\":{},\"grid_color\":\"#{:02x}{:02x}{:02x}\",\"grid_opacity\":{:.3},\"grid_spacing\":{:.3},\"grid_thickness\":{:.4},\"bg_color\":\"#{:02x}{:02x}{:02x}\",\"wallpaper_path\":\"{}\",\"wallpaper_fit\":\"{}\",\"wallpaper_dim\":{:.3},\"wallpaper_grid_overlay\":{},\"wallpaper_parallax\":{}}}}}",
+        ui.agent_full_control,
+        ui.agent_widget_install,
+        json_esc_ui(&root_s),
+        json_str_arr(&pins),
+        json_str_arr(&tabs),
+        ui.cache_enabled,
+        json_esc_ui(&cache_dir_s),
+        ui.cache_exit_policy.as_str(),
+        json_str_arr(&rwo),
+        state.follow_ai_camera,
+        state.follow_ai_searches,
+        state.auto_turn_face,
+        ui.lan_bridge_enabled,
+        ui.drawer_open,
+        drawer_tab_s,
+        ui.right_panel_open,
+        ui.show_telemetry_terminal,
+        ui.show_legend,
+        ui.show_controls_widget,
+        ui.show_notifications,
+        ui.minimap_pinned,
+        ui.left_panel_width,
+        ui.right_panel_width,
+        state.include_system,
+        state.include_symlinks,
+        state.direct_only,
+        ui.editor_follow_agent,
+        ui.editor_highlight_changes,
+        ui.match_rf_accent,
+        ui.prefer_rustyfiles_fm,
+        ui.auto_check_updates,
+        state.pan_mouse_button.as_str(),
+        state.pan_hold_key.as_str(),
+        state.overlay_mode.short_label().to_ascii_lowercase(),
+        ui.follow_rustyfiles,
+        ui.sync_vexpl_to_rf,
+        ui.follow_rf_auto_root,
+        bd.mode.as_str(),
+        bd.grid_visible,
+        bd.grid_color[0],
+        bd.grid_color[1],
+        bd.grid_color[2],
+        bd.grid_opacity,
+        bd.grid_spacing,
+        bd.grid_thickness,
+        bd.bg_color[0],
+        bd.bg_color[1],
+        bd.bg_color[2],
+        json_esc_ui(&wp_s),
+        bd.wallpaper_fit.as_str(),
+        bd.wallpaper_dim,
+        bd.wallpaper_grid_overlay,
+        bd.wallpaper_parallax,
+    )
+}
+
 

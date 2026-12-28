@@ -283,6 +283,8 @@ pub struct UiState {
     pub workspace_tabs: Vec<WorkspaceTab>,
     pub active_workspace_tab: usize,
     pub lan_bridge_enabled: bool,
+    pub agent_full_control: bool,
+    pub agent_widget_install: bool,
     pub lan_bridge_token: String,
     pub show_lan_token_plain: bool,
     pub show_help_controls: bool,
@@ -491,6 +493,7 @@ impl UiState {
         let (wallpaper_picker_tx, wallpaper_picker_rx) = mpsc::channel();
         let def_root = platform.default_root();
         let cfg_dir = platform.config_dir();
+        let persisted_grants = AppSettings::load(&cfg_dir);
         let widgets = crate::widgets::WidgetRegistry::load_all(&cfg_dir);
         let widget_wallpaper_input = widgets
             .backdrop
@@ -673,6 +676,8 @@ impl UiState {
                 .collect(),
             active_workspace_tab: 0,
             lan_bridge_enabled,
+            agent_full_control: persisted_grants.agent_full_control,
+            agent_widget_install: persisted_grants.agent_widget_install,
             lan_bridge_token,
             show_lan_token_plain: false,
             show_help_controls: false,
@@ -963,6 +968,8 @@ impl UiState {
             .collect();
         cfg.lan_bridge_enabled = self.lan_bridge_enabled;
         cfg.lan_bridge_token = self.lan_bridge_token.clone();
+        cfg.agent_full_control = self.agent_full_control;
+        cfg.agent_widget_install = self.agent_widget_install;
         cfg.cache_enabled = self.cache_enabled;
         cfg.cache_dir = self.cache_dir.clone();
         cfg.cache_exit_policy = self.cache_exit_policy;
@@ -991,6 +998,8 @@ impl UiState {
             .collect();
         cfg.lan_bridge_enabled = self.lan_bridge_enabled;
         cfg.lan_bridge_token = self.lan_bridge_token.clone();
+        cfg.agent_full_control = self.agent_full_control;
+        cfg.agent_widget_install = self.agent_widget_install;
         cfg.cache_enabled = self.cache_enabled;
         cfg.cache_dir = self.cache_dir.clone();
         cfg.cache_exit_policy = self.cache_exit_policy;
