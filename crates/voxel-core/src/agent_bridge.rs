@@ -2936,6 +2936,7 @@ pub enum HarnessTarget {
     Codex,
     ClaudeCode,
     Cursor,
+    Hermes,
 }
 
 impl HarnessTarget {
@@ -2945,6 +2946,7 @@ impl HarnessTarget {
             HarnessTarget::Codex => "Codex",
             HarnessTarget::ClaudeCode => "Claude Code",
             HarnessTarget::Cursor => "Cursor",
+            HarnessTarget::Hermes => "Hermes Agent",
         }
     }
 
@@ -2954,6 +2956,7 @@ impl HarnessTarget {
             HarnessTarget::Codex => "~/.codex/hooks.json",
             HarnessTarget::ClaudeCode => ".claude/settings.json",
             HarnessTarget::Cursor => ".cursor/hooks.json",
+            HarnessTarget::Hermes => "Hermes/config.yaml",
         }
     }
 
@@ -2969,6 +2972,25 @@ impl HarnessTarget {
             }
             HarnessTarget::ClaudeCode => target_dir.join(".claude").join("settings.json"),
             HarnessTarget::Cursor => target_dir.join(".cursor").join("hooks.json"),
+            HarnessTarget::Hermes => {
+                if let Ok(hh) = std::env::var("HERMES_HOME") {
+                    if !hh.trim().is_empty() {
+                        return PathBuf::from(hh).join("config.yaml");
+                    }
+                }
+                #[cfg(windows)]
+                if let Ok(lad) = std::env::var("LOCALAPPDATA") {
+                    let win_dir = PathBuf::from(&lad).join("Hermes");
+                    if win_dir.is_dir() {
+                        return win_dir.join("config.yaml");
+                    }
+                }
+                let home = std::env::var("USERPROFILE")
+                    .or_else(|_| std::env::var("HOME"))
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|_| target_dir.to_path_buf());
+                home.join(".hermes").join("config.yaml")
+            }
         }
     }
 }
@@ -3399,6 +3421,95 @@ pub fn is_harness_hook_installed(target_dir: &Path, harness: HarnessTarget) -> b
         .unwrap_or(false)
 }
 
+fn install_hermes_yaml_hook(cfg_path: &Path, raw_cmd: &str) -> Result<PathBuf, String> {
+    const START: &str = "# VEXPL-HERMES-HOOK-START";
+    const END: &str = "# VEXPL-HERMES-HOOK-END";
+    let yaml_cmd = raw_cmd.replace('\'', "''");
+    let full_block = format!(
+        "{START}\nhooks:\n  post_tool_call:\n    - command: '{yaml_cmd}'\n      timeout: 15\n{END}\n"
+    );
+    let entry_block = format!(
+        "    {START}\n    - command: '{yaml_cmd}'\n      timeout: 15\n    {END}"
+    );
+    let section_block = format!(
+        "  {START}\n  post_tool_call:\n    - command: '{yaml_cmd}'\n      timeout: 15\n  {END}"
+    );
+
+    if !cfg_path.exists() {
+        fs::write(cfg_path, &full_block)
+            .map_err(|e| format!("Failed creating {}: {e}", cfg_path.display()))?;
+        return Ok(cfg_path.to_path_buf());
+    }
+
+    let existing = fs::read_to_string(cfg_path)
+        .map_err(|e| format!("Could not read {}: {e}", cfg_path.display()))?;
+    let backup = cfg_path.with_extension("yaml.vexpl-backup");
+    if !backup.exists() {
+        let _ = fs::write(&backup, &existing);
+    }
+
+    // 1. Replace existing VEXPL-managed YAML block in place if present
+    if let (Some(s), Some(e)) = (existing.find(START), existing.find(END)) {
+        if e > s {
+            let line_start = existing[..s].rfind('\n').map(|i| i + 1).unwrap_or(0);
+            let after_end = e + END.len();
+            let line_end = existing[after_end..]
+                .find('\n')
+                .map(|i| after_end + i + 1)
+                .unwrap_or(existing.len());
+            let indent_spaces = existing[line_start..s].len();
+            let replacement = if indent_spaces >= 4 {
+                format!("{entry_block}\n")
+            } else if indent_spaces >= 2 {
+                format!("{section_block}\n")
+            } else {
+                full_block.clone()
+            };
+            let mut merged = String::with_capacity(existing.len() + replacement.len());
+            merged.push_str(&existing[..line_start]);
+            merged.push_str(&replacement);
+            merged.push_str(&existing[line_end..]);
+            fs::write(cfg_path, merged)
+                .map_err(|e| format!("Failed updating {}: {e}", cfg_path.display()))?;
+            return Ok(cfg_path.to_path_buf());
+        }
+    }
+
+    // 2. If config.yaml already has a top-level `hooks:` section, merge cleanly under it
+    let lines: Vec<&str> = existing.lines().collect();
+    if let Some(hooks_idx) = lines.iter().position(|l| l.trim() == "hooks:") {
+        // Check if `post_tool_call:` already exists under `hooks:`
+        let mut insert_after = hooks_idx;
+        let mut has_post = false;
+        for (i, line) in lines.iter().enumerate().skip(hooks_idx + 1) {
+            if !line.trim().is_empty() && !line.starts_with(' ') && !line.starts_with('#') {
+                break;
+            }
+            if line.trim() == "post_tool_call:" {
+                has_post = true;
+                insert_after = i;
+                break;
+            }
+        }
+        let mut out_lines: Vec<String> = lines.iter().map(|s| (*s).to_string()).collect();
+        let snippet = if has_post { entry_block } else { section_block };
+        out_lines.insert(insert_after + 1, snippet);
+        fs::write(cfg_path, format!("{}\n", out_lines.join("\n")))
+            .map_err(|e| format!("Failed updating {}: {e}", cfg_path.display()))?;
+        return Ok(cfg_path.to_path_buf());
+    }
+
+    // 3. No `hooks:` section yet — append cleanly at the end of config.yaml
+    let mut merged = existing.trim_end().to_string();
+    if !merged.is_empty() {
+        merged.push_str("\n\n");
+    }
+    merged.push_str(&full_block);
+    fs::write(cfg_path, merged)
+        .map_err(|e| format!("Failed updating {}: {e}", cfg_path.display()))?;
+    Ok(cfg_path.to_path_buf())
+}
+
 fn harness_hook_command(config_dir: &Path, harness: HarnessTarget) -> String {
     let script = universal_hook_script_path(config_dir);
     let agent = harness.label();
@@ -3426,7 +3537,11 @@ pub fn install_harness_hook(
         fs::create_dir_all(parent)
             .map_err(|e| format!("Could not create {}: {e}", parent.display()))?;
     }
-    let cmd = json_escape(&harness_hook_command(config_dir, harness));
+    let raw_cmd = harness_hook_command(config_dir, harness);
+    if harness == HarnessTarget::Hermes {
+        return install_hermes_yaml_hook(&cfg_path, &raw_cmd);
+    }
+    let cmd = json_escape(&raw_cmd);
 
     let fresh_json = match harness {
         HarnessTarget::Antigravity => format!(
@@ -3441,6 +3556,7 @@ pub fn install_harness_hook(
         HarnessTarget::Cursor => format!(
             "{{\n  \"version\": 1,\n  \"hooks\": {{\n    \"afterFileEdit\": [\n      {{ \"command\": \"{cmd}\" }}\n    ],\n    \"afterShellExecution\": [\n      {{ \"command\": \"{cmd}\" }}\n    ]\n  }}\n}}\n"
         ),
+        HarnessTarget::Hermes => unreachable!(),
     };
 
     if cfg_path.exists() {
@@ -3734,6 +3850,19 @@ mod tests {
         let uninst = send("DELETE", "/v1/widgets/agent-demo/uninstall", "");
         assert!(uninst.starts_with("HTTP/1.1 200"), "uninst: {uninst}");
         assert!(!tmp.join("widgets").join("agent-demo").exists());
+
+        // Hermes Agent automatic YAML hook: fresh append, merge under existing hooks:, and idempotent update
+        let hermes_cfg = tmp.join("hermes_config.yaml");
+        fs::write(&hermes_cfg, "model: hermes-3\n").unwrap();
+        install_hermes_yaml_hook(&hermes_cfg, "sh /tmp/vexpl-notify.sh Hermes").unwrap();
+        let y1 = fs::read_to_string(&hermes_cfg).unwrap();
+        assert!(y1.contains("model: hermes-3"));
+        assert!(y1.contains("post_tool_call:"));
+        assert!(y1.contains("vexpl-notify.sh"));
+        install_hermes_yaml_hook(&hermes_cfg, "sh /tmp/vexpl-notify.sh Hermes2").unwrap();
+        let y2 = fs::read_to_string(&hermes_cfg).unwrap();
+        assert_eq!(y2.matches("VEXPL-HERMES-HOOK-START").count(), 1);
+        assert!(y2.contains("Hermes2"));
 
         // Regression P0-1: short paths `/widgets/state` and `/widgets/overlay` return 400 (never panic)
         let bad_st = send("GET", "/widgets/state", "");

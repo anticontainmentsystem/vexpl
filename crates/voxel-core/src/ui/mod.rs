@@ -7808,6 +7808,7 @@ pub fn render_hud_system(
                                                 HarnessTarget::Codex => &["codex"],
                                                 HarnessTarget::ClaudeCode => &["claude"],
                                                 HarnessTarget::Cursor => &["cursor"],
+                                                HarnessTarget::Hermes => &["hermes"],
                                             };
                                             ui.registered_agents.iter().any(|a| {
                                                 let low = a.name.to_ascii_lowercase();
@@ -7825,6 +7826,7 @@ pub fn render_hud_system(
                                             HarnessTarget::Codex,
                                             HarnessTarget::ClaudeCode,
                                             HarnessTarget::Cursor,
+                                            HarnessTarget::Hermes,
                                         ];
                                         let visible_targets: Vec<HarnessTarget> = all_targets
                                             .iter()

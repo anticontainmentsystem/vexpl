@@ -914,6 +914,11 @@ fn scan_installed_hook_watchdogs(
         hook_candidates.push(("Claude Code User Hook", h.join(".claude").join("settings.json")));
         hook_candidates.push(("Cursor User Hook", h.join(".cursor").join("hooks.json")));
         hook_candidates.push(("Antigravity User Hook", h.join(".agents").join("hooks.json")));
+        hook_candidates.push(("Hermes User Hook", h.join(".hermes").join("config.yaml")));
+    }
+    #[cfg(windows)]
+    if let Ok(lad) = std::env::var("LOCALAPPDATA") {
+        hook_candidates.push(("Hermes User Hook", PathBuf::from(lad).join("Hermes").join("config.yaml")));
     }
 
     let mut seen_paths = HashSet::new();
