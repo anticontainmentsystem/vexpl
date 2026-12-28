@@ -2,7 +2,7 @@
 
 All notable changes to VEXPL are documented here.
 
-## `v0.1.1-beta` — Deep RustyFiles Integration & Cross-Edition Updater
+## `v1.0.0-beta.1` — Deep RustyFiles Integration & Cross-Edition Auto-Updater
 
 - **Deep RustyFiles Integration**:
   - **Two-Way Color Tags (`%APPDATA%\RustyFiles\tags.json`)**: Read and write RustyFiles color tags directly from the 3D Voxel Right-Click Context Menu (`RustyFiles Color Tags`) and the RustyFiles Hub; tagged folders automatically render as colored 3D voxel badges (`RF: <tag>`) in VEXPL.
