@@ -2,6 +2,15 @@
 
 All notable changes to VEXPL are documented here.
 
+## `v1.0.0-beta.3` — 1-Click Automatic Hook for Hermes Agent
+
+- **Hermes Agent Automatic YAML Hook (`AI & MCP → 2 · Automatic Hooks`)**:
+  - Added 1-click `+ Install` / `Edit` for **Hermes Agent** targeting `$HERMES_HOME/config.yaml`, `%LOCALAPPDATA%\Hermes\config.yaml` (Windows), or `~/.hermes/config.yaml` (Linux/macOS).
+  - Non-destructively writes Hermes's native `hooks.post_tool_call` YAML block (creating a `config.yaml.vexpl-backup` on first touch, merging cleanly under an existing `hooks:` section, and updating idempotently in place) to stream live tool activity into VEXPL under `[HRM]`.
+  - Added Hermes `config.yaml` hook config inspection to **Machine Watchdogs → Hook Configs**.
+
+---
+
 ## `v1.0.0-beta.2` — Hermes Agent Harness & Opt-In Full Agent Settings / External Widget Control
 
 - **Hermes Agent (`[HRM]`) First-Class Harness Support**:
